@@ -1,4 +1,4 @@
-import { stringifyCsvRecords } from '@madison/core/csv';
+import { BYTE_ORDER_MARK, stringifyCsvRecords } from '@madison/core/csv';
 import { getDb } from '@madison/core/db';
 import { MADISON_PLATFORM_NAMES, madisonTimeZoneOf } from '../config';
 import { sentenceEnum } from '../format';
@@ -9,8 +9,6 @@ import type { ChangedField, ChangeItem } from '../types';
 import { changeFilters, describeChanges, type KnownNames } from './list-changes';
 
 const EVENTS_PER_READ = 1000;
-/** Excel reads a CSV as UTF-8 only when it opens with a byte order mark; without it `€` and accents turn to mojibake. */
-const BYTE_ORDER_MARK = '\uFEFF';
 
 function fieldLine({ label, from, to }: ChangedField): string {
   if (from !== null && to !== null) return `${label}: ${from} → ${to}`;

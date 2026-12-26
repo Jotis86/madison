@@ -1,3 +1,6 @@
+/** Excel reads a CSV as UTF-8 only when it opens with a byte order mark; without it `€` and accents turn to mojibake. */
+export const BYTE_ORDER_MARK = '\uFEFF';
+
 const NEEDS_QUOTES = /[",\r\n]/;
 /**
  * Where a spreadsheet can start a cell: at the start, and after a `;`, a tab or a line break, which some of them split at also inside a

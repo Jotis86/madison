@@ -16,4 +16,15 @@ describe('csvOf', () => {
     expect(csvOf(view).split('\r\n').slice(1)).toEqual([`"'=HYPERLINK(""x"")",-5`, '"a\rb",', '']);
     expect(csvOf(view).split('\r\n')[0]).toContain("'=Spend");
   });
+
+  it('opens with one byte order mark, so that a spreadsheet reads accents and the euro sign', () => {
+    const view = viewOf({
+      type: 'bar',
+      title: 'Spend',
+      x: { key: 'campaign', type: 'category', label: 'Campaña' },
+      series: [{ key: 'spend', label: 'Spend (€)' }],
+      data: [{ campaign: 'Otoño', spend: 20 }],
+    } as never);
+    expect(csvOf(view)).toBe('\uFEFFCampaña,Spend (€)\r\nOtoño,20\r\n');
+  });
 });

@@ -1,5 +1,5 @@
 /** How a valid chart spec reads as text: axis and value formats, sorted rows, and the table and CSV behind the chart. */
-import { stringifyCsvRecords } from '@madison/core/csv';
+import { BYTE_ORDER_MARK, stringifyCsvRecords } from '@madison/core/csv';
 
 import type { ChartFormat, ChartSpec } from './chart-spec';
 
@@ -81,5 +81,5 @@ export function csvOf({ spec, rows, xName }: View): string {
     [xName, ...spec.series.map((series) => series.label)],
     ...rows.map((row) => [cell(row[spec.x.key]), ...spec.series.map((series) => cell(row[series.key]))]),
   ];
-  return stringifyCsvRecords(records, { guardFormulas: true });
+  return BYTE_ORDER_MARK + stringifyCsvRecords(records, { guardFormulas: true });
 }
