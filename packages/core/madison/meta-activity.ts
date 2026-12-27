@@ -79,14 +79,24 @@ const operationOf = (eventType: string) =>
 const isPayment = (value: unknown): value is Extra =>
   typeof value === 'object' && value !== null && (value as Extra).type === 'payment_amount';
 
-/** Meta states money in the currency's minor unit: `{ old_value: 200, currency: 'EUR', additional_value: 'Per day' }` is 2 EUR a day. */
+/**
+ * The currencies that Meta states in whole units (offset 1), from https://developers.facebook.com/docs/marketing-api/currencies. Not read
+ * off `Intl`: its decimals do not match Meta's offsets (COP, HUF, TWD).
+ */
+const WHOLE_UNIT_CURRENCIES = new Set<unknown>(['CLP', 'COP', 'CRC', 'HUF', 'ISK', 'IDR', 'JPY', 'KRW', 'PYG', 'TWD', 'VND']);
+
+/**
+ * Meta states money in hundredths of the currency, but for the whole-unit ones: `{ old_value: 200, currency: 'EUR', additional_value:
+ * 'Per day' }` is 2 EUR a day, and the same in JPY is 200 JPY a day.
+ */
 function money(value: Extra): string | null {
   const amount = value.new_value ?? value.old_value;
   if (typeof amount !== 'number') return null;
+  const units = WHOLE_UNIT_CURRENCIES.has(value.currency) ? amount : amount / 100;
   const text =
     typeof value.currency === 'string'
-      ? new Intl.NumberFormat('en-GB', { style: 'currency', currency: value.currency }).format(amount / 100)
-      : (amount / 100).toFixed(2);
+      ? new Intl.NumberFormat('en-GB', { style: 'currency', currency: value.currency }).format(units)
+      : units.toFixed(2);
   return typeof value.additional_value === 'string' && value.additional_value ? `${text} ${value.additional_value.toLowerCase()}` : text;
 }
 

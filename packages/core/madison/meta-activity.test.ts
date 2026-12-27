@@ -134,6 +134,20 @@ describe('metaChangeEvent', () => {
     ).toEqual({ budget: '€100.00 per day' });
   });
 
+  // The decimals of COP are left open: they depend on the ICU data of Node.
+  it.each([
+    ['JPY', /^JP¥10,000 per day$/],
+    ['COP', /^COP\s10,000(\.00)? per day$/],
+  ])('does not divide a budget in %s, which Meta states in whole units', (currency, budget) => {
+    const { change } = event({
+      event_type: 'update_ad_set_budget',
+      object_type: 'CAMPAIGN',
+      object_id: '700',
+      extra_data: `{"new_value":{"type":"payment_amount","currency":"${currency}","new_value":10000,"additional_type":"status_string","additional_value":"Per day"},"type":"composite_data"}`,
+    });
+    expect(change.new).toEqual({ budget: expect.stringMatching(budget) });
+  });
+
   it('does not take a budget schedule setting for a budget', () => {
     const { change, severity } = event({
       event_type: 'update_campaign_budget_scheduling_state',
@@ -154,6 +168,17 @@ describe('metaChangeEvent', () => {
         extra_data: '{"old_value":5000,"new_value":null,"currency":"EUR","type":"payment_amount"}',
       }).change.old,
     ).toEqual({ spendCap: '€50.00' });
+  });
+
+  it('does not divide a spending limit in a whole-unit currency', () => {
+    expect(
+      event({
+        event_type: 'update_campaign_group_spend_cap',
+        object_type: 'CAMPAIGN_GROUP',
+        object_id: '500',
+        extra_data: '{"old_value":5000,"new_value":8000,"currency":"JPY","type":"payment_amount"}',
+      }).change,
+    ).toMatchObject({ old: { spendCap: 'JP¥5,000' }, new: { spendCap: 'JP¥8,000' } });
   });
 
   it('reads targeting line by line', () => {
@@ -189,6 +214,18 @@ describe('metaChangeEvent', () => {
     });
     expect(change.new).toEqual({ bidStrategy: 'COST_CAP', bidAmount: '€10.00' });
     expect(severity).toBe('warn');
+  });
+
+  it('does not divide a bid in a whole-unit currency', () => {
+    expect(
+      event({
+        event_type: 'update_ad_set_bid_strategy',
+        object_type: 'CAMPAIGN',
+        object_id: '700',
+        extra_data:
+          '{"old_value":null,"new_value":"COST_CAP","additional_value":{"old_value":800,"new_value":1000,"currency":"JPY","type":"payment_amount"},"type":"bid_type"}',
+      }).change,
+    ).toMatchObject({ old: { bidAmount: 'JP¥800' }, new: { bidStrategy: 'COST_CAP', bidAmount: 'JP¥1,000' } });
   });
 
   it("finds a created ad's ad set where Meta nests it, past what a JSON number holds", () => {
