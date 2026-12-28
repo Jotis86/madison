@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildKeywordAudit, landingPagePath } from '../build-keyword-audit';
 import { madisonConfig, type MadisonConfig } from '../config';
+import type { NegativeKeyword, SearchTermRow } from '../types';
 import { aiMaxSettings, combination, keyword, searchTerm } from './keyword-fixtures';
 
 const WINDOW = { fromDate: '2026-09-09', toDate: '2026-10-06' };
@@ -75,6 +76,34 @@ describe('buildKeywordAudit', () => {
       termStatus: 'NONE',
     });
     expect(audit).toMatchObject({ customerId: '9', sweepId: 's1', weekEnding: '2026-10-06', fromDate: '2026-09-09', toDate: '2026-10-06' });
+  });
+  describe('a term that ran in two ad groups', () => {
+    const stopped = searchTerm({ searchTerm: 'kids bike', adGroupId: 'g1', costMicros: 300_000_000, clicks: 90, conversions: 0 });
+    const open = searchTerm({ searchTerm: 'kids bike', adGroupId: 'g2', costMicros: 100_000_000, clicks: 30, conversions: 0 });
+    const negativeIn = (adGroupId: string) => ({ text: 'kids bike', matchType: 'EXACT', campaignId: 'c1', adGroupId });
+    const termOf = (searchTerms: SearchTermRow[], negatives: NegativeKeyword[] = []) =>
+      build({ searchTerms, negatives }).items.find((item) => item.kind === 'search-term')!;
+
+    it.each([
+      ['first', [stopped, open]],
+      ['last', [open, stopped]],
+    ])('is still flagged when a negative stops it in one of them, with that ad group %s', (_, rows) => {
+      expect(termOf(rows, [negativeIn('g1')])).toMatchObject({ costMicros: 400_000_000, signals: ['search-term-waste'], negated: false });
+    });
+    it.each([
+      ['first', [{ ...stopped, status: 'EXCLUDED' }, open]],
+      ['last', [open, { ...stopped, status: 'EXCLUDED' }]],
+    ])('is still flagged when it is excluded in one of them, with that ad group %s', (_, rows) => {
+      expect(termOf(rows)).toMatchObject({ signals: ['search-term-waste'], termStatus: 'NONE' });
+    });
+    it('is not flagged for what it spent where a negative stops it now', () => {
+      const small = { ...open, costMicros: 1_000_000, clicks: 1 };
+      expect(termOf([stopped, small], [negativeIn('g1')])).toMatchObject({ signals: [], negated: false });
+    });
+    it('is negated when it is stopped in both', () => {
+      expect(termOf([stopped, open], [negativeIn('g1'), negativeIn('g2')])).toMatchObject({ signals: [], negated: true });
+      expect(termOf([{ ...stopped, status: 'EXCLUDED' }, open], [negativeIn('g2')])).toMatchObject({ signals: [], negated: true });
+    });
   });
   it("leaves every verdict to Madison and flags off-brand by the words without the classifier's answers", () => {
     expect(build().items.every((item) => item.verdict === null && item.verdictSource === null)).toBe(true);

@@ -13,7 +13,8 @@ export const termKey = ({ campaignId, searchTerm }: { campaignId: string | null;
 
 /**
  * One row per campaign and term, metrics summed over its ad groups and match sources. `matchSource` is the one that spent
- * the most on it, so a term AI Max and a keyword both matched reads as whichever paid for it.
+ * the most on it, so a term AI Max and a keyword both matched reads as whichever paid for it. `status` is an excluded one only
+ * when the term is excluded in every ad group it ran in.
  */
 export function aggregateSearchTerms(rows: SearchTermRow[]): SearchTermRow[] {
   const groups = new Map<string, { row: SearchTermRow; costBySource: Map<string | null, number> }>();
@@ -28,6 +29,7 @@ export function aggregateSearchTerms(rows: SearchTermRow[]): SearchTermRow[] {
     existing.row.clicks += row.clicks;
     existing.row.costMicros += row.costMicros;
     existing.row.conversions += row.conversions;
+    if (isExcludedStatus(existing.row.status) && !isExcludedStatus(row.status)) existing.row.status = row.status;
     existing.costBySource.set(row.matchSource, (existing.costBySource.get(row.matchSource) ?? 0) + row.costMicros);
   }
   return [...groups.values()].map(({ row, costBySource }) => ({ ...row, matchSource: dominantSource(costBySource) }));
