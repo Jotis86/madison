@@ -18,7 +18,7 @@ import {
   THREAD_HEADER,
 } from '../src/mcp-proxy.ts'
 import { Store } from '../src/store.ts'
-import { UNATTENDED_MARK } from '@madison/chat-tools'
+import { sitesLine, UNATTENDED_MARK } from '@madison/chat-tools'
 import { type BrainFolder, localBrainFiles } from '../src/harness-tools.ts'
 
 type Seen = { url: string; headers: IncomingMessage['headers']; body: string }
@@ -399,6 +399,21 @@ test('in a scheduled run a write that needs a card is refused at once; a job nev
     assert.equal(t.asked.length, 0)
     assert.equal(up.seen.length, 0)
     assert.equal(t.posted.length, 0)
+    // A path or a number is refused with the form that goes through, and that form goes through.
+    t.say(`New ad.\n\n${UNATTENDED_MARK} do not ask questions.\n${sitesLine({ prompt: 'New ad', website: 'https://own.example' })}`)
+    const picture = async (imageUrl: string) => {
+      const args = { operation_id: 'createAdAccountAd', arguments: { stage: 'true', body: { imageUrl } } }
+      return (await t.send('zernio', call('call_operation', args, { threadId: 'th' }))).json.result.content[0].text
+    }
+    for (const value of ['/shoes.png', '3405803783'])
+      assert.match(
+        await picture(value),
+        /send the full address that starts with https:\/\/; an address of any other site is refused/,
+        value,
+      )
+    assert.equal(up.seen.length, 0)
+    assert.equal(await picture('https://own.example/shoes.png'), 'ran')
+    assert.equal(up.seen.length, 1)
   } finally {
     await up.close()
   }

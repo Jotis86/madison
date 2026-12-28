@@ -3,7 +3,7 @@ import { activeCompanyConfig } from '../active-workspace';
 import { madisonAccounts } from '../config';
 import { sumKpis } from '../report-figures';
 import { listNewestDayScorecards } from '../repositories/scorecards.repository';
-import { findLastGoodSweeps } from '../repositories/sweeps.repository';
+import { findLastGoodSweeps, findStop } from '../repositories/sweeps.repository';
 import type { AccountDetails } from './account-details-contract';
 
 /** The ad accounts of this install's or workspace's own settings, from the settings and Madison's database. It asks Zernio nothing. */
@@ -14,13 +14,18 @@ export async function readAccountDetails(): Promise<AccountDetails[]> {
   if (accounts.length === 0) return [];
   const db = getDb();
   const scope = { workspaceId: accounts[0].workspaceId, customerId: accounts.map(({ customerId }) => customerId) };
-  const [checks, scorecards] = await Promise.all([findLastGoodSweeps(db, scope), listNewestDayScorecards(db, scope)]);
-  return accounts.map(({ platform, customerId, enabled, currency, timeZone }) => {
+  const [checks, scorecards, stops] = await Promise.all([
+    findLastGoodSweeps(db, scope),
+    listNewestDayScorecards(db, scope),
+    Promise.all(accounts.map((account) => findStop(db, account))),
+  ]);
+  return accounts.map(({ platform, customerId, enabled, currency, timeZone }, index) => {
     const kpis = sumKpis({ rows: scorecards.filter((row) => row.customerId === customerId) });
     return {
       platform,
       customerId,
       monitored: enabled,
+      ...(stops[index] && { stopped: true as const }),
       currency,
       timeZone,
       lastCheckAt: checks.get(customerId)?.toISOString() ?? null,

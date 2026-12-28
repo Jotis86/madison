@@ -1,5 +1,6 @@
 import { getHierarchyLabel } from '@/libs/ads/config';
 import type { AdChangeDiffEntry, AdChangeType, StagedChangeSummary } from '@/components/ads/changes/types';
+import { ownValue } from '@/libs/utils/own-value';
 
 type ChangeLevel = 1 | 2 | 3;
 
@@ -21,7 +22,10 @@ const STATUS_VERBS: Record<string, string> = { paused: 'Pause', active: 'Resume'
 type LabelledChange = Pick<StagedChangeSummary, 'type' | 'platform' | 'request'>;
 type TypedChange = LabelledChange & { type: Exclude<AdChangeType, 'operation'> };
 
-const isTyped = (change: LabelledChange): change is TypedChange => change.type !== 'operation';
+const isTyped = (change: LabelledChange): change is TypedChange => Object.hasOwn(CHANGE_KINDS, change.type);
+/** A type that Zernio added later: it shows its own name. */
+export const hasUnknownType = (change: Pick<LabelledChange, 'type'>): boolean =>
+  change.type !== 'operation' && !Object.hasOwn(CHANGE_KINDS, change.type);
 
 const levelName = ({ type, platform }: TypedChange) =>
   getHierarchyLabel(platform, CHANGE_KINDS[type].level).toLowerCase();
@@ -34,7 +38,7 @@ const OBJECT_WORDS = /\bad (?:set|group)\b|\b(?:ad )?campaign\b/g;
 
 /** "addAdKeywords" reads "Add ad keywords": a write staged as its request is named by its operation. "deleteAdSet" reads "Delete ad group" on Google. */
 function operationLabel({ operation, platform }: { operation: string; platform: string }): string {
-  const words = operation.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(' ').map((word) => OPERATION_WORDS[word] ?? word);
+  const words = operation.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(' ').map((word) => ownValue(OPERATION_WORDS, word) ?? word);
   const [first = '', ...rest] = words;
   return [first.charAt(0).toUpperCase() + first.slice(1), ...rest]
     .join(' ')
@@ -43,6 +47,7 @@ function operationLabel({ operation, platform }: { operation: string; platform: 
 
 /** "Update ad set", "Create campaign": what the list can say from the change's type alone. */
 export function changeLabel(change: LabelledChange): string {
+  if (hasUnknownType(change)) return change.type;
   if (!isTyped(change)) return change.request ? operationLabel({ operation: change.request.operation, platform: change.platform }) : 'Change';
   const { verb, suffix } = CHANGE_KINDS[change.type];
   return [verb, levelName(change), suffix].filter(Boolean).join(' ');
@@ -52,7 +57,7 @@ export function changeLabel(change: LabelledChange): string {
 export function changeTitle({ change, diff }: { change: LabelledChange; diff?: AdChangeDiffEntry[] }): string {
   if (!isTyped(change)) return changeLabel(change);
   const status = diff?.find((entry) => entry.field === 'status')?.after;
-  const verb = CHANGE_KINDS[change.type].suffix === 'status' && typeof status === 'string' ? STATUS_VERBS[status] : undefined;
+  const verb = CHANGE_KINDS[change.type].suffix === 'status' && typeof status === 'string' ? ownValue(STATUS_VERBS, status) : undefined;
   return verb ? `${verb} ${levelName(change)}` : changeLabel(change);
 }
 

@@ -6,12 +6,13 @@ import { useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { ListChecks } from '@/components/ui/icons';
 import { ErrorMark, WarningMark } from '@/components/ui/marks';
+import { withUnseenShown } from '@/libs/unseen-signs';
 import { earlierCopy, proposedRule, type RuleAccount, type RuleDraft, type UserRule } from '@madison/core/madison/user-rules/contract';
 import { notWatched, SETTING_UP } from '../unwatched';
 import { RuleDialog } from './RuleDialog';
 import { RuleFacts } from './RuleFacts';
 import { OWNER_CHANGES_ADS } from './rule-words';
-import { listRules, OPTIONS_QUERY, RULES_KEY } from './rules-api';
+import { listRules, OPTIONS_QUERY, RULES_KEY, SUGGESTIONS_KEY } from './rules-api';
 
 const RulesLink = () => (
   <Link href="/rules" className="underline underline-offset-2 hover:text-foreground">
@@ -90,7 +91,11 @@ export function RuleProposalCard({ input }: { input: Record<string, unknown> }) 
     lastClick += 1;
     setAttempt({ state: 'form', accounts, canChangeAds });
   };
-  const title = saved ? `Saved rule: ${saved.name}` : draft ? `Proposed rule: ${draft.name}` : 'Proposed rule';
+  const title = saved
+    ? `Saved rule: ${withUnseenShown(saved.name)}`
+    : draft
+      ? `Proposed rule: ${withUnseenShown(draft.name)}`
+      : 'Proposed rule';
   return (
     <div className="not-prose w-full overflow-hidden rounded-md border border-border">
       <p className="flex items-center gap-2 bg-muted/60 px-3 py-1.5 text-xs text-muted-foreground">
@@ -112,7 +117,7 @@ export function RuleProposalCard({ input }: { input: Record<string, unknown> }) 
           </>
         ) : (
           <>
-            <p>{proposal?.why}</p>
+            <p>{withUnseenShown(proposal?.why ?? '')}</p>
             <RuleFacts draft={draft} />
             <Button size="sm" loading={attempt?.state === 'reading'} onClick={() => void show(draft)}>
               Open in the form
@@ -126,7 +131,7 @@ export function RuleProposalCard({ input }: { input: Record<string, unknown> }) 
             {attempt?.state === 'copy' ? (
               <p role="alert" className="text-xs text-foreground">
                 <WarningMark />
-                {`This ad account already has a rule like this one: ${attempt.name}. Look at it`} on the <RulesLink />, or{' '}
+                {`This ad account already has a rule like this one: ${withUnseenShown(attempt.name)}. Look at it`} on the <RulesLink />, or{' '}
                 <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => another(attempt)}>
                   make another one
                 </button>
@@ -151,7 +156,7 @@ export function RuleProposalCard({ input }: { input: Record<string, unknown> }) 
           proposal={draft}
           canChangeAds={attempt.canChangeAds}
           accounts={attempt.accounts}
-          refresh={() => queryClient.invalidateQueries({ queryKey: RULES_KEY })}
+          refresh={() => Promise.all([RULES_KEY, SUGGESTIONS_KEY].map((queryKey) => queryClient.invalidateQueries({ queryKey })))}
           onSaved={setSaved}
           onClose={() => setAttempt(null)}
         />

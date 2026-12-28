@@ -90,6 +90,21 @@ describe('fetchCampaignEconomics', () => {
       daily: [expect.objectContaining({ campaignId: '2' }), expect.objectContaining({ campaignId: '3' })],
     });
   });
+  it('says whether the results can come some hours later, and fails when the campaigns that did not fail are still on their way', async () => {
+    const read = () => fetchCampaignEconomics.fetch(context, { 'campaign-inventory': inventory });
+    const answer = (status: number) => new ZernioApiError('boom', 'http', { status });
+    get.mockRejectedValue(answer(503));
+    await expect(read()).rejects.toMatchObject({ passing: 'answer 503' });
+    get.mockReset();
+    get.mockRejectedValueOnce(answer(503)).mockRejectedValue(answer(409));
+    await expect(read()).rejects.toMatchObject({ passing: null });
+    get.mockReset();
+    get.mockRejectedValueOnce(answer(503)).mockResolvedValue(analytics('x', { backfillPending: true }));
+    await expect(read()).rejects.toMatchObject({ passing: 'answer 503' });
+    get.mockReset();
+    get.mockResolvedValue(analytics('x', { backfillPending: true }));
+    await expect(read()).resolves.toEqual({ daily: [] });
+  });
   it('gives no part of the campaigns when the time runs out, in a wait or in a call', async () => {
     const inWait = new AbortController();
     get.mockImplementation(async (path: string) => analytics(path.split('/')[5]));

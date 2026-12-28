@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 
 import { chooseAdAccount, forgetAdAccount, readAdAccountList } from '@madison/core/madison';
-import { chooseAdAccountSchema, platformSchema } from '@madison/core/madison/setup/connect-contract';
+import { chooseAdAccountSchema, onlyConnectionsSchema, platformSchema } from '@madison/core/madison/setup/connect-contract';
 
 import { NO_STORE, readJsonBody, withApiErrors, zodToApiError } from '@/libs/api/route';
 import { requireSettingsApi, requireSettingsChange } from '@/libs/setup/require-setup-api';
@@ -14,10 +14,16 @@ function platformOf(request: Request) {
   return parsed.data;
 }
 
-/** The ad accounts a person can pick from. */
+function onlyOf(request: Request) {
+  const parsed = onlyConnectionsSchema.safeParse(new URL(request.url).searchParams.getAll('connection'));
+  if (!parsed.success) throw zodToApiError(parsed.error);
+  return parsed.data;
+}
+
+/** The ad accounts a person can pick from. With `connection`, once for each: only the ones of these connections. */
 export const GET = withApiErrors('setup/ad-accounts', async (request: Request) => {
   await requireSettingsApi();
-  return NextResponse.json(await readAdAccountList(platformOf(request)), { headers: NO_STORE });
+  return NextResponse.json(await readAdAccountList(platformOf(request), onlyOf(request)), { headers: NO_STORE });
 });
 
 /** Madison works on this ad account from now on: it goes into the company's madison.yaml (in the cloud, the workspace's settings). */

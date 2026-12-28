@@ -1,6 +1,7 @@
 import { getHierarchyLabel } from '@/libs/ads/config';
 import { describeChangeValue, humanizeKey } from '@/components/ads/changes/change-values';
 import type { AdChangeDiffEntry } from '@/components/ads/changes/types';
+import { ownValue } from '@/libs/utils/own-value';
 
 /** What the values of one change are read with: the network's words, the ad account's currency, and whether it makes a new object. */
 export interface FieldContext {
@@ -106,7 +107,7 @@ const ACRONYMS: Record<string, string> = {
   roas: 'ROAS', cpa: 'CPA', cpc: 'CPC', cpm: 'CPM', cta: 'CTA', id: 'ID', ids: 'IDs', url: 'URL', urls: 'URLs', utm: 'UTM', os: 'OS', ai: 'AI', api: 'API', dsa: 'DSA', sms: 'SMS', pmax: 'Performance Max',
 };
 
-const withAcronyms = (words: string) => words.split(' ').map((word) => ACRONYMS[word.toLowerCase()] ?? word).join(' ');
+const withAcronyms = (words: string) => words.split(' ').map((word) => ownValue(ACRONYMS, word.toLowerCase()) ?? word).join(' ');
 
 /** "MAXIMIZE_CONVERSION_VALUE" and "conversionValue" read "Maximize conversion value" and "Conversion value". */
 const words = (key: string) => withAcronyms(humanizeKey(key));
@@ -150,6 +151,10 @@ function codeName(type: 'region' | 'language', code: string): string | null {
 }
 
 const DATE = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/;
+const isDay = (day: string) => {
+  const at = new Date(`${day}T00:00:00Z`);
+  return !Number.isNaN(at.getTime()) && at.toISOString().startsWith(day);
+};
 const dayText = (at: Date) => at.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 
 /**
@@ -158,11 +163,16 @@ const dayText = (at: Date) => at.toLocaleDateString('en-GB', { day: 'numeric', m
  */
 function dateText(value: string): string | null {
   const [, day, time, offset] = DATE.exec(value) ?? [];
-  const at = day ? new Date(offset ? value.replace(' ', 'T') : `${day}T00:00:00Z`) : null;
-  if (!at || Number.isNaN(at.getTime())) return null;
+  // A browser reads 31 February as 3 March.
+  if (!day || !isDay(day)) return null;
+  const at = new Date(offset ? value.replace(' ', 'T') : `${day}T00:00:00Z`);
+  if (Number.isNaN(at.getTime())) return null;
   if (!time) return dayText(at);
   return offset ? `${dayText(at)}, ${at.toISOString().slice(11, 16)} UTC` : `${dayText(at)}, ${time}`;
 }
+
+/** The last time that a date can hold, in Unix seconds. */
+const LAST_SECOND = 8.64e12;
 
 function numberText({ key, value, context }: { key: string; value: number; context: FieldContext }): string {
   if (/FractionMicros$/.test(key)) return `${decimal(value / 10_000)}%`;
@@ -170,7 +180,7 @@ function numberText({ key, value, context }: { key: string; value: number; conte
   if (MONEY_KEYS.has(key)) return formatMoney(value, context.currency);
   if (key === 'percent') return `${decimal(value)}%`;
   // Meta's high demand periods: Unix seconds.
-  if ((key === 'timeStart' || key === 'timeEnd') && value > 1e9) return dateText(new Date(value * 1000).toISOString()) ?? String(value);
+  if ((key === 'timeStart' || key === 'timeEnd') && value > 1e9 && value <= LAST_SECOND) return dateText(new Date(value * 1000).toISOString()) ?? String(value);
   if (key === 'roasAverageFloor' || key === 'targetRoas') return isGoogle(context.platform) ? `${decimal(value * 100)}%` : `${decimal(value)}×`;
   if (key === 'bidModifier') return value === 0 ? 'Off' : value === 1 ? 'No adjustment' : `${value > 1 ? '+' : '−'}${decimal(Math.abs(value - 1) * 100)}%`;
   return String(value);
@@ -178,8 +188,8 @@ function numberText({ key, value, context }: { key: string; value: number; conte
 
 function textValue({ key, value, context }: { key: string; value: string; context: FieldContext }): string {
   if (/Micros$/.test(key) && /^\d+$/.test(value)) return numberText({ key, value: Number(value), context });
-  if (key === 'bidStrategy') return (isGoogle(context.platform) ? GOOGLE_STRATEGIES : META_STRATEGIES)[value] ?? words(value);
-  if (/status$/i.test(key)) return STATUS_WORDS[value.toLowerCase()] ?? words(value);
+  if (key === 'bidStrategy') return ownValue(isGoogle(context.platform) ? GOOGLE_STRATEGIES : META_STRATEGIES, value) ?? words(value);
+  if (/status$/i.test(key)) return ownValue(STATUS_WORDS, value.toLowerCase()) ?? words(value);
   if (/(?:date|time)$/i.test(key)) return dateText(value) ?? value;
   if (COUNTRY_KEYS.has(key) && /^[A-Z]{2}$/.test(value)) return codeName('region', value) ?? value;
   if (key === 'languages' && /^[a-z]{2}(?:-[A-Za-z]{2,4})?$/.test(value)) return codeName('language', value) ?? value;
@@ -283,8 +293,14 @@ function keywordsOf(value: unknown): Omit<KeywordItem, 'status'>[] | null {
   return items.every((item) => item !== null) ? items : null;
 }
 
+/** A text that reads as another match type in Google's own syntax: it has brackets or quotes itself, or ends like a type in words. */
+const OWN_SIGNS = /[[\]"“”„‟″＂［］]|, (?:exact|phrase|broad) match$/iu;
+/** The type of such a keyword stands in words after its text. */
+export const saysMatch = ({ text }: Pick<KeywordItem, 'text'>): boolean => OWN_SIGNS.test(text);
+
 /** A keyword in Google's own syntax: [exact], "phrase", broad. */
-export const keywordSyntax = ({ text, match }: Pick<KeywordItem, 'text' | 'match'>) => (match === 'exact' ? `[${text}]` : match === 'phrase' ? `"${text}"` : text);
+export const keywordSyntax = ({ text, match }: Pick<KeywordItem, 'text' | 'match'>) =>
+  saysMatch({ text }) ? `${text}, ${match} match` : match === 'exact' ? `[${text}]` : match === 'phrase' ? `"${text}"` : text;
 
 /** What is new, kept and gone between two lists, by what identifies an entry; the kept and new ones in the new order. */
 function compared<Item>({ before, after, same }: { before: Item[]; after: Item[]; same: (item: Item) => string }): (Item & { status: ItemStatus })[] {
@@ -304,7 +320,7 @@ function keywordsField({ entry, context }: { entry: AdChangeDiffEntry; context: 
   const key = lastKey(entry.field);
   const isKeywordWrite = Boolean(context.keywordWrite);
   const edit = isKeywordWrite && (key === 'add' || key === 'remove');
-  const list = KEYWORD_LISTS[key];
+  const list = ownValue(KEYWORD_LISTS, key);
   if (!edit && !list) return null;
   const after = keywordsOf(entry.after);
   if (!after) return null;
@@ -315,7 +331,7 @@ function keywordsField({ entry, context }: { entry: AdChangeDiffEntry; context: 
   const before = !context.creates && entry.beforeAvailable ? keywordsOf(entry.before ?? []) : null;
   // An ad edit sets the keywords of the whole ad group, though it shows on the one ad.
   const ofAdGroup = `the ${isNegative ? 'negative keywords' : 'keywords'} of the whole ad group`;
-  if (before) return { ...base, ...(isKeywordWrite ? {} : { warning: `Changes ${ofAdGroup}, not only of this ad.` }), label: noun, items: compared({ before, after, same: keywordSyntax }) };
+  if (before) return { ...base, ...(isKeywordWrite ? {} : { warning: `Changes ${ofAdGroup}, not only of this ad.` }), label: noun, items: compared({ before, after, same: ({ text, match }) => `${match} ${text}` }) };
   // Keywords of a new object are simply its own, and a keyword write adds to the list in use. Any other edit sends the
   // whole list: Zernio removes the live keywords that are not in it.
   const replaces = replacesKeywords(context);
@@ -334,7 +350,7 @@ const SILENT_PREFIXES = new Set(['targeting', 'creative', 'platformSpecificData'
 
 /** What the amount beside a bid strategy is: a target CPA, a limit per click, a bid cap. */
 const amountLabel = ({ strategy, context }: { strategy: string | null; context: FieldContext }) =>
-  (isGoogle(context.platform) ? GOOGLE_AMOUNT_LABELS : META_AMOUNT_LABELS)[strategy ?? ''] ?? 'Bid amount';
+  ownValue(isGoogle(context.platform) ? GOOGLE_AMOUNT_LABELS : META_AMOUNT_LABELS, strategy ?? '') ?? 'Bid amount';
 
 function labelOf({ field, context, strategy }: { field: string; context: FieldContext; strategy: string | null }): string {
   const key = lastKey(field);
@@ -349,10 +365,10 @@ function labelOf({ field, context, strategy }: { field: string; context: FieldCo
   if (key === 'roasAverageFloor') return google ? 'Target ROAS' : 'ROAS goal';
   const own = /^(campaign|adSet)(Name|Status)$/.exec(field);
   if (own) return `${words(getHierarchyLabel(context.platform, own[1] === 'campaign' ? 1 : 2))} ${own[2].toLowerCase()}`;
-  const known = FIELD_LABELS[field] ?? FIELD_LABELS[key];
+  const known = ownValue(FIELD_LABELS, field) ?? ownValue(FIELD_LABELS, key);
   const path = field.split('.');
   const shown = SILENT_PREFIXES.has(path[0]) && path.length > 1 ? path.slice(1) : path;
-  if (known) return shown.length > 1 && path[0] !== 'targetImpressionShare' && !FIELD_LABELS[field] ? `${words(shown[0])}, ${known}` : known;
+  if (known) return shown.length > 1 && path[0] !== 'targetImpressionShare' && !Object.hasOwn(FIELD_LABELS, field) ? `${words(shown[0])}, ${known}` : known;
   // Micros are an amount by the time they show.
   const [first, ...rest] = shown.map((part) => words(part.replace(/(?:Fraction)?Micros$/, '')));
   return [first, ...rest.map((word) => word.replace(/^[A-Z](?=[a-z])/, (letter) => letter.toLowerCase()))].join(', ');
@@ -372,7 +388,7 @@ const isCopy = (context: FieldContext) => /Copy$|^duplicate/.test(context.operat
 const isLocator = ({ field, context }: { field: string; context: FieldContext }) => isInPath({ field, context }) || (PARENT_IDS.has(field) && !(isCopy(context) && field !== 'platform'));
 
 function locatorLabel(field: string, platform: string): string {
-  const label = LOCATORS[field] ?? words(field);
+  const label = ownValue(LOCATORS, field) ?? words(field);
   return label === 'Ad set ID' ? `${words(getHierarchyLabel(platform, 2))} ID` : label;
 }
 
@@ -454,7 +470,7 @@ function listField({ entry, label, context }: { entry: AdChangeDiffEntry; label:
   if (replacesNegativeLists({ key, context })) {
     return { kind: 'list', key: entry.field, label: 'Negative keyword list IDs, the whole new set', items: items.map(({ identity: _identity, ...item }) => item), beforeUnknown: false, warning: 'Replaces every negative list of the campaign, not known here. Lists not in this set are detached.' };
   }
-  return { kind: 'list', key: entry.field, label, items: items.map(({ identity: _identity, ...item }) => item), beforeUnknown: !context.creates && !entry.beforeAvailable && !edits, ...(key in KEYWORD_LISTS && replacesKeywords(context) ? { warning: KEYWORDS_GO } : {}) };
+  return { kind: 'list', key: entry.field, label, items: items.map(({ identity: _identity, ...item }) => item), beforeUnknown: !context.creates && !entry.beforeAvailable && !edits, ...(Object.hasOwn(KEYWORD_LISTS, key) && replacesKeywords(context) ? { warning: KEYWORDS_GO } : {}) };
 }
 
 function valueField({ entry, label, context }: { entry: AdChangeDiffEntry; label: string; context: FieldContext }): ValueField {

@@ -4,6 +4,7 @@ import { withRequestDatabase } from '@madison/core/db/request-database';
 
 import { registerCloudStores, type StoreBindings } from './cloud-stores';
 import { failedAnswer } from './failure';
+import { overHttp } from './https';
 import { withSecurityHeaders } from './security-headers';
 
 /**
@@ -24,11 +25,14 @@ interface WorkerContext {
 /**
  * The Worker entry of the cloud web app (wrangler.jsonc `main`). Each request gets a database of its own on Hyperdrive
  * (packages/core/db/request-database.ts): a Worker must not share a connection between requests. vinext's fetch
- * handler then serves the request as `next start` would. Each answer gets the browser's security headers.
+ * handler then serves the request as `next start` would. A page over http goes to https first (https.ts).
+ * Each answer gets the browser's security headers.
  */
 export default {
   async fetch(request: Request, bindings: Bindings, ctx: WorkerContext): Promise<Response> {
     try {
+      const sentOn = overHttp(request, process.env.BETTER_AUTH_URL);
+      if (sentOn) return withSecurityHeaders(sentOn);
       registerCloudStores(bindings);
       return withSecurityHeaders(
         await withRequestDatabase(

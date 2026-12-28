@@ -23,6 +23,7 @@ import type { ZernioSource } from '../workspace-chat-rpc';
 import { workspaceContext } from '../workspace-context';
 import { changeWorkspaceSettings, withoutSettingsAdAccount, withSettingsAdAccount } from '../workspace-settings-write';
 import {
+  BUSY_WAIT_S,
   isReadyToChoose,
   isUsable,
   type AdAccountChoice,
@@ -76,24 +77,37 @@ const MORE_LANES = 2;
 /**
  * Every ad account that the key reaches on one platform, for the person to pick from. A connection that gives no list, such as one
  * whose login has ended, does not hide the ad accounts of the others: the list fails only when it would be empty. It reads up to three
- * connections at a time.
+ * connections at a time. `only`: no other connection than these is read. `waitSeconds`: a part of it met a limit of Zernio, which takes no call before then.
  */
-export async function readAdAccountList(platform: MadisonPlatform): Promise<{ adAccounts: AdAccountChoice[]; missing: MissingAdAccounts }> {
+export async function readAdAccountList(
+  platform: MadisonPlatform,
+  only: readonly string[] = [],
+): Promise<{ adAccounts: AdAccountChoice[]; missing: MissingAdAccounts; waitSeconds?: number }> {
   const read = async (zernio: ZernioApi) => {
     let missing: MissingAdAccounts = null;
     let failure: unknown;
     let stopped = false;
+    let waitSeconds = 0;
+    const noteBusy = (error: unknown) => {
+      if (error instanceof ZernioApiError && error.reason === 'rate-limited')
+        waitSeconds = Math.max(waitSeconds, error.details.retryAfterSeconds ?? BUSY_WAIT_S);
+    };
     // A list with a page that failed keeps the pages before it.
     const cut = (error?: unknown) => {
       missing = 'some';
       if (error === undefined) return;
       failure ??= error;
+      noteBusy(error);
       logger.warn('[madison/setup] a later page of a list of ad accounts not read', { platform, status: statusOf(error) });
     };
-    const connections = await pages(
+    const all = await pages(
       (cursor) => zernio.get('/account-health', { platform: CONNECTION_PLATFORM[platform], limit: PAGE, cursor }, accountsSchema),
-      { onCut: cut },
+      {
+        onCut: cut,
+        isEnough: only.length > 0 ? (page) => only.every((id) => page.some((connection) => connection.id === id)) : undefined,
+      },
     );
+    const connections = only.length > 0 ? all.filter(({ id }) => only.includes(id)) : all;
     // An ad account that two connections reach is listed once, with a connection that works.
     connections.sort((a, b) => Number(a.needsReconnect) - Number(b.needsReconnect));
     // In the order of the connections, whichever answers first.
@@ -112,6 +126,7 @@ export async function readAdAccountList(platform: MadisonPlatform): Promise<{ ad
         lists[index] = needsReconnect ? accounts.map((account) => ({ ...account, loginEnded: true as const })) : accounts;
       } catch (error) {
         failure ??= error;
+        noteBusy(error);
         const status = statusOf(error);
         logger.warn('[madison/setup] the ad accounts of a connection not read', { platform, status });
         if (needsReconnect && isOfOneConnection(status)) missing ??= 'ended';
@@ -148,6 +163,7 @@ export async function readAdAccountList(platform: MadisonPlatform): Promise<{ ad
           return isInUse(account) ? { ...account, inUse: true as const } : account;
         }),
       missing,
+      ...(waitSeconds > 0 ? { waitSeconds } : {}),
     };
   };
   // The wait comes first, so that it takes nothing from the time of the list.

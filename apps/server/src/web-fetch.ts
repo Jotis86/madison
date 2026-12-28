@@ -60,6 +60,9 @@ export class WebFetchMeter {
 /** The one meter of the process: every chat of the install counts against it. */
 const installMeter = new WebFetchMeter()
 
+/** Why a host is not opened; null when it may be. `from`: after a redirect, the host that was asked for. */
+type SiteRefusal = (host: string, from?: string) => string | null
+
 /** Why a fetch failed, for the model: short and in fixed words. */
 class WebFetchError extends Error {
   override name = 'WebFetchError'
@@ -70,10 +73,7 @@ class WebFetchError extends Error {
  * (job-fetch.ts), each redirect checked again (5 at most), 10 s in all, 2 MB read, text types only. A status of 400 or
  * more comes back with no text.
  */
-export async function fetchWebPage(
-  raw: unknown,
-  opts: FetchOptions & { refusal?: (host: string) => string | null } = {},
-): Promise<WebPage> {
+export async function fetchWebPage(raw: unknown, opts: FetchOptions & { refusal?: SiteRefusal } = {}): Promise<WebPage> {
   // Both lists: web-page.ts's also refuses Teredo (2001::/32), which job-fetch.ts lets through.
   const lookup = checkedLookup(
     opts.resolve ?? systemResolve,
@@ -81,12 +81,13 @@ export async function fetchWebPage(
   )
   const signal = AbortSignal.any([AbortSignal.timeout(opts.timeoutMs ?? WEB_FETCH_TIMEOUT_MS), ...(opts.signal ? [opts.signal] : [])])
   let next = webUrl(raw)
+  const asked = 'error' in next ? undefined : next.url.hostname
   for (let hop = 0; ; hop++) {
     // A redirect's target is the server's choice: its address is not named.
     if ('error' in next)
       throw new WebFetchError(hop === 0 ? next.error : `The page redirects to an address that is not fetched. ${next.error}`)
     const url = next.url
-    const refused = opts.refusal?.(url.hostname) ?? null
+    const refused = opts.refusal?.(url.hostname, hop > 0 ? asked : undefined) ?? null
     if (refused !== null) throw new WebFetchError(refused)
     let got: { res: IncomingMessage; body: Buffer }
     try {
@@ -127,7 +128,7 @@ export async function webFetchCall(
     meter?: WebFetchMeter
     log?: (line: string) => void
     fetchOptions?: FetchOptions
-    refusal?: (host: string) => string | null
+    refusal?: SiteRefusal
   } = {},
 ): Promise<Result> {
   const log = deps.log ?? (() => {})
@@ -157,11 +158,7 @@ export async function webFetchCall(
 }
 
 /** The tool on the madison server of a chat. `who`: the chat, for the log. `refusal`: why the chat's turn does not open pages of a host. */
-export function webFetchTool(
-  who: string = randomUUID(),
-  log?: (line: string) => void,
-  refusal?: (host: string) => string | null,
-): ToolDefinition {
+export function webFetchTool(who: string = randomUUID(), log?: (line: string) => void, refusal?: SiteRefusal): ToolDefinition {
   return tool(
     WEB_FETCH_TOOL,
     WEB_FETCH_DESCRIPTION,

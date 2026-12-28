@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatEvent } from '@madison/core/madison';
+import { LOCAL_OWNER_ID } from '@madison/core/madison/owner-identity';
 import { ChatApiError } from './chat-api';
 import { applyEvent, emptyTranscript, type Transcript } from './transcript';
 import type { ChatState } from './chat-state';
@@ -164,12 +165,12 @@ const stream = (events: ChatEvent[]) => {
   h.session.current = { ...h.session.current, transcript: play(events) };
 };
 
-function show(cloud = false, ofSetup = false) {
+function show(cloud = false, ofSetup = false, userEmail = 'staff@example.com') {
   const client = new QueryClient();
   const chat = () => (
     <QueryClientProvider client={client}>
       <ModelNeedProvider>
-        <MadisonChat userId="user-1" cloud={cloud} ofSetup={ofSetup} />
+        <MadisonChat userId="user-1" userEmail={userEmail} cloud={cloud} ofSetup={ofSetup} />
       </ModelNeedProvider>
     </QueryClientProvider>
   );
@@ -1174,6 +1175,26 @@ describe('MadisonChat after a missing Claude login', () => {
     rerender();
     await act(async () => void (await h.thread.current.onSignedIn({ auto: true })));
     expect(h.rewindToMessage).not.toHaveBeenCalled();
+    await act(async () => void (await h.thread.current.onSignedIn({ auto: false })));
+    expect(h.rewindToMessage).toHaveBeenCalledExactlyOnceWith({ sessionId: SESSION_ID, messageId: FAILED_ID });
+  });
+
+  it.each([
+    ['the same person', 'Staff@example.com', 'staff@example.com', true],
+    ['another person', 'other@example.com', 'staff@example.com', false],
+    ['the one owner of an install', LOCAL_OWNER_ID, LOCAL_OWNER_ID, true],
+    ['the one owner, for a message from before the name of the owner changed', LOCAL_OWNER_ID, 'staff@example.com', true],
+  ])('on the page of %s, sends the message by itself: %s, %s, %s', async (_name, userEmail, sender, sends) => {
+    const rerender = show(false, false, userEmail);
+    h.rewindToMessage.mockResolvedValue(undefined);
+    const [message, ...end] = failed(FAILED_ID);
+    stream([{ ...message!, payload: { ...message!.payload, userEmail: sender } }, ...end]);
+    rerender();
+    await act(async () => void (await h.thread.current.onSignedIn({ auto: true })));
+    expect(h.rewindToMessage).toHaveBeenCalledTimes(sends ? 1 : 0);
+    if (sends) return;
+    expect(h.sendMessage).not.toHaveBeenCalled();
+    // Send again stays, for each person.
     await act(async () => void (await h.thread.current.onSignedIn({ auto: false })));
     expect(h.rewindToMessage).toHaveBeenCalledExactlyOnceWith({ sessionId: SESSION_ID, messageId: FAILED_ID });
   });

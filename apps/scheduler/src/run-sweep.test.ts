@@ -5,6 +5,7 @@ import { madisonAccounts, madisonConfig, madisonAccount, RULE_CHECK_KIND, type M
 import { checkOf, madisonRules, readsHourlyWindow } from '@madison/core/madison/rules/definitions';
 import type { MadisonDb, RuleCheckState, StateRow } from '@madison/core/madison/types';
 import { runInWorkspaceContext } from '@madison/core/madison/workspace-context-store';
+import { ZernioApiError } from '@madison/core/zernio-api/client';
 import { keyword } from '@madison/core/madison/__tests__/keyword-fixtures';
 import { fetchSources, type SourceContext, type SourceResults } from './sources';
 import { ACTIVITY, LIVE_CAMPAIGNS } from './sources/meta/fixtures';
@@ -12,6 +13,7 @@ import type { ZernioClient } from './zernio-client';
 
 const h = vi.hoisted(() => ({
   insertRunningSweep: vi.fn(),
+  findPartDays: vi.fn(),
   findRunningSweep: vi.fn(),
   markAbandonedSweeps: vi.fn(),
   finishSweep: vi.fn(),
@@ -38,6 +40,11 @@ const h = vi.hoisted(() => ({
   notMadeChecks: vi.fn(),
   readCheckSave: vi.fn(),
   noteCheckOfLogin: vi.fn(),
+  findStop: vi.fn(),
+  findUnlisted: vi.fn(),
+  findChangesReadAt: vi.fn(),
+  recordStopOrStart: vi.fn(),
+  moveChangeCursor: vi.fn(),
 }));
 vi.mock('@madison/core/madison/setup/login-rules', () => ({ noteCheckOfLogin: h.noteCheckOfLogin }));
 // The test company's settings, or the same without `searchIntents` while `h.noSearchIntents` is set.
@@ -50,12 +57,17 @@ vi.mock('@madison/core/madison/company-config', async (importOriginal) => {
 });
 vi.mock('@madison/core/madison/repositories/sweeps.repository', () => ({
   insertRunningSweep: h.insertRunningSweep,
+  findPartDays: h.findPartDays,
   findRunningSweep: h.findRunningSweep,
   markAbandonedSweeps: h.markAbandonedSweeps,
   finishSweep: h.finishSweep,
+  findStop: h.findStop,
+  findUnlisted: h.findUnlisted,
+  findChangesReadAt: h.findChangesReadAt,
 }));
 vi.mock('@madison/core/madison/repositories/events.repository', () => ({
   recordRunFailure: h.recordRunFailure,
+  recordStopOrStart: h.recordStopOrStart,
   listStaffChangedCampaignIds: h.listStaffChangedCampaignIds,
   listSweepFindingChanges: h.listSweepFindingChanges,
   listEvents: h.listEvents,
@@ -80,7 +92,11 @@ vi.mock('@madison/core/madison/repositories/retention.repository', () => ({ prun
 vi.mock('@madison/core/madison/repositories/keyword-audits.repository', () => ({ replaceAudit: h.replaceAudit }));
 vi.mock('@madison/core/madison/ask-search-intents', () => ({ askSearchIntents: h.askSearchIntents }));
 vi.mock('@madison/core/madison/repositories/scorecards.repository', () => ({ upsertScorecards: h.upsertScorecards }));
-vi.mock('@madison/core/madison/repositories/state.repository', () => ({ findState: h.findState, saveState: h.saveState }));
+vi.mock('@madison/core/madison/repositories/state.repository', () => ({
+  findState: h.findState,
+  saveState: h.saveState,
+  moveChangeCursor: h.moveChangeCursor,
+}));
 vi.mock('@madison/core/madison/repositories/findings.repository', () => ({
   CHANGE_CHECK_KEY: 'unexpected-change',
   listLiveFindings: h.listLiveFindings,
@@ -216,6 +232,9 @@ const run = (overrides: Partial<Parameters<typeof runSweep>[0]> = {}) =>
 
 beforeEach(() => {
   vi.resetAllMocks();
+  h.findStop.mockResolvedValue(null);
+  h.findChangesReadAt.mockResolvedValue(null);
+  h.moveChangeCursor.mockResolvedValue(true);
   h.findRunningSweep.mockResolvedValue(null);
   h.insertRunningSweep.mockResolvedValue('sweep00000000000000000001');
   h.markAbandonedSweeps.mockResolvedValue([]);
@@ -407,16 +426,22 @@ describe('runSweep', () => {
       expect(h.recordRunFailure).toHaveBeenCalledOnce();
     });
 
-    it('notes none for a reason that stays, when something was read, for an order of a person, and with no queue', async () => {
+    it('notes none for a reason that stays, for an order of a person, and with no queue', async () => {
       const none = { status: 'parked', second: undefined };
-      expect(await daily({ planned: true }, { ...busy, 'ad-strength': failed(null) })).toEqual(none);
+      expect(await daily({ planned: true }, { ...busy, 'campaign-economics': failed(null) })).toEqual(none);
+      const tooMany = { 'campaign-inventory': { status: 'ok' as const, data: [], rows: 0 }, 'campaign-economics': failed() };
+      expect(await daily({ planned: true }, { ...tooMany, 'ad-strength': failed('answer 503') })).toEqual(none);
       expect(await daily({ planned: true }, { 'campaign-inventory': failed() })).toEqual(none);
       expect(await daily({ planned: false }, busy)).toEqual(none);
       expect(await daily(undefined, busy)).toEqual(none);
       expect(await daily({ planned: true }, { campaigns: failed('answer 503') }, 'hourly')).toEqual(none);
-      expect(await daily({ planned: true }, { ...busy, 'ad-strength': { status: 'ok', data: [], rows: 0 } })).toMatchObject({
-        second: undefined,
-      });
+    });
+
+    it('notes it also when only the results of the campaigns are missing, and none when they are there', async () => {
+      const strength = { status: 'ok' as const, data: [], rows: 0 };
+      expect(await daily({ planned: true }, { ...busy, 'ad-strength': strength })).toEqual({ status: 'parked', second });
+      const read = { status: 'ok' as const, data: { daily: [] }, rows: 0 };
+      expect(await daily({ planned: true }, { ...busy, 'campaign-economics': read })).toEqual({ status: 'ok', second: undefined });
     });
 
     it('fails a second time without a third try and without a second line in the history', async () => {
@@ -1244,6 +1269,294 @@ describe('runSweep', () => {
       expect(await flagged(async (_id, path) => (path.endsWith('icp.md') ? list('jobs', 'free') : products))).toEqual(['free stickers']);
     });
   });
+  it('stores the days that Meta did not send and the size of its queries, and takes no usual spend from a part', async () => {
+    const meta = { ...madisonAccount('act_1234567890'), timeZone: 'UTC' };
+    const daily = Array.from({ length: 30 }, (_, index) => ({
+      campaignId: 'c1',
+      campaignName: null,
+      date: new Date(NOW.getTime() - (index + 1) * 86_400_000).toISOString().slice(0, 10),
+      spend: 40,
+      impressions: 1,
+      clicks: 1,
+      conversions: 0,
+    }));
+    const missing = { from: '2026-08-01', to: '2026-09-01' };
+    const reads = (part: object) => async () => ({
+      'campaign-economics': { status: 'ok' as const, data: { daily, ...part }, rows: 1 },
+    });
+    expect(await run({ config: meta, kind: 'daily', fetchSources: reads({ missing, partDays: 8 }) })).not.toHaveProperty('usualSpend');
+    expect(h.finishSweep.mock.calls[0][1].summary.sources).toEqual({
+      'campaign-economics': { status: 'ok', rows: 1, missing, partDays: 8 },
+    });
+    // Meta's numbers are of the whole account: no list of campaigns has to prove it.
+    expect(await run({ config: meta, kind: 'daily', fetchSources: reads({}) })).toMatchObject({ usualSpend: 40 });
+    expect(h.finishSweep.mock.calls[1][1].summary.sources).toEqual({ 'campaign-economics': { status: 'ok', rows: 1 } });
+  });
+  describe('which checks were really made in a run that read no numbers', () => {
+    const meta = { ...madisonAccount('act_1234567890'), timeZone: 'UTC' };
+    const DAILY = ['cpc-drift', 'conversion-health', 'frequency'];
+    /** The daily rules of the account, as Zernio ran them. */
+    const rules = (lastRun: Partial<NonNullable<RuleCheckState['lastRun']>>): RuleCheckState[] =>
+      madisonRules(meta)
+        .filter(({ checkKey }) => DAILY.includes(checkKey))
+        .map(({ checkKey, variant, body }) => ({
+          checkKey,
+          variant,
+          ruleId: body.name,
+          lastRun: { ranAt: NOW.toISOString(), outcome: 'no_match', today: null, judged: 4, ...lastRun },
+          openAlerts: [],
+        }));
+    const failed = (error: string) => ({ status: 'failed' as const, error, rateLimited: false });
+    const checksAfter = async (states: RuleCheckState[], economics: object) => {
+      h.finishSweep.mockClear();
+      h.recordRunFailure.mockClear();
+      const { status } = await run({
+        config: meta,
+        kind: 'daily',
+        fetchSources: async () =>
+          ({ 'campaign-economics': economics, 'rule-checks': { status: 'ok', data: states, rows: 3 } }) as SourceResults,
+      });
+      const { checks, skipReasons = {} } = h.finishSweep.mock.calls[0][1].summary;
+      return { status, checks: DAILY.map((key) => checks[key]), reasons: DAILY.map((key) => skipReasons[key]) };
+    };
+    const TOO_MUCH = failed('too much data for one check');
+
+    it('a large ad account: the rules that Zernio ran today on its campaigns count, and the history says so', async () => {
+      expect(await checksAfter(rules({}), TOO_MUCH)).toEqual({
+        status: 'parked',
+        checks: ['ran', 'ran', 'ran'],
+        reasons: [undefined, undefined, undefined],
+      });
+      expect(h.recordRunFailure.mock.calls[0][1]).toMatchObject({ kind: 'daily', status: 'parked', checked: true });
+    });
+
+    it('a connection that was removed: a rule that found no campaign does not count, nor one that did not run since', async () => {
+      const gone = failed('Madison could not read this.');
+      expect(await checksAfter(rules({ judged: 0 }), gone)).toEqual({
+        status: 'parked',
+        checks: ['skipped', 'skipped', 'skipped'],
+        reasons: ['nothing-judged', 'nothing-judged', 'nothing-judged'],
+      });
+      expect(h.recordRunFailure.mock.calls[0][1]).toMatchObject({ checked: false });
+      // An hourly check also reads the alerts of the person's own rules: that says nothing of Madison's.
+      h.recordRunFailure.mockClear();
+      h.finishSweep.mockClear();
+      await run({
+        fetchSources: async () => ({ campaigns: gone, 'status-events': gone, 'user-rules': { status: 'ok', data: [], rows: 0 } }),
+      });
+      expect(h.finishSweep.mock.calls[0][1]).toMatchObject({ status: 'parked', summary: { checks: { 'user-rule': 'skipped' } } });
+      expect(h.recordRunFailure.mock.calls[0][1]).toMatchObject({ kind: 'hourly', checked: false });
+      const old = rules({ ranAt: new Date(NOW.getTime() - 3 * 86_400_000).toISOString() });
+      expect((await checksAfter(old, gone)).reasons).toEqual(['run-stale', 'run-stale', 'run-stale']);
+    });
+
+    it('a normal day: a rule with no campaign that runs is a check that was made', async () => {
+      const daily = { status: 'ok', data: { daily: [] }, rows: 1 };
+      expect(await checksAfter(rules({ judged: 0 }), daily)).toMatchObject({ status: 'ok', checks: ['ran', 'ran', 'ran'] });
+    });
+
+    it('closes no problem and counts no check on old numbers of an ad account that is not active', async () => {
+      h.listLiveFindings.mockResolvedValue([liveCpaDrift]);
+      const results = async (): Promise<SourceResults> => ({ ...hourlyOk(), campaigns: failed('the ad account is not active') });
+      const { status } = await run({ fetchSources: results });
+      expect(status).toBe('parked');
+      const { checks, skipReasons } = h.finishSweep.mock.calls[0][1].summary;
+      const hourly = config.ruleChecks.filter((key) => RULE_CHECK_KIND[key] === 'hourly' && checks[key]);
+      expect(hourly.length).toBeGreaterThan(0);
+      for (const key of hourly) expect([key, checks[key], skipReasons[key]]).toEqual([key, 'skipped', 'account-not-active']);
+      expect(h.saveSweepResults.mock.calls[0][1].plan.counts.resolved).toBe(0);
+    });
+  });
+  describe('an hourly check that could not read the campaigns', () => {
+    const HOURLY = config.ruleChecks.filter((key) => RULE_CHECK_KIND[key] === 'hourly');
+    const judged = (count: number) =>
+      quietRules(config).map((rule) => ({ ...rule, lastRun: rule.lastRun && { ...rule.lastRun, judged: count } }));
+    const failed = (error: string) => ({ status: 'failed' as const, error, rateLimited: false });
+    /** The login of the ad account ended. The log of Madison's own status automation is Zernio's, so it still answers, with nothing in it. */
+    const ended = (error = 'Madison could not read this.'): SourceResults => ({
+      ...hourlyOk(),
+      campaigns: failed(error),
+      'change-events': failed(error),
+      'rule-checks': { status: 'ok', data: judged(0), rows: 5 },
+    });
+
+    it('is no good one after the login of the ad account ended, although other reads answer', async () => {
+      h.listLiveFindings.mockResolvedValue([liveCpaDrift]);
+      expect((await run({ fetchSources: async () => ended() })).status).toBe('parked');
+      const [, row] = h.finishSweep.mock.calls[0];
+      expect(row.status).toBe('parked');
+      expect(Object.keys(row.summary.checks).filter((key) => row.summary.checks[key] === 'ran')).toEqual([]);
+      expect(row.error).toBe('the campaigns were not read');
+      expect(HOURLY.length).toBeGreaterThan(0);
+      expect(h.recordRunFailure.mock.calls[0][1]).toMatchObject({ kind: 'hourly', status: 'parked', checked: false });
+      expect(h.saveSweepResults.mock.calls[0][1].plan.counts).toMatchObject({ opened: 0, resolved: 0 });
+    });
+
+    it('is no good one when only the campaigns are missing, and the changes that it read are kept', async () => {
+      const outcome = await run({ fetchSources: async () => ({ ...hourlyOk(), campaigns: failed('answer 503') }) });
+      expect(outcome.status).toBe('parked');
+      expect(h.saveSweepResults.mock.calls[0][1].changes.events).toEqual([budgetChange]);
+    });
+
+    it('stops the checks of a connection that was removed, also while the status automation answers', async () => {
+      h.findUnlisted.mockResolvedValue({ since: '2026-10-08T09:07:20.000Z' });
+      const isListed = vi.fn(async () => false);
+      expect((await run({ isListed, fetchSources: async () => ended('Zernio does not find this connection') })).status).toBe('stopped');
+      expect(h.recordStopOrStart).toHaveBeenCalledOnce();
+    });
+
+    it('still asks for the review of a problem that Zernio judged in that round', async () => {
+      const opened = { ...liveCpaDrift, id: 'f2', checkKey: 'spend-pace', key: 'spend-pace:campaign:c1', evidence: { ratio: 2 } };
+      // The rules read what is stored before the check, and the review what it stored.
+      const stored = () => h.listLiveFindings.mockResolvedValueOnce([]).mockResolvedValueOnce([opened]);
+      h.listSweepFindingChanges.mockResolvedValue([{ findingId: 'f2', type: 'opened' }]);
+      const alert = {
+        campaignId: 'c1',
+        severity: 'warning' as const,
+        openedAt: NOW.toISOString(),
+        campaignName: 'Brand',
+        matched: true,
+        conditions: [{ metric: 'spend', window: 'today_so_far', compareTo: 'usual', actual: 1.8 }],
+      };
+      const paced = judged(3).map((rule) =>
+        rule.checkKey === 'spend-pace' && rule.ruleId.startsWith('2 - ') ? { ...rule, openAlerts: [alert] } : rule,
+      );
+      const requestJob = vi.fn();
+      const good = async () => ({ ...hourlyOk(), 'rule-checks': { status: 'ok' as const, data: paced, rows: 5 } });
+      stored();
+      await run({ requestJob, fetchSources: good });
+      const asked = requestJob.mock.calls.length;
+      requestJob.mockClear();
+      stored();
+      const outcome = await run({ requestJob, fetchSources: async () => ({ ...(await good()), campaigns: failed('answer 503') }) });
+      expect([outcome.status, requestJob.mock.calls.length]).toEqual(['parked', asked]);
+      expect(asked).toBe(1);
+      // An older problem whose review did not come is asked for again too, while Zernio judges the alerts.
+      h.listSweepFindingChanges.mockResolvedValue([]);
+      h.listLiveFindings.mockResolvedValue([opened]);
+      const older = async (count: number) => {
+        requestJob.mockClear();
+        const states = { status: 'ok' as const, data: count > 0 ? paced : judged(0), rows: 5 };
+        await run({ requestJob, fetchSources: async () => ({ ...ended(), 'rule-checks': states }) });
+        return requestJob.mock.calls.length;
+      };
+      expect([await older(3), await older(0)]).toEqual([1, 0]);
+    });
+
+    it('asks for the review of the day when only the results are missing, but not before the second try or when nothing was read', async () => {
+      const rules = madisonRules(config).flatMap(({ checkKey, variant, body }) =>
+        RULE_CHECK_KIND[checkKey] === 'daily'
+          ? [
+              {
+                checkKey,
+                variant,
+                ruleId: body.name,
+                lastRun: { ranAt: NOW.toISOString(), outcome: 'no_match' as const, today: '2026-10-08', hourlyThrough: null, judged: 3 },
+                openAlerts: [],
+              },
+            ]
+          : [],
+      );
+      const inventory = { status: 'ok' as const, data: [], rows: 0 };
+      const askedAfter = async (sources: SourceResults, turn?: object) => {
+        const requestJob = vi.fn();
+        h.takeTurn.mockResolvedValue({ state: 'taken', sweepId: 's1', died: [] });
+        const ruleChecks = { status: 'ok' as const, data: rules, rows: rules.length };
+        const { status } = await run({
+          kind: 'daily',
+          requestJob,
+          fetchSources: async () => ({ ...sources, 'rule-checks': ruleChecks }),
+          turn: turn && { messageId: 'm1', again: false, since: new Date('2026-10-08T10:00:00Z'), ...turn },
+        });
+        return [status, requestJob.mock.calls.map(([{ kind }]) => kind)];
+      };
+      const many = { 'campaign-inventory': inventory, 'campaign-economics': failed('too many campaigns for one check') };
+      const busy = { ...many, 'campaign-economics': { ...failed('x'), passing: 'answer 503' } };
+      expect(await askedAfter(many)).toEqual(['parked', ['daily-review']]);
+      expect(await askedAfter(busy, { planned: true })).toEqual(['parked', []]);
+      expect(await askedAfter(busy, { planned: false, second: true })).toEqual(['parked', ['daily-review']]);
+      expect(await askedAfter({ 'campaign-economics': failed('too much data for one check') })).toEqual(['parked', []]);
+    });
+
+    it.each([401, 404, 409])('is no good one when Zernio answers %i, also when its own list of campaigns is empty', async (status) => {
+      const meta = { ...madisonAccount('act_1234567890'), timeZone: 'UTC' };
+      const outcomeOf = async (account: MadisonConfig, kind: 'hourly' | 'daily' | 'weekly', { list = false, live = false } = {}) => {
+        const get = async (path: string) => {
+          if (list && path === '/api/v1/ads/campaigns') return { campaigns: [], pagination: { page: 1, pages: 0 } };
+          if (live && path === '/api/v1/ads/insights') return { data: [] };
+          throw new ZernioApiError('refused', 'http', { status });
+        };
+        const reads = (context: SourceContext) => fetchSources({ ...context, client: { get } as unknown as ZernioClient });
+        return (await run({ kind, config: account, fetchSources: reads })).status;
+      };
+      for (const list of [false, true]) {
+        for (const kind of ['hourly', 'daily', 'weekly'] as const) expect(await outcomeOf(config, kind, { list })).toBe('parked');
+        // The weekly check of Meta reads nothing.
+        for (const kind of ['hourly', 'daily'] as const) expect(await outcomeOf(meta, kind, { list })).toBe('parked');
+      }
+      // Google answers, and the ad account has no campaigns.
+      expect(await outcomeOf(config, 'daily', { list: true, live: true })).not.toBe('parked');
+    });
+
+    it('is no good one with an empty list when a read of Google was left out, and gets a second try for a reason that passes', async () => {
+      const read = async (answer: () => unknown, stop?: AbortSignal) => {
+        h.takeTurn.mockResolvedValue({ state: 'taken', sweepId: 's1', died: [] });
+        const get = async (path: string) =>
+          path === '/api/v1/ads/campaigns' ? { campaigns: [], pagination: { page: 1, pages: 0 } } : answer();
+        const reads = (context: SourceContext) =>
+          fetchSources({ ...context, client: { get } as unknown as ZernioClient, ...(stop && { stop }) });
+        const turn = { messageId: 'm1', again: false, since: new Date('2026-10-08T10:00:00Z'), planned: true };
+        const { status } = await run({ kind: 'daily', fetchSources: reads, turn });
+        const { summary } = h.finishSweep.mock.calls.at(-1)![1];
+        return [status, summary.sources['ad-strength'].status, summary.second !== undefined];
+      };
+      const refuse = (reason: 'http' | 'rate-limited', status: number) => () => {
+        throw new ZernioApiError('refused', reason, { status });
+      };
+      expect(await read(refuse('rate-limited', 429))).toEqual(['parked', 'skipped', false]);
+      expect(await read(refuse('http', 503))).toEqual(['parked', 'failed', true]);
+      expect(await read(refuse('http', 409))).toEqual(['parked', 'failed', false]);
+      // The time ends in the first read of Google.
+      const time = new AbortController();
+      const ends = () => {
+        time.abort();
+        throw new Error('stopped');
+      };
+      expect(await read(ends, time.signal)).toEqual(['parked', 'skipped', false]);
+    });
+
+    it('is a good one for an ad account that has no campaigns', async () => {
+      const none = async (): Promise<SourceResults> => ({
+        ...hourlyOk(),
+        campaigns: { status: 'ok', data: { campaigns: [], timeZone: 'Europe/Madrid' }, rows: 0 },
+        'change-events': { status: 'ok', data: [], rows: 0 },
+        'rule-checks': { status: 'ok', data: judged(0), rows: 5 },
+      });
+      expect((await run({ fetchSources: none })).status).toBe('ok');
+      expect(h.finishSweep.mock.calls[0][1]).toMatchObject({ status: 'ok', error: null });
+      expect(h.recordRunFailure).not.toHaveBeenCalled();
+    });
+
+    it('is no good daily one either without the results of the campaigns', async () => {
+      const part = { 'campaign-economics': failed('answer 503'), 'campaign-inventory': { status: 'ok' as const, data: [], rows: 0 } };
+      expect((await run({ kind: 'daily', fetchSources: async () => part })).status).toBe('parked');
+      const late = { ...part, 'campaign-economics': { status: 'skipped' as const, error: 'the check ran out of time' } };
+      expect((await run({ kind: 'daily', fetchSources: async () => late })).status).toBe('parked');
+    });
+  });
+  it('gives the sources the size of the queries of the last daily check', async () => {
+    h.findPartDays.mockResolvedValue(8);
+    let read: number | null | undefined;
+    await run({
+      kind: 'daily',
+      fetchSources: async ({ readPartDays }) => {
+        read = await readPartDays?.();
+        return {};
+      },
+    });
+    expect(read).toBe(8);
+    expect(h.findPartDays).toHaveBeenCalledWith(db, { workspaceId: expect.any(String), customerId: '1234567890' });
+  });
   it('gives the usual spend that the daily sweep read, and none when the numbers do not say it', async () => {
     const ok = <T>(data: T) => ({ status: 'ok' as const, data, rows: 0 });
     const daily = Array.from({ length: 30 }, (_, index) => ({
@@ -1442,6 +1755,165 @@ describe('runSweep', () => {
     });
     expect(h.finishSweep.mock.calls[0][1].report).toEqual({ kind: 'weekly', weekEnding: '2026-10-06' });
     expect(h.saveState).not.toHaveBeenCalled();
+  });
+});
+
+describe('the connection of the ad account', () => {
+  const SINCE = '2026-10-06T08:00:00.000Z';
+  const GONE = 'Zernio does not find this connection';
+  const failed = (error: string) => ({ status: 'failed' as const, error, rateLimited: false });
+  const allFail = (error: string): SourceResults => ({
+    campaigns: failed(error),
+    'change-events': failed(error),
+    'status-events': failed(error),
+    'rule-checks': { status: 'ok', data: [], rows: 0 },
+    'user-rules': { status: 'ok', data: [], rows: 0 },
+  });
+  const isListed = vi.fn<(of: MadisonConfig) => Promise<boolean>>();
+  const fetchSources = vi.fn<() => Promise<SourceResults>>();
+  const summaryOf = () => h.finishSweep.mock.lastCall![1].summary;
+  const look = (overrides: Partial<Parameters<typeof runSweep>[0]> = {}) => run({ isListed, fetchSources, ...overrides });
+  beforeEach(() => {
+    isListed.mockReset().mockResolvedValue(false);
+    // The check an hour before found the same.
+    h.findUnlisted.mockResolvedValue({ since: '2026-10-08T09:07:20.000Z' });
+    fetchSources.mockReset().mockResolvedValue(allFail(GONE));
+  });
+
+  it('seems removed for the first time: a failed check as before, which only notes it', async () => {
+    h.findUnlisted.mockResolvedValue(null);
+    expect((await look()).status).toBe('parked');
+    expect(h.recordRunFailure).toHaveBeenCalledOnce();
+    expect(summaryOf().unlisted).toEqual({ since: NOW.toISOString() });
+    expect(summaryOf().stopped).toBeUndefined();
+    // Asked again too soon, by hand: it keeps the time of the first one.
+    h.findUnlisted.mockResolvedValue({ since: '2026-10-08T09:20:00.000Z' });
+    expect((await look()).status).toBe('parked');
+    expect(summaryOf().unlisted).toEqual({ since: '2026-10-08T09:20:00.000Z' });
+    expect(h.recordStopOrStart).not.toHaveBeenCalled();
+  });
+
+  it('was removed: the checks stop once the answer and the list both say it an hour later, and it is no failure', async () => {
+    h.findState.mockResolvedValue(state({ pendingFindings: { 'cpc-blowout:campaign:c1': 1 } as never }));
+    const sweepId = 'sweep00000000000000000001';
+    expect(await look()).toEqual({ sweepId, status: 'stopped', counts: null });
+    expect(isListed).toHaveBeenCalledExactlyOnceWith(config);
+    const [, row] = h.finishSweep.mock.calls[0];
+    expect(row).toMatchObject({ sweepId, status: 'skipped', error: null, report: null });
+    expect(row.summary).toMatchObject({ checks: {}, sources: {}, stopped: { since: NOW.toISOString() } });
+    expect(h.recordStopOrStart).toHaveBeenCalledExactlyOnceWith(db, {
+      workspaceId: 'zernio',
+      customerId: config.customerId,
+      sweepId,
+      at: NOW,
+    });
+    expect(h.recordRunFailure).not.toHaveBeenCalled();
+    // What waited for a second look does not come late, and nothing else that is stored changes.
+    expect(h.saveState).toHaveBeenCalledExactlyOnceWith(db, {
+      workspaceId: 'zernio',
+      customerId: config.customerId,
+      state: { pendingFindings: {} },
+    });
+    expect(h.saveSweepResults).not.toHaveBeenCalled();
+    expect(h.moveChangeCursor).not.toHaveBeenCalled();
+  });
+
+  it('stops nothing while the list has it, also with an ended login, or while the list gives no answer', async () => {
+    isListed.mockResolvedValueOnce(true);
+    expect((await look()).status).toBe('parked');
+    isListed.mockRejectedValueOnce(new Error('answer 503'));
+    expect((await look()).status).toBe('parked');
+    // Such an answer also ends the count: the next one is a first one again.
+    expect(h.finishSweep.mock.calls.map(([, row]) => row.summary.unlisted)).toEqual([undefined, undefined]);
+    expect(h.recordStopOrStart).not.toHaveBeenCalled();
+    expect(h.recordRunFailure).toHaveBeenCalledTimes(2);
+  });
+
+  it('is not even looked for after any other answer, or when one source could read', async () => {
+    for (const error of ['answer 401', 'answer 403', 'answer 404', 'answer 429', 'answer 503', 'no answer in time']) {
+      fetchSources.mockResolvedValueOnce(allFail(error));
+      expect((await look()).status).toBe('parked');
+    }
+    fetchSources.mockResolvedValueOnce({ ...hourlyOk(), 'change-events': failed(GONE) });
+    expect((await look()).status).toBe('ok');
+    expect(isListed).not.toHaveBeenCalled();
+    expect(h.recordStopOrStart).not.toHaveBeenCalled();
+  });
+
+  it('writes one line in the history when two kinds of check stop at the same time', async () => {
+    h.findStop.mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValueOnce({ since: SINCE });
+    expect((await look({ kind: 'daily' })).status).toBe('stopped');
+    expect(h.recordStopOrStart).not.toHaveBeenCalled();
+    expect(h.finishSweep.mock.calls[0][1].summary.stopped).toEqual({ since: SINCE });
+  });
+
+  it('stays stopped when another kind of check stopped it while this one read, whatever this one could not read', async () => {
+    // Its newer row says nothing of a first look, so the count would start again.
+    h.findUnlisted.mockResolvedValue(null);
+    for (const error of [GONE, 'answer 503']) {
+      h.findStop.mockResolvedValueOnce(null).mockResolvedValueOnce({ since: SINCE });
+      fetchSources.mockResolvedValueOnce(allFail(error));
+      expect((await look({ kind: 'daily' })).status).toBe('stopped');
+      expect(summaryOf().stopped).toEqual({ since: SINCE });
+    }
+    expect(h.recordStopOrStart).not.toHaveBeenCalled();
+    expect(h.recordRunFailure).not.toHaveBeenCalled();
+  });
+
+  it('is only looked for while the checks are stopped, and no history is pruned', async () => {
+    h.findStop.mockResolvedValue({ since: SINCE });
+    expect((await look({ kind: 'daily' })).status).toBe('stopped');
+    isListed.mockRejectedValueOnce(new Error('answer 503'));
+    expect((await look()).status).toBe('stopped');
+    expect(fetchSources).not.toHaveBeenCalled();
+    expect(h.finishSweep.mock.calls.map(([, row]) => [row.status, row.summary.stopped])).toEqual([
+      ['skipped', { since: SINCE }],
+      ['skipped', { since: SINCE }],
+    ]);
+    expect(h.recordStopOrStart).not.toHaveBeenCalled();
+    expect(h.recordRunFailure).not.toHaveBeenCalled();
+    expect(h.pruneHistory).not.toHaveBeenCalled();
+  });
+
+  it.each(['hourly', 'daily', 'weekly'] as const)('is back: the %s check runs, and reads no change of the time between', async (kind) => {
+    h.findStop.mockResolvedValue({ since: SINCE });
+    h.findState.mockResolvedValue(state({ changeEventCursor: '2026-10-06 09:00:00' }));
+    isListed.mockResolvedValue(true);
+    const seen: SourceContext[] = [];
+    const outcome = await look({
+      kind,
+      fetchSources: async (context) => {
+        seen.push(context);
+        return hourlyOk();
+      },
+    });
+    expect(outcome.status).toBe(kind === 'hourly' ? 'ok' : 'checks-not-set-up');
+    // As the ad account writes the time.
+    const here = '2026-10-08 10:07:00';
+    expect(seen[0].changeEventCursor).toBe(here);
+    const account = { workspaceId: 'zernio', customerId: config.customerId };
+    expect(h.moveChangeCursor).toHaveBeenCalledExactlyOnceWith(db, { ...account, from: '2026-10-06 09:00:00', to: here });
+    const sweepId = 'sweep00000000000000000001';
+    expect(h.recordStopOrStart).toHaveBeenCalledExactlyOnceWith(db, { ...account, sweepId, since: SINCE, at: NOW });
+    expect(h.finishSweep.mock.calls[0][1].summary.stopped).toBeUndefined();
+    expect(h.moveChangeCursor.mock.invocationCallOrder[0]).toBeLessThan(h.saveSweepResults.mock.invocationCallOrder[0]);
+  });
+
+  it('is back: a problem that was open before the stop stays the same one', async () => {
+    h.findStop.mockResolvedValue({ since: SINCE });
+    isListed.mockResolvedValue(true);
+    h.listLiveFindings.mockResolvedValue([liveCpaDrift]);
+    await look({ fetchSources: async () => hourlyOk() });
+    expect(h.saveSweepResults.mock.calls[0][1].plan.inserts.map(({ key }: { key: string }) => key)).not.toContain(liveCpaDrift.key);
+  });
+
+  it('is back: the second of two checks that find it at the same time tells nothing and takes no changes', async () => {
+    h.findStop.mockResolvedValue({ since: SINCE });
+    isListed.mockResolvedValue(true);
+    h.moveChangeCursor.mockResolvedValue(false);
+    expect((await look({ fetchSources: async () => hourlyOk() })).status).toBe('ok');
+    expect(h.recordStopOrStart).not.toHaveBeenCalled();
+    expect(h.saveSweepResults.mock.calls[0][1].changes).toBeNull();
   });
 });
 

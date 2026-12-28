@@ -9,6 +9,9 @@ cd "$root"
 
 [ $# -le 1 ] || { echo 'usage: scripts/backup [folder]' >&2; exit 2; }
 case "${1:-}" in -*) echo 'usage: scripts/backup [folder]' >&2; exit 2 ;; esac
+# How many GB of files a backup takes: a number of the person, or the one of scripts/backup_files.py.
+most="${MADISON_BACKUP_MAX_GB:-}"
+case "$most" in *[!0-9]* | ???????*) echo 'Stopped: MADISON_BACKUP_MAX_GB must be a whole number, for example 200.' >&2; exit 2 ;; esac
 # The file is private: nobody else on this computer may read it.
 umask 077
 folder="${1:-backups}"
@@ -53,7 +56,7 @@ newest="$(in_postgres psql -U madison -d madison -At -v ON_ERROR_STOP=1 -c 'SELE
 echo 'Reading the data…'
 # Under tini: as the first process of its container, python does not end on TERM or HUP.
 agent_image_command DAC_READ_SEARCH --name "$reader" --volumes-from "$agent:ro" -- \
-  /usr/bin/tini -- python3 -I -c "$(cat scripts/backup_files.py)" pack "$newest"
+  /usr/bin/tini -- python3 -I -c "$(cat scripts/backup_files.py)" pack "$newest" ${most:+"$most"}
 reading=1
 # No owners and roles: a new computer has another password. No sign-in sessions: a person signs in again.
 # Both docker commands without a function around them (agent_image_command).

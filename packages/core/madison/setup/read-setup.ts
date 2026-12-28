@@ -13,12 +13,11 @@ import { type ZernioApi, ZernioApiError, zernioApiKey, zernioV2 } from '../../ze
 import { adAccountName, knownAdAccountName } from './ad-account-list';
 import { isLimitedKey } from './change-zernio-key';
 import { isSetupComplete, needsAttention, type AdsConnection, type AdsState, type SetupStatus, type ZernioState } from './contract';
+import { ADS_LOGINS } from './listed-connection';
 import { loginState, readModelState } from './model-state';
 
 /** The ads connections of each platform, by Zernio's name for it. */
 const ADS_PLATFORM: Record<MadisonPlatform, string> = { google: 'googleads', meta: 'metaads' };
-/** The connections that the settings may name. Meta ads also go through the Facebook or Instagram login. */
-const ADS_LOGINS: Record<MadisonPlatform, readonly string[]> = { google: ['googleads'], meta: ['metaads', 'facebook', 'instagram'] };
 const TIMEOUT_MS = 10_000;
 /** The set-up page opens after this, also when Zernio has not answered. */
 const QUICK_MS = 3_000;

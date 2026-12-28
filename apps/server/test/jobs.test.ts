@@ -216,6 +216,7 @@ test('daily-review and weekly-review prompts fetch their input and name their sk
       /`previous`/,
       /`feedbackStats`/,
       /`lookups`/,
+      /`missingDays` .* say in `fyi`/,
       /`noticing`/,
       /`fyi`/,
       /`campaigns`/,

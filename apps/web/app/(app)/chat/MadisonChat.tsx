@@ -8,6 +8,7 @@ import type { StagedConflict } from '@madison/core/madison/brain/store/chat-stag
 import type { ChatResolution, ChatRoutine, ChatRoutineDates, ChatSession } from '@madison/core/madison';
 import { CLOUD_PROVIDER_KEYS } from '@madison/core/madison/setup/cloud-keys-contract';
 import { MODEL_NEEDED, modelNeededOf } from '@madison/core/madison/setup/model-needed';
+import { isOwnerId } from '@madison/core/madison/owner-identity';
 import { ClaudeLoginCard } from '../claude-login/ClaudeLoginCard';
 import { type OnSignedIn, useClaudeLogin } from '../claude-login/claude-login-api';
 import { NoModelGiven, useModelNeed } from '../model-provider/model-need';
@@ -68,6 +69,7 @@ import {
 } from './transcript';
 import { useChatSession } from './use-chat-session';
 import { useConversations } from './use-conversations';
+import { useLiveLists } from './live-lists';
 import { SETUP_KEY, useSetup } from '../setup/use-setup';
 import { Button } from '@/components/ui/button';
 import { ArrowLeft } from '@/components/ui/icons';
@@ -104,12 +106,15 @@ async function startConversation({ planFirst, title }: { planFirst: boolean; tit
 /** `ask` is what "Ask Madison" sent over: it opens an empty conversation with its text in the composer, once, and the conversation that draft starts takes its title. */
 export function MadisonChat({
   userId,
+  userEmail,
   ask = null,
   onAskStarted,
   cloud = false,
   ofSetup = false,
 }: {
   userId: string;
+  /** Who looks at the page, as their messages name them. */
+  userEmail: string;
   ask?: { token: string; title: string; text: string } | null;
   onAskStarted?: () => void;
   cloud?: boolean;
@@ -121,7 +126,15 @@ export function MadisonChat({
   const routines = useRoutines();
   const { layoutRef, ...panelWidths } = usePanelWidths();
   const sessionId = chat.activeId;
-  const { transcript, liveSince, connection, clockAhead, error: loadError, assumeMode, reload } = useChatSession(sessionId);
+  const {
+    transcript,
+    liveSince,
+    connection,
+    clockAhead,
+    error: loadError,
+    assumeMode,
+    reload,
+  } = useChatSession(sessionId, useLiveLists(chat.listed));
   /** The mode picked before any conversation exists; it is applied to the one the first message starts. */
   const [planFirst, setPlanFirst] = useState(false);
   const [addingFollowUp, setAddingFollowUp] = useState(false);
@@ -403,11 +416,15 @@ export function MadisonChat({
    * The Claude login works again: the chat goes back to before the message that failed, and the message goes out once
    * more, ahead of what was typed since. When the chat cannot go back, the message is sent as a new one. Nothing is sent when
    * another chat is open by now, or when another tab or person sent the message again first. By itself the page sends one text
-   * once: when Claude refuses it again after a check that worked, the card has Send again, and nothing goes round in a circle.
+   * once: when Claude refuses it again after a check that worked, the card has Send again, and nothing goes round in a circle. It sends
+   * only a message of the person who looks: a message goes out in the name of who sends it. For another person's, the card has Send again.
    */
   const resendAfterLogin: OnSignedIn = async ({ auto }) => {
     const failed = failedLogin?.message;
     if (!sessionId || !failed) return;
+    // An install with one owner has nobody else, whatever name an old message has.
+    const isOwn = isOwnerId(userEmail) || failed.userEmail?.trim().toLowerCase() === userEmail.trim().toLowerCase();
+    if (auto && !isOwn) return;
     const once = `${sessionId}:${failed.text}`;
     // What a call did before the login failed would be done twice: then only the person sends the message again.
     if (auto && (resentByItself.current === once || !didNothingAfter(transcript.items, failed))) return;

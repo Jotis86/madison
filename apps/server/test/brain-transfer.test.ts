@@ -2,7 +2,18 @@ import '../../../scripts/checks/test-temp.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parse } from 'yaml'
@@ -71,8 +82,10 @@ async function inCompany(run: (dir: string) => Promise<void>, { remote = false }
   }
 }
 
-const transferOf = (dir: string, { exec = realGit, local = true }: { exec?: GitExec; local?: boolean } = {}) =>
-  new BrainTransfer(dir, () => {}, { exec, exclusive: queue, local })
+const transferOf = (
+  dir: string,
+  { exec = realGit, local = true, namesIn }: { exec?: GitExec; local?: boolean; namesIn?: (folder: string) => string[] } = {},
+) => new BrainTransfer(dir, () => {}, { exec, exclusive: queue, local, namesIn })
 
 async function exported(transfer: BrainTransfer): Promise<{ name: string; zip: Buffer }> {
   const { name, files } = await transfer.exportList()
@@ -277,6 +290,102 @@ test('a path that git ignores is left out even when it is not there yet; a name 
     execFileSync('mkfifo', [join(dir, 'knowledge', 'pipe.md')])
     await assert.rejects(transfer.preview(await zipOf({ 'knowledge/pipe.md': 'x' })), refusedWith(/special file here/))
     await assert.rejects(transfer.preview(await zipOf({ knowledge: 'x' })), refusedWith(/a folder here and a file in the zip/))
+  }))
+
+test('a name that a file system can read as a hidden one is left out, as the hidden ones are', () =>
+  inCompany(async (dir) => {
+    const hidden = [
+      'GIT~1/one',
+      'git~2',
+      'gitmod~1',
+      'GITATT~1',
+      'gitign~1 .',
+      'git~3::$INDEX_ALLOCATION/one',
+      'knowledge/Git~1./one',
+      'knowledge/gi\u200ct~4/one',
+      '\u200c.git/one',
+      'knowledge/\u200d.\u200egit/one',
+      'knowledge/\ufeff.env',
+      'knowledge/\u2060\u206a.x',
+      'knowledge/\u200b.x',
+      'knowledge/\u200c',
+    ]
+    // Two signs of the list above stay in a name on every file system: these are plain names.
+    const plain = new Set(['knowledge/\u2060\u206a.x', 'knowledge/\u200b.x'])
+    const zip = await zipOf({ ...Object.fromEntries(hidden.map((path) => [path, 'x'])), 'knowledge/a.md': 'a' })
+    const plan = await transferOf(dir).preview(zip)
+    assert.deepEqual(plan.skipped, hidden.filter((path) => !plain.has(path)).sort())
+    assert.deepEqual(plan.added, ['knowledge/a.md', ...plain].sort())
+    await assert.rejects(transferOf(dir).preview(await zipOf({ 'GIT~1/one': 'x' })), refusedWith(/no file of a brain/))
+  }))
+
+test('names with accents, other scripts, spaces, emoji or ~ go in and come back out', () =>
+  inCompany(async (dir) => {
+    const names = [
+      'knowledge/caf\u00e9/men\u00fa.md',
+      'knowledge/nin\u0303o.md',
+      'knowledge/\u5e83\u544a/\u4e88\u7b97.md',
+      'knowledge/\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645.md',
+      'knowledge/our plan 2026/first quarter.md',
+      'knowledge/\u{1f468}\u200d\u{1f469}\u200d\u{1f467} families.md',
+      'knowledge/notes.md~',
+      'knowledge/notes.md.~1~',
+      'knowledge/draft~1.md',
+      'knowledge/~notes.md',
+      'knowledge/github~1.md',
+      'knowledge/git~notes/git.md',
+    ]
+    const transfer = transferOf(dir)
+    const { plan } = await imported(transfer, await zipOf(Object.fromEntries(names.map((name) => [name, name]))), 'merge')
+    assert.deepEqual(plan.skipped, [])
+    assert.deepEqual(plan.added, [...names].sort())
+    const out = filesOf((await exported(transfer)).zip)
+    for (const name of names) assert.equal(out[name], name)
+  }))
+
+test('a folder on the way that has another name here is refused by its path, in the look', () =>
+  inCompany(async (dir) => {
+    // What a disk answers that finds a folder by a second name: the folder is there, and its listing says the other name.
+    const namesIn = (folder: string) => readdirSync(folder).map((name) => (name === 'business' ? 'Business plans' : name))
+    const transfer = transferOf(dir, { namesIn })
+    await assert.rejects(
+      transfer.preview(await zipOf({ 'knowledge/business/new.md': 'x' })),
+      refusedWith(/^knowledge\/business in the zip names a folder here that has other letters/),
+    )
+    assert.deepEqual((await transfer.preview(await zipOf({ 'knowledge/other/new.md': 'x' }))).added, ['knowledge/other/new.md'])
+    // The two Unicode forms of a letter are one name: a Mac can list the other one.
+    mkdirSync(join(dir, 'knowledge', 'caf\u00e9'))
+    const mac = transferOf(dir, { namesIn: (folder) => readdirSync(folder).map((name) => name.normalize('NFD')) })
+    assert.deepEqual((await mac.preview(await zipOf({ 'knowledge/caf\u00e9/new.md': 'x' }))).added, ['knowledge/caf\u00e9/new.md'])
+  }))
+
+test('a folder that has another name just before a file goes in stops the import, and nothing of it stays', () =>
+  inCompany(async (dir) => {
+    let changed = false
+    const exec: GitExec = async (cwd, args) => {
+      // The step just before the files move: another folder answers to the name.
+      if (args.includes('--absolute-git-dir')) {
+        renameSync(join(dir, 'knowledge'), join(dir, 'scratch', 'knowledge'))
+        mkdirSync(join(dir, 'knowledge'))
+        changed = true
+      }
+      return realGit(cwd, args)
+    }
+    const namesIn = (folder: string) => readdirSync(folder).filter((name) => !changed || name !== 'knowledge')
+    const transfer = transferOf(dir, { exec, namesIn })
+    const head = git(dir, 'rev-parse', 'HEAD')
+    // `aaa/first.md` moves in first, so the refusal must take it back.
+    const zip = await zipOf({ 'aaa/first.md': 'first', 'knowledge/new.md': 'from the zip' })
+    const plan = await transfer.preview(zip)
+    assert.deepEqual(plan.added, ['aaa/first.md', 'knowledge/new.md'])
+    await assert.rejects(transfer.apply(zip, 'merge', plan.token), refusedWith(/^knowledge in the zip names a folder here/))
+    assert.equal(existsSync(join(dir, 'aaa')), false)
+    assert.deepEqual(readdirSync(join(dir, 'knowledge')), [])
+    assert.equal(git(dir, 'rev-parse', 'HEAD'), head)
+    assert.deepEqual(
+      readdirSync(join(dir, '.git')).filter((name) => name.startsWith('madison-import-')),
+      [],
+    )
   }))
 
 test('a file that is a link is replaced, not followed; Replace removes a link', () =>

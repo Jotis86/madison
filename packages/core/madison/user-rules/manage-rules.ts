@@ -5,7 +5,7 @@ import { ErrorCodes } from '../../api/error-codes';
 import { ApiError } from '../../api/errors';
 import { logger } from '../../logger';
 import { recordAudit } from '../audit-log';
-import type { MadisonConfig } from '../config';
+import { MADISON_PLATFORM_LABELS, type MadisonConfig } from '../config';
 import { findAllOwnRuleIds, findOwnRuleIds, isMissingTable } from '../repositories/own-rules.repository';
 import { listRuleFollows } from '../repositories/rule-follows.repository';
 import { findRulesSetup } from '../repositories/rules-setup.repository';
@@ -278,7 +278,7 @@ async function accountsNotSeen(
   const namesOf = (state: string) =>
     accounts
       .filter((_, index) => states[index] === state)
-      .map(({ platform, customerId }) => `${ACCOUNT_LABEL[platform]} account ${customerId}`)
+      .map(({ platform, customerId }) => `${MADISON_PLATFORM_LABELS[platform]} account ${customerId}`)
       .join(' and ') || null;
   return { gone: namesOf('gone'), unclear: namesOf('unclear') };
 }
@@ -286,7 +286,6 @@ const notReachedText = (names: string) =>
   `Madison cannot reach the ${names} in Zernio. Rules that are on there go on. Check Zernio in Settings.`;
 /** Short, so that a slow answer does not hold back a list that is ready. */
 const REACH_TIMEOUT_MS = 5_000;
-const ACCOUNT_LABEL: Record<MadisonConfig['platform'], string> = { google: 'Google Ads', meta: 'Meta Ads' };
 
 /**
  * People's rules, each with Madison's follow switch, and Madison's own rules, and how many rules sit on another
@@ -323,18 +322,24 @@ export async function listUserRules({ workspaceId }: { workspaceId: string }): P
       .filter(({ madeOwn }) => !madeOwn)
       .map(({ account: { platform }, failed }) => ({ platform, state: 'none' as const, rules: 0, asks: false, ...(failed && { failed }) })),
   ];
+  const seen = all.map((rule) => rule.seen);
+  const every = madisonWorkspace(workspaceId).accounts;
+  const notSeen = (accounts: readonly MadisonConfig[]) => accountsNotSeen(zernioRulesApi(), accounts, seen.map(placeOf));
+  const [{ gone, unclear }, off, profiles] = await Promise.all([
+    notSeen(accountsOf(workspaceId)),
+    notSeen(every.filter(({ enabled }) => !enabled)),
+    profilesNotSeen(),
+  ]);
   // No clear answer says nothing here: the rules that Madison did read are on the page.
-  const { gone } = await accountsNotSeen(
-    zernioRulesApi(),
-    accountsOf(workspaceId),
-    all.map(({ seen }) => placeOf(seen)),
-  );
   const notReached = gone ? notReachedText(gone) : null;
+  const automatic = automaticOn(seen, every);
+  const isSure = complete && !gone && !unclear && !off.gone && !off.unclear && !profiles && automatic.unclear.length === 0;
   return {
     items: items.sort(byName),
     own: own.sort(byName),
     elsewhere,
     unchecked,
+    stopNeeded: automatic.running.length > 0 || !isSure,
     newRuleUrl: ruleBuilderUrl(),
     ...access,
     readOnlyBecause: notReached ?? access.readOnlyBecause,

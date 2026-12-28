@@ -76,6 +76,20 @@ describe('GET /api/brain/export', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('does not start from a link of another site, and does from the Brain page and from a typed address', async () => {
+    const from = (site?: string, query = '') =>
+      GET(new Request(`${SITE}/api/brain/export${query}`, { headers: site ? { 'sec-fetch-site': site } : {} }));
+    for (const site of ['cross-site', 'same-site']) {
+      const refused = await from(site);
+      expect(refused.status).toBe(403);
+      expect(await refused.json()).toMatchObject({ error: 'Open the export from Madison itself' });
+      expect((await from(site, '?check=1')).status).toBe(403);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    fetchMock.mockImplementation(async () => new Response('zip'));
+    for (const site of ['same-origin', 'none', undefined]) expect((await from(site)).status).toBe(200);
+  });
+
   it('says with ?check=1 if the export can start, and reads no zip', async () => {
     const cancel = vi.fn();
     fetchMock.mockResolvedValueOnce(new Response(new ReadableStream({ cancel })));

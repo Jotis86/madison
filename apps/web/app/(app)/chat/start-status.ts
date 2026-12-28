@@ -1,3 +1,4 @@
+import { ownValue } from '@/libs/utils/own-value';
 import type { ChangeField } from '@/components/ads/changes/change-fields';
 import type { StagedAdChange } from './ad-change-tree';
 
@@ -51,7 +52,7 @@ function adStartOf({ platform, diff }: StagedAdChange): string {
  * with the confirm. Null for a change that names its status, or that makes nothing that can run.
  */
 export function startStatusOf(change: StagedAdChange): ChangeField | null {
-  const start = change.type === 'operation' ? STARTS[change.request?.operation ?? ''] : STARTS[change.type];
+  const start = ownValue(STARTS, change.type === 'operation' ? (change.request?.operation ?? '') : change.type);
   if (!start || change.unread) return null;
   const own = OWN_STATUS[change.level ?? 'other'];
   if (change.diff.some(({ field }) => own.includes(field))) return null;

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { madisonAccount, madisonAccountsOf } from '../config';
 import { describeChecks, describeFailedSources } from '../feed/describe-checks';
-import { OUT_OF_TIME, TOO_MANY_CAMPAIGNS } from '../stored-errors';
+import { AD_ACCOUNT_NOT_ACTIVE, OUT_OF_TIME, TOO_MANY_CAMPAIGNS } from '../stored-errors';
 import type { SweepRow } from '../types';
 
 const NOW = new Date('2026-10-08T17:08:05Z');
@@ -35,6 +35,29 @@ const checksOf = (latestFinished: Parameters<typeof describeChecks>[0]['latestFi
   describeChecks({ latestFinished, config });
 
 describe('describeChecks', () => {
+  it('marks what is missing because the ad account is not active, and nothing else', () => {
+    const run = sweep({
+      summary: {
+        ...sweep({}).summary!,
+        checks: { 'spend-pace': 'skipped', 'zero-delivery': 'skipped', 'status-flip': 'skipped' },
+        skipReasons: { 'spend-pace': 'account-not-active', 'zero-delivery': 'run-failed' },
+        sources: {
+          campaigns: { status: 'failed', error: AD_ACCOUNT_NOT_ACTIVE },
+          'rule-checks': { status: 'failed', error: 'rate limit' },
+          'status-events': { status: 'failed', error: AD_ACCOUNT_NOT_ACTIVE },
+        },
+      },
+    });
+    const marked = checksOf({ hourly: run }).filter(({ notActive }) => notActive);
+    expect(marked.map(({ key }) => key)).toEqual(expect.arrayContaining(['spend-pace', 'status-flip']));
+    expect(marked).toHaveLength(2);
+    expect(describeFailedSources({ hourly: run }).map(({ source, notActive }) => [source, notActive])).toEqual([
+      ['campaigns', true],
+      ['rule-checks', undefined],
+      ['status-events', true],
+    ]);
+  });
+
   it('reports every check, ran or skipped with the unreadable source in words', () => {
     const checks = checksOf({ hourly: sweep({}) });
     expect(checks).toHaveLength(14);
@@ -59,14 +82,14 @@ describe('describeChecks', () => {
         config: madisonAccount(),
         triesAgain,
       }).find(({ key }) => key === 'cpc-drift')?.reason;
-    expect(reason(true, true)).toBe('The last daily check could not read any data. Madison tries once more today.');
+    expect(reason(true, true)).toBe('The last daily check could not read the campaigns. Madison tries once more today.');
     // Its day is over, the account or the daily checks are off, or the second try failed too: that check noted nothing.
     for (const [withNote, triesAgain] of [
       [true, false],
       [false, true],
       [false, false],
     ] as const)
-      expect(reason(withNote, triesAgain)).toBe('The last daily run could not read any data.');
+      expect(reason(withNote, triesAgain)).toBe('The last daily run could not read the campaigns.');
   });
   it('names a rate limit and explains failed or parked runs', () => {
     const limited = sweep({
@@ -81,7 +104,9 @@ describe('describeChecks', () => {
     expect(checksOf({ hourly: sweep({ status: 'failed', error: 'db down', summary: null }) })[0].reason).toBe(
       'The last hourly run failed: The check stopped before it finished. The next one runs as planned.',
     );
-    expect(checksOf({ hourly: sweep({ status: 'parked', summary: null }) })[0].reason).toBe('The last hourly run could not read any data.');
+    expect(checksOf({ hourly: sweep({ status: 'parked', summary: null }) })[0].reason).toBe(
+      'The last hourly run could not read the campaigns.',
+    );
   });
 
   it('says that a check did not finish in time, for one source or for the whole run', () => {
@@ -99,6 +124,51 @@ describe('describeChecks', () => {
     };
     expect(checksOf({ hourly: sweep({ status: 'parked', summary: parked }) })[0].reason).toBe(
       'The last hourly check did not finish in time.',
+    );
+  });
+
+  it('says of a run that read nothing which alert was really checked, and why another one was not', () => {
+    const daily = sweep({
+      kind: 'daily',
+      status: 'parked',
+      error: 'every source failed',
+      summary: {
+        checks: { 'cpc-drift': 'ran', frequency: 'skipped', 'conversion-health': 'skipped' },
+        skipReasons: { frequency: 'nothing-judged', 'conversion-health': 'run-stale' },
+        counts: sweep({}).summary!.counts,
+        sources: { 'campaign-economics': { status: 'failed', error: 'too much data for one check' }, 'rule-checks': { status: 'ok' } },
+      },
+    });
+    const of = (key: string) => checksOf({ daily }).find((check) => check.key === key);
+    expect(of('cpc-drift')).toMatchObject({ state: 'ok', reason: null });
+    expect(of('frequency')).toMatchObject({ state: 'skipped', reason: 'Its ad rule found no campaign to check.' });
+    expect(of('conversion-health')).toMatchObject({ state: 'skipped', reason: 'Its ad rule has not run when it was due.' });
+    expect(describeFailedSources({ daily }).map(({ reason }) => reason)).toEqual([
+      'Could not read the daily campaign results: Meta has too much data to send at once.',
+    ]);
+  });
+
+  it('names the days that are missing in a source that was read', () => {
+    const daily = (missing?: { from: string; to: string }) => ({
+      daily: sweep({
+        kind: 'daily',
+        summary: {
+          checks: {},
+          counts: sweep({}).summary!.counts,
+          sources: { 'campaign-economics': { status: 'ok', rows: 1, ...(missing && { missing }) } },
+        },
+      }),
+    });
+    expect(describeFailedSources(daily())).toEqual([]);
+    expect(describeFailedSources(daily({ from: '2026-08-28', to: '2026-09-20' }))).toEqual([
+      {
+        kind: 'daily',
+        source: 'campaign-economics',
+        reason: expect.stringMatching(/^The numbers of 28 Aug to 20 Sept? are missing: Meta had too much data to send\.$/),
+      },
+    ]);
+    expect(describeFailedSources(daily({ from: '2026-08-28', to: '2026-08-28' }))[0]?.reason).toBe(
+      'The numbers of 28 Aug are missing: Meta had too much data to send.',
     );
   });
 

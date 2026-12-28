@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { MAX_ASSET_BYTES } from '@madison/core/madison/brain/asset-files';
-import { assetFolders, demoAssetFile, liveAssetFile, mapPreview, notServed } from './brain-assets';
+import { assetFolders, demoAssetFile, liveAssetFile, notServed } from './brain-assets';
 import { buildBrainMap, MISSING } from './brain-graph';
 import demoBrain from './demo-brain.json';
 import { brainNode, NOW, TEST_BRAIN } from './test-brain';
@@ -45,12 +45,6 @@ describe('the file behind a node', () => {
     expect(liveAssetFile(one('assets/big.png', MAX_ASSET_BYTES + 1))).toBeNull();
     expect(notServed(one('assets/big.png', MAX_ASSET_BYTES + 1))).toMatch(/10 MB/);
     expect(notServed(one('knowledge/business/icp.md'))).toBeNull();
-  });
-
-  it('shows on the map for an image, not for a document or a large file', () => {
-    expect(mapPreview({ node: one('assets/a.png'), fileOf: liveAssetFile })).toBe('/api/brain/asset?path=assets%2Fa.png');
-    expect(mapPreview({ node: one('assets/a.md'), fileOf: liveAssetFile })).toBeNull();
-    expect(mapPreview({ node: one('assets/a.png', 500_001), fileOf: liveAssetFile })).toBeNull();
   });
 
   it('exists for every image of the demo', () => {

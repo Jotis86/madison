@@ -512,6 +512,7 @@ describe('listUserRules', () => {
         readOnlyBecause: null,
         notReached: null,
         notShown: null,
+        stopNeeded: false,
         newRuleUrl: 'https://zernio.test/dashboard/automations/new?kind=ad_rule',
       });
       await create();
@@ -1432,6 +1433,27 @@ describe('a rule that changes ads', () => {
       ]);
     });
 
+    /** Whether the Rules page has the button. */
+    const offersStop = async () => (await listUserRules({ workspaceId: google.workspaceId })).stopNeeded;
+
+    it('is offered only with a rule that changes ads without asking, also on an ad account that is switched off', async () => {
+      zernio({ 'GET /automations': list(named('asks', asksFirst()), named('alerts', automation()), { ...actsAlone(), id: 'paused' }) });
+      expect(await offersStop()).toBe(false);
+      zernio({ 'GET /automations': list(named('alone', actsAlone())) });
+      expect(await offersStop()).toBe(true);
+      const account: { enabled: boolean } = google;
+      account.enabled = false;
+      try {
+        const page = await listUserRules({ workspaceId: google.workspaceId });
+        expect([page.items, page.stopNeeded]).toEqual([[], true]);
+        // Nothing says that no rule is on there.
+        zernio({ 'GET /automations': list(), [healthOf(google)]: [404, { error: { code: 'resource_not_found', message: 'Not found' } }] });
+        expect(await listUserRules({ workspaceId: google.workspaceId })).toMatchObject({ stopNeeded: true, notReached: null });
+      } finally {
+        account.enabled = true;
+      }
+    });
+
     const gone = [404, { error: { code: 'resource_not_found', message: 'Not found' } }];
     const healthOf = (account: { socialAccountId: string }) => `GET /accounts/${account.socialAccountId}/health`;
 
@@ -1445,6 +1467,7 @@ describe('a rule that changes ads', () => {
       const page = await listUserRules({ workspaceId: google.workspaceId });
       expect(page).toMatchObject({ items: [], canWrite: true, readOnlyBecause: expect.stringContaining('Rules that are on there go on') });
       expect(await countRulesOn({ workspaceId: google.workspaceId })).toEqual({ on: 0, automatic: 0, complete: false });
+      expect(await offersStop()).toBe(true);
     });
 
     it.each([
@@ -1458,6 +1481,7 @@ describe('a rule that changes ads', () => {
       vi.stubEnv('ZERNIO_RULES_API_KEY', `stop-${key}`);
       zernio({ 'GET /automations': list(named('a', actsAlone())), ...pausesOf('a'), 'GET /auth/verify': { ...verifiedKey(), ...said } });
       expect(await countRulesOn({ workspaceId: google.workspaceId })).toEqual({ on: 1, automatic: 1, complete: unsure === null });
+      expect(await offersStop()).toBe(true);
       expect(await stop()).toEqual({ stopped: ['a'], failed: [], unsure });
     });
 
@@ -1469,6 +1493,7 @@ describe('a rule that changes ads', () => {
         zernio({ 'GET /automations': list(), [healthOf(google)]: gone });
         expect(await stop()).toEqual({ stopped: [], failed: [], unsure: null });
         expect(await countRulesOn({ workspaceId: google.workspaceId })).toEqual({ on: 0, automatic: 0, complete: true });
+        expect(await offersStop()).toBe(false);
         expect(looks).toEqual([]);
       } finally {
         accounts.forEach((account, index) => (account.socialAccountId = chosen[index]!));
@@ -1494,6 +1519,7 @@ describe('a rule that changes ads', () => {
       zernio({ 'GET /automations': list(named('asks', asksFirst())), [healthOf(meta)]: [status, {}] });
       expect(await stop()).toEqual({ stopped: [], failed: [], unsure });
       expect(await countRulesOn({ workspaceId: google.workspaceId })).toEqual({ on: 1, automatic: 0, complete: false });
+      expect(await offersStop()).toBe(true);
       zernio({
         'GET /automations': list(named('a', actsAlone()), named('b', actsAlone())),
         'POST /automations/a/pause': actsAlone(),
@@ -1530,6 +1556,7 @@ describe('a rule that changes ads', () => {
         ),
       });
       expect(await countRulesOn({ workspaceId: google.workspaceId })).toEqual({ on: 3, automatic: 1, complete: true });
+      expect(await offersStop()).toBe(true);
     });
 
     it('works while Madison does not know its own rules, goes on after a failure, and names what is still on', async () => {
@@ -1550,6 +1577,7 @@ describe('a rule that changes ads', () => {
       const odd = { ...named('odd', actsAlone()), subjects: undefined };
       zernio({ 'GET /automations': list(odd, ...ids.map((id) => named(id, actsAlone()))), ...pausesOf(...ids) });
       expect(await countRulesOn({ workspaceId: google.workspaceId })).toEqual({ on: 9, automatic: 9, complete: false });
+      expect(await offersStop()).toBe(true);
       expect(await stop()).toEqual({ stopped: ids, failed: ['odd'], unsure: null });
     });
 

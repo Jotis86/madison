@@ -10,9 +10,9 @@ const WARNING = 'hsl(var(--warning))';
 
 /**
  * Two families, so the map reads as "what Madison does" (blue: jobs, then the skills they run) and "what she knows" (green: knowledge,
- * then products), with the always-loaded core in ink and assets in grey. Amber and coral stay out: amber marks stale and broken here.
+ * then products), with the always-loaded core in ink. Assets, which only the panel and their own tab show, are grey. Amber and coral stay out: amber marks stale and broken here.
  */
-const KIND_LOOK: Record<KnownKind | typeof MISSING, { label: string; icon: LucideIcon; colour: string }> = {
+const KIND_LOOK: Record<KnownKind | 'asset' | typeof MISSING, { label: string; icon: LucideIcon; colour: string }> = {
   job: { label: 'Jobs', icon: Zap, colour: SERIES.blue },
   skill: { label: 'Skills', icon: Sparkles, colour: lighter(SERIES.blue) },
   core: { label: 'Always loaded', icon: BookOpen, colour: SERIES.ink },

@@ -358,7 +358,7 @@ describe('the Zernio connection of a workspace', () => {
     answers.stop = () => new Promise<Response>((resolve) => (answer = resolve)) as unknown as Response;
     show(
       <>
-        <StopAutomatic refresh={async () => {}} />
+        <StopAutomatic needed refresh={async () => {}} />
         <ZernioRow
           keys={keysWith(CONNECTED)}
           state={cloudZernioText(keysWith(CONNECTED), undefined)}

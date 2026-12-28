@@ -225,6 +225,8 @@ let scopeObjects: Record<string, Array<{ id: string; name: string; campaign: str
 const sent: Array<{ method: string; path: string; body: { draft?: unknown } & Record<string, unknown> }> = [];
 /** Zernio is down for every read of the page: each answer has an error id of its own. */
 let zernioDown = false;
+/** The list of rules has no answer until this ends. */
+let holdRules: Promise<void> | null = null;
 let downAnswers = 0;
 const FROM_ZERNIO = ['/api/rules', '/api/rules/suggestions', '/api/rules/approvals', '/api/rules/changes', '/api/rules/options'];
 let down = FROM_ZERNIO;
@@ -259,6 +261,7 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     return Response.json({ objects: scopeObjects[level] ?? [], cut: false });
   }
   if (url === '/api/rules/approvals') return Response.json({ items: approvals, unread, complete: allRules });
+  if (url === '/api/rules') await holdRules;
   if (url === '/api/rules' && rulesFail) return Response.json({ error: 'Zernio did not answer' }, { status: 503 });
   if (url.startsWith('/api/rules/changes')) return Response.json(log[url]);
   if (url.includes('/review'))
@@ -304,6 +307,7 @@ beforeEach(() => {
     readOnlyBecause: null,
     notReached: null,
     notShown: null,
+    stopNeeded: true,
     newRuleUrl: ZERNIO_NEW,
   };
   refusal = null;
@@ -324,6 +328,7 @@ beforeEach(() => {
   unread = [];
   allRules = true;
   rulesFail = false;
+  holdRules = null;
   zernioDown = false;
   downAnswers = 0;
   down = FROM_ZERNIO;
@@ -758,6 +763,7 @@ describe('RulesView', () => {
       readOnlyBecause: 'For now you can only pause rules here.',
       notReached: null,
       notShown: null,
+      stopNeeded: true,
       newRuleUrl: ZERNIO_NEW,
     };
     show();
@@ -1199,6 +1205,24 @@ describe('a rule that changes ads', () => {
     );
   });
 
+  it('shows the signs in a name that nobody sees before the rule is turned on', async () => {
+    const name = 'Spend\u202E watch';
+    const plain = reviewOf(acting('ask', { name }));
+    page.items = [acting('ask', { name })];
+    review = {
+      ...plain,
+      rule: { ...plain.rule, draft: { ...plain.rule.draft!, filters: [{ field: 'name', op: 'contains', value: 'Bra\u200Bnd' }] } },
+      now: { ...plain.now, names: ['Bra\u2066nd'] },
+      past: { ...plain.past, changes: plain.past.changes.map((change) => ({ ...change, name: 'Bra\u00ADnd' })) },
+    };
+    showRule();
+    await userEvent.click(await screen.findByRole('switch', { name: /: on$/ }));
+    const panel = await screen.findByRole('dialog', { name: 'Turn on "Spend[U+202E] watch"?' });
+    await within(panel).findByText('1 of 3 match: Bra[U+2066]nd.');
+    for (const shown of ['name contains "Bra[U+200B]nd"', 'Bra[U+00AD]nd: Set a fixed daily budget'])
+      expect(panel.textContent).toContain(shown);
+  });
+
   it('names its ad account, with the id when Madison watches two of the platform', async () => {
     page.items = [acting('ask')];
     review = reviewOf(acting('ask'));
@@ -1316,6 +1340,80 @@ describe('a rule that changes ads', () => {
     await userEvent.click(form.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0].body).toMatchObject({ draft: { level: 'campaign', conditions: rule().draft!.conditions, change: CHANGE } });
+  });
+
+  it('has the switch only while a rule changes ads without asking, or when the rules were not read', async () => {
+    const button = () => screen.queryByRole('button', { name: 'Stop all automatic rules' });
+    page.stopNeeded = false;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    show(false, client);
+    expect(await screen.findByRole('button', { name: 'New rule' })).toBeTruthy();
+    expect(await screen.findByText('Spend watch')).toBeTruthy();
+    expect(button()).toBeNull();
+    const readAgain = () => act(() => client.refetchQueries({ queryKey: RULES_KEY }));
+    // Somebody turns one on while the page is open: the next read of the list brings the switch.
+    page = { ...page, stopNeeded: true };
+    await readAgain();
+    await waitFor(() => expect(button()).toBeTruthy());
+    page = { ...page, stopNeeded: false };
+    await readAgain();
+    await waitFor(() => expect(button()).toBeNull());
+    // The list of before stays on the page, and says nothing of now.
+    rulesFail = true;
+    await readAgain();
+    await waitFor(() => expect(button()).toBeTruthy());
+    cleanup();
+    // Nothing was ever read.
+    show();
+    expect(await screen.findByRole('button', { name: 'Stop all automatic rules' })).toBeTruthy();
+  });
+
+  it('has the switch while Zernio is slow, and while the page reads again after a first read that failed', async () => {
+    const button = () => screen.queryByRole('button', { name: 'Stop all automatic rules' });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const readAgain = () => void client.refetchQueries({ queryKey: RULES_KEY });
+    page.stopNeeded = false;
+    let answer = () => {};
+    const hold = () => (holdRules = new Promise((resolve) => (answer = resolve)));
+    hold();
+    rulesFail = true;
+    show(false, client);
+    await waitFor(() => expect(client.getQueryState(RULES_KEY)?.fetchStatus).toBe('fetching'));
+    expect(button()).toBeNull();
+    await waitFor(() => expect(button()).toBeTruthy(), { timeout: 5_000 });
+    answer();
+    await waitFor(() => expect(client.getQueryState(RULES_KEY)?.status).toBe('error'));
+    expect(button()).toBeTruthy();
+    // The next read runs, and nothing was ever read.
+    hold();
+    act(readAgain);
+    await waitFor(() => expect(client.getQueryState(RULES_KEY)).toMatchObject({ status: 'pending', fetchStatus: 'fetching' }));
+    expect(button()).toBeTruthy();
+    rulesFail = false;
+    answer();
+    await waitFor(() => expect(button()).toBeNull());
+    // An answer that does not say it leaves the switch.
+    delete (page as Partial<typeof page>).stopNeeded;
+    act(readAgain);
+    await waitFor(() => expect(button()).toBeTruthy());
+  }, 15_000);
+
+  it('keeps the names of the rules that are still on, also when the list says that none is', async () => {
+    stopped = { stopped: [], failed: ['Night budget'], unsure: null };
+    show();
+    await userEvent.click(await screen.findByRole('button', { name: 'Stop all automatic rules' }));
+    page = { ...page, stopNeeded: false };
+    await userEvent.click(await screen.findByRole('button', { name: 'Stop them all' }));
+    expect(await screen.findByText('Night budget')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+  });
+
+  it('shows the signs that nobody sees in the name of a rule that is still on', async () => {
+    stopped = { stopped: [], failed: ['Night\u200B budget'], unsure: null };
+    show();
+    await userEvent.click(await screen.findByRole('button', { name: 'Stop all automatic rules' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Stop them all' }));
+    expect(await screen.findByText('Night[U+200B] budget')).toBeTruthy();
   });
 
   it('stops with one switch, after a click, and the names of the rules that are still on stay on the screen', async () => {
@@ -1644,6 +1742,16 @@ describe('the log of changes', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
+  it('shows the signs in a name that nobody sees, in the list and in the question before an undo', async () => {
+    log = { '/api/rules/changes': { items: [entry({ name: 'Bra\u202End', ruleName: 'Night\u200B budget' })], nextCursor: null } };
+    show();
+    await userEvent.click(await screen.findByRole('tab', { name: 'Changes' }));
+    expect(await screen.findByText('Bra[U+202E]nd')).toBeTruthy();
+    expect(screen.getByText(/Rule: Night\[U\+200B\] budget$/)).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Undo the change of Bra[U+202E]nd' }));
+    expect(await screen.findByText(/"Bra\[U\+202E\]nd" goes back from 40 EUR to 50 EUR\./)).toBeTruthy();
+  });
+
   it('has no Undo for a member of a cloud workspace, and says who can', async () => {
     page.canChangeAds = false;
     log = { '/api/rules/changes': { items: [entry()], nextCursor: null } };
@@ -1787,6 +1895,21 @@ describe('RulesView with its whole form', () => {
     showRule('r1');
     expect(await screen.findByRole('button', { name: 'Edit Spend watch' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: /^Delete / })).toBeNull();
+  });
+
+  it('shows the signs in the name of a rule that nobody sees, in the list, in the open rule and before a delete', async () => {
+    const name = 'Spend\u202E watch';
+    const shown = 'Spend[U+202E] watch';
+    page.items = [rule({ name })];
+    const list = show();
+    expect(await screen.findByText(shown)).toBeTruthy();
+    list.unmount();
+    showRule('r1');
+    expect(await screen.findByText(shown)).toBeTruthy();
+    for (const button of ['Edit', 'Duplicate']) expect(screen.getByRole('button', { name: `${button} ${shown}` })).toBeTruthy();
+    expect(screen.getByRole('switch', { name: `${shown}: on` })).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: `Delete ${shown}` }));
+    expect(await within(await screen.findByRole('dialog')).findByText(`Delete "${shown}"?`)).toBeTruthy();
   });
 
   it('deletes a rule after a question that names it, and goes back to the list', async () => {

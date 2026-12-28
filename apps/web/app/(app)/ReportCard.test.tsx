@@ -112,6 +112,16 @@ afterEach(() => {
 });
 
 describe('ReportCard', () => {
+  it('says which days are missing, and nothing when all were read', () => {
+    const missing = { from: '2026-08-28', to: '2026-09-20' };
+    const text = /^The numbers of 28 Aug to 20 Sept? are missing: Meta had too much data to send\.$/;
+    show({ report: daily, item: item(), missing });
+    expect(screen.getByText(text)).toBeTruthy();
+    cleanup();
+    show({ report: daily, item: item() });
+    expect(screen.queryByText(/are missing/)).toBeNull();
+  });
+
   it('folds to its header line with the spend, conversions and CPA, and opens on a click', async () => {
     vi.stubGlobal(
       'fetch',

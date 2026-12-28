@@ -1,14 +1,16 @@
 import { getDb } from '@madison/core/db';
 import { compareProblems, isTriageProblem } from '../decide-triage';
 import { JOB_LOOKUPS } from '../jobs/lookups';
+import { missingDaysOf } from '../missing-days';
 import { sumFigures, toReportCampaignRow } from '../report-figures';
 import { listNotes } from '../repositories/campaign-notes.repository';
 import { countFeedItemFeedback, findLatestFeedItem } from '../repositories/feed-items.repository';
 import { listLiveProblems } from '../repositories/findings.repository';
 import { listScorecardsForDate } from '../repositories/scorecards.repository';
+import { findMissingDays, findSweep } from '../repositories/sweeps.repository';
 import { shiftDate } from '../schedule';
 import type { MadisonWatchlistEntry } from '../../db/schema/madison-feed-items';
-import type { ReviewedChangeOrigin, FindingRow, FeedbackStats, ReportCampaignRow, ReportFigures } from '../types';
+import type { MissingDays, ReviewedChangeOrigin, FindingRow, FeedbackStats, ReportCampaignRow, ReportFigures } from '../types';
 import { findAccountJob } from './job-account';
 import {
   daysAgo,
@@ -43,6 +45,8 @@ export interface ReportSnapshotInput {
   date: string;
   account: JobAccount;
   figures: ReportFigures | null;
+  /** The days before that week that the ad platform did not send; null when all were read. */
+  missingDays: MissingDays | null;
   /** The campaigns that delivered in that week, biggest spender first. */
   campaigns: ReportCampaignRow[];
   /** The most urgent live problems; the rest are in `signalCounts` and one query away. */
@@ -99,7 +103,7 @@ export async function readReportSnapshotInput({
   const { workspaceId } = job;
   const scoredDate = kind === 'daily' ? shiftDate(date, -account.conversionLagDays) : date;
   const since = daysAgo(now, kind === 'daily' ? DAILY_CHANGES_DAYS : WEEKLY_CHANGES_DAYS);
-  const [scorecards, live, previous, notes, feedbackStats, staff, platform] = await Promise.all([
+  const [scorecards, live, previous, notes, feedbackStats, staff, platform, missingDays] = await Promise.all([
     listScorecardsForDate(db, { workspaceId, customerId, date: scoredDate }),
     listLiveProblems(db, { workspaceId, customerId }),
     findLatestFeedItem(db, { workspaceId, customerId, kind: kind === 'daily' ? 'brief' : 'weekly' }),
@@ -107,6 +111,11 @@ export async function readReportSnapshotInput({
     countFeedItemFeedback(db, { workspaceId, customerId }),
     readChanges(db, { workspaceId, customerId, origin: 'staff', since, limit: CHANGES_READ_PER_ORIGIN }),
     readChanges(db, { workspaceId, customerId, origin: 'platform', since, limit: CHANGES_READ_PER_ORIGIN }),
+    kind === 'weekly'
+      ? findMissingDays(db, { workspaceId, customerId })
+      : job.sweepId
+        ? findSweep(db, { workspaceId, sweepId: job.sweepId, customerId }).then(missingDaysOf)
+        : null,
   ]);
   const problems = live.filter((row) => isTriageProblem(row, account)).sort(compareProblems);
   const shown = problems.slice(0, PROBLEMS_SHOWN);
@@ -122,6 +131,7 @@ export async function readReportSnapshotInput({
     date: scoredDate,
     account: jobAccount(now, account),
     figures: sumFigures({ rows: scorecards, to: scoredDate }),
+    missingDays,
     campaigns: scorecards
       .map(toReportCampaignRow)
       .sort((a, b) => b.spend - a.spend)

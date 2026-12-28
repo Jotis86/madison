@@ -139,6 +139,7 @@ export async function listStream({
         (row.customerId ?? account.customerId) === account.customerId &&
         (!campaignId || row.campaignId === campaignId),
     );
+    const { missing } = sweep;
     const builtAt = (sweep.finishedAt ?? sweep.startedAt).toISOString();
     entries.push({
       type: 'report',
@@ -153,6 +154,7 @@ export async function listStream({
         report,
         figures: sumFigures({ rows: scored, to: date }),
         kpis: sumKpis({ rows: scored }),
+        ...(missing && { missing }),
         item,
         writeUp,
         campaign: campaignId ? { id: campaignId, name: campaignNames.get(campaignId) ?? null } : null,

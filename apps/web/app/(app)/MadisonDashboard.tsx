@@ -7,6 +7,7 @@ import { LoaderCircle } from '@/components/shell/madison-icons';
 import { RefreshCw } from '@/components/ui/icons';
 import type { FeedResponse, SweepKind } from '@madison/core/madison';
 import { localMoment } from '@madison/core/limits/retry-time';
+import { unreadOf } from '@madison/core/madison/feed/account-message';
 import { formatClock } from '@madison/core/madison/format';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -15,6 +16,8 @@ import { SubNav, type SubNavItem } from '@/components/ui/sub-nav';
 import { Tooltip } from '@/components/ui/tooltip';
 import { PlatformTile } from '@/libs/platform-icons';
 import { LONG_LIMIT_MS } from '@/libs/timed-fetch';
+import { FEED_KEY } from './stopped-accounts';
+import { messageAction, useAccountMessages } from './account-messages';
 import { CampaignSheet } from './CampaignSheet';
 import { type CheckProblem, CheckProblemNotice, checkProblemOf } from './CheckProblem';
 import { DEFAULT_FEED, FeedTab, type FeedState } from './FeedTab';
@@ -48,7 +51,7 @@ const TABS: SubNavItem<Tab>[] = [
   { value: 'runs', label: 'Runs' },
 ];
 
-const FEED_KEY = [...MADISON_QUERY_KEY, 'feed'];
+const NO_FEED = { accounts: [], status: { unwatched: null } as unknown as FeedResponse['status'] };
 const SWEEPING_POLL_MS = 5 * 1000;
 /** A list that is slower than this does not keep the end of a check from the page. */
 const LISTS_WAIT_MS = 10 * 1000;
@@ -112,11 +115,16 @@ export function MadisonDashboard({ cloud = false }: { cloud?: boolean }) {
         }>('/api/sweep', body, { limitMs: LONG_LIMIT_MS }),
       );
       if (answer.since) return endOfChecks(kind, answer.since, { cloud });
-      const checked = answer.accounts ?? [];
+      // The page says why a stopped one was not checked.
+      const checked = (answer.accounts ?? []).filter(({ status }) => status !== 'stopped');
+      if (checked.length === 0) return null;
       if (checked.some(({ status }) => status === 'parked'))
-        throw new NoDataError(`The ${kind} check got no data from Zernio.${nextByItself(feed.data?.status.kinds[kind].nextAt ?? null)}`, {
-          again: true,
-        });
+        throw new NoDataError(
+          `The ${kind} check could not read ${unreadOf(kind)}.${nextByItself(feed.data?.status.kinds[kind].nextAt ?? null)}`,
+          {
+            again: true,
+          },
+        );
       // An account whose check ran already was skipped: its end is still to come.
       const opened = checked.some(({ status }) => status === 'skipped')
         ? null
@@ -194,6 +202,16 @@ export function MadisonDashboard({ cloud = false }: { cloud?: boolean }) {
     setTab('runs');
   };
   const twoAccounts = useWatchedAccounts().length > 1;
+  const messages = useAccountMessages(data ?? NO_FEED);
+  /** The card of the checks is of the first ad account in view. */
+  const cardMessage = messages.find(({ platform: of }) => of === data?.accounts[0]?.platform) ?? null;
+  // One that is switched off starts no check either.
+  const inView = (data ?? NO_FEED).accounts.filter(({ firstCheck }) => firstCheck !== 'off');
+  const nothingStarts =
+    inView.length > 0 &&
+    inView.every((one) =>
+      messages.some(({ platform: of, message, isBack }) => of === one.platform && message.kind === 'stopped' && !isBack),
+    );
   const openSignalsOf = (campaignId: string) => {
     setMonitorState((state) => ({ ...state, ...WHOLE_ACCOUNT, ...AS_CHARTED, campaignId }));
     if (selected) setPlatform(selected.platform);
@@ -311,9 +329,11 @@ export function MadisonDashboard({ cloud = false }: { cloud?: boolean }) {
                     checks={
                       <HealthCard
                         platform={twoAccounts ? data.accounts[0].platform : undefined}
+                        message={cardMessage && { ...cardMessage, action: messageAction(cardMessage) }}
                         status={data.status}
                         generatedAt={data.generatedAt}
                         forcing={force.isPending ? force.variables : null}
+                        stopped={nothingStarts}
                         onForce={runCheck}
                       />
                     }

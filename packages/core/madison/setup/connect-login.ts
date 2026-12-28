@@ -143,8 +143,14 @@ export function readAdsLogin(platform: MadisonPlatform, connectionId: string, wo
       switch (connection.status) {
         case 'connected': {
           const chosen = activeCompanyConfig().accounts?.find((account) => account.platform === platform)?.socialAccountId;
-          const known = chosen && connection.accountIds?.length ? { ofChosen: connection.accountIds.includes(chosen) } : {};
-          return { status: 'connected', message: null, ...known };
+          const { accountIds } = connection;
+          if (!accountIds?.length) return { status: 'connected', message: null };
+          return {
+            status: 'connected',
+            message: null,
+            connectionIds: accountIds,
+            ...(chosen ? { ofChosen: accountIds.includes(chosen) } : {}),
+          };
         }
         case 'failed': {
           const code = connection.error?.code ?? undefined;

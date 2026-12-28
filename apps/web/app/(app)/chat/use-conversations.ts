@@ -79,7 +79,9 @@ export function useConversations() {
     if (context?.before) queryClient.setQueryData(listKey, context.before);
   };
 
+  // The key: a read that the chat asks for waits until the click is saved (live-lists.ts).
   const rename = useMutation({
+    mutationKey: SESSIONS_KEY,
     mutationFn: renameSession,
     onMutate: ({ sessionId, title }) => edit((items) => items.map((one) => (one.id === sessionId ? { ...one, title } : one))),
     onError: restore,
@@ -90,6 +92,7 @@ export function useConversations() {
    * The notice offers to undo it, which restores them.
    */
   const remove = useMutation({
+    mutationKey: SESSIONS_KEY,
     mutationFn: async (sessionIds: string[]) => {
       if (sessionIds.length === 1) return deleteSession(sessionIds[0]!);
       const results = await Promise.allSettled(sessionIds.map((sessionId) => deleteSession(sessionId)));

@@ -91,8 +91,8 @@ export type ToolsDeps = {
   noteCall(token: string): Promise<void>;
   /** The object's check and count of one fetch for the run of `token` (a chat's only). */
   webFetch(token: string): Promise<FetchVerdict>;
-  /** Why the run of `token` does not open pages of `host`; null when it may. Not counted. */
-  siteRefusal(token: string, host: string): Promise<string | null>;
+  /** Why the run of `token` does not open pages of `host`; null when it may. Not counted. `from`: after a redirect, the host that was asked for. */
+  siteRefusal(token: string, host: string, from?: string): Promise<string | null>;
   /** The object puts a checked call into the chat of the run of `token`. */
   showTool(token: string, call: ShownCall): Promise<ShownVerdict>;
   /** The object asks the person on a card, and parks the run of `token`. */
@@ -371,7 +371,8 @@ async function readPage(
     return toolText(id, checked.error, true);
   }
   // A redirect asks the same. An object that does not answer refuses.
-  const refusal = (host: string) => deps.siteRefusal(token, host).catch(() => 'Madison could not check this page. Try again in a moment.');
+  const refusal = (host: string, from?: string) =>
+    deps.siteRefusal(token, host, from).catch(() => 'Madison could not check this page. Try again in a moment.');
   const refused = await refusal(checked.url.hostname);
   if (refused !== null) {
     log(webFetchLogLine(workspaceId, url, 'refused'));
@@ -383,7 +384,7 @@ async function readPage(
     log(webFetchLogLine(workspaceId, url, 'failed'));
     return toolText(id, problem === 'ended' ? 'This run of Madison has ended.' : BUSY, true);
   }
-  return openPage(id, url, token, workspaceId, refusal, deps);
+  return openPage(id, url, token, workspaceId, (host) => refusal(host, checked.url.hostname), deps);
 }
 
 async function openPage(

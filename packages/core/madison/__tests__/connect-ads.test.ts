@@ -488,6 +488,29 @@ describe('the ad accounts', () => {
       fakeZernio.mockImplementation(answerOf);
     }
   });
+  it.each([
+    ['as long as Zernio says', { 'Retry-After': '40' }, 40],
+    ['30 seconds when Zernio does not say it', {}, 30],
+  ])('says how long to wait at a limit: %s', async (_name, headers: Record<string, string>, waitSeconds) => {
+    const busy = () => new Response('{}', { status: 429, headers });
+    routes['GET /account-health'] = () => page([health('a'), health('c')]);
+    routes['GET /ad-accounts'] = (_body, query) => (query.get('connectionId') === id('c') ? busy() : page([adAccount()]));
+    expect(await readAdAccountList('google')).toMatchObject({ adAccounts: [{ connectionId: id('a') }], missing: 'some', waitSeconds });
+    routes['GET /ad-accounts'] = busy;
+    await expect(readAdAccountList('google')).rejects.toMatchObject({ status: 503, details: { reason: 'zernio_is_busy', waitSeconds } });
+  });
+  it('reads only the connections that are asked for, and none that the key does not reach', async () => {
+    routes['GET /account-health'] = () => page([health('a'), health('c'), health('d')]);
+    const read: (string | null)[] = [];
+    routes['GET /ad-accounts'] = (_body, query) => {
+      read.push(query.get('connectionId'));
+      return page([adAccount()]);
+    };
+    expect(await readAdAccountList('google', [id('c'), id('9')])).toMatchObject({ adAccounts: [{ connectionId: id('c') }], missing: null });
+    expect(read).toEqual([id('c')]);
+    expect(await readAdAccountList('google', [id('9')])).toEqual({ adAccounts: [], missing: null });
+    expect(read).toHaveLength(1);
+  });
   it('shows the pages of a connection that came before one that failed', async () => {
     routes['GET /account-health'] = () => page([health('a')]);
     routes['GET /ad-accounts'] = (_body, query) =>

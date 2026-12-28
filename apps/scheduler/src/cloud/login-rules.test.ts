@@ -101,6 +101,10 @@ const zernio = {
   rules: [] as Rule[],
   automations: [] as Automation[],
   connections: new Set<string>(),
+  /** The profile of a connection that a person moved to another one. */
+  moved: new Map<string, string>(),
+  /** Zernio gives its list of connections. */
+  lists: true,
   hourly: true,
   calls: [] as string[],
   /** What the next creates do, in place of an answer. */
@@ -108,6 +112,7 @@ const zernio = {
   /** What happens while Zernio makes a rule: its answer waits for it. */
   onCreate: null as (() => unknown) | null,
 };
+const profileOf = (connection: string) => zernio.moved.get(connection) ?? google.profileId;
 const http = (status: number) => new ZernioApiError(`Zernio ${status}`, 'http', { status, code: 'x' });
 /** Every field of a rule, also the ones that nobody set, as Zernio's list has them. */
 const asZernioGivesIt = ({ schedule, ...rule }: Rule) => ({
@@ -143,6 +148,8 @@ const api = {
     const refusal = zernio.refuse.shift();
     zernio.calls.push(`POST ${path}`);
     if (refusal) throw refusal;
+    const { trigger } = body as { trigger?: { profileId: string; accountIds: string[] } };
+    if (trigger && trigger.profileId !== profileOf(trigger.accountIds[0]!)) throw http(400);
     const id = `new-${zernio.calls.length}`;
     await zernio.onCreate?.();
     if (path.endsWith('/automations')) zernio.automations.push({ ...body, id } as unknown as Automation);
@@ -155,9 +162,13 @@ const api = {
 };
 const v2 = {
   async get(path: string) {
+    if (path === '/account-health') {
+      if (!zernio.lists) throw http(503);
+      return { data: [...zernio.connections].map((id) => ({ id })), pagination: { nextCursor: null } };
+    }
     const id = /^\/accounts\/([^/]+)\/health$/.exec(path)?.[1];
     if (!id || !zernio.connections.has(id)) throw http(404);
-    return { platform: (h.accounts as MadisonConfig[])[0]?.platform === 'meta' ? 'metaads' : 'googleads' };
+    return { platform: (h.accounts as MadisonConfig[])[0]?.platform === 'meta' ? 'metaads' : 'googleads', profileId: profileOf(id) };
   },
 };
 
@@ -248,7 +259,17 @@ beforeAll(async () => {
 }, 60_000);
 beforeEach(async () => {
   for (const table of ['madison_own_rules', 'madison_rules_setup', 'madison_state']) await pg.execute(sql.raw(`delete from ${table}`));
-  Object.assign(zernio, { rules: [], automations: [], connections: new Set(), hourly: true, calls: [], refuse: [], onCreate: null });
+  Object.assign(zernio, {
+    rules: [],
+    automations: [],
+    connections: new Set(),
+    moved: new Map(),
+    lists: true,
+    hourly: true,
+    calls: [],
+    refuse: [],
+    onCreate: null,
+  });
   Object.assign(h, { api, v2, readOnly: null, accounts: [], db, beforeRead: null });
   vi.stubEnv('MADISON_MODE', 'cloud');
 });
@@ -286,6 +307,43 @@ afterEach(async () => {
   }
 });
 
+describe('a connection that a person moved to another Zernio profile after the choice of the ad account', () => {
+  const MOVED = 'd'.repeat(24);
+  it.each([
+    ['Google', google],
+    ['Meta', meta],
+  ])('gets the whole set on %s, with the profile of now', async (_, config) => {
+    zernio.connections.add(OLD);
+    zernio.moved.set(OLD, MOVED);
+    h.accounts = [on(OLD, config)];
+    await start({}, config);
+    expect(statusOn(OLD).map(({ trigger }) => trigger)).toEqual([expect.objectContaining({ profileId: MOVED, accountIds: [OLD] })]);
+    expect(rulesOn(OLD)).toHaveLength(wanted(on(OLD, config)).length);
+    expect(await status()).toMatchObject({ state: 'ready', problem: null });
+  });
+  it('gets only the missing alert at the next try, when the tries before stopped at it', async () => {
+    zernio.connections.add(OLD);
+    h.accounts = [on(OLD)];
+    zernio.refuse = [...wanted(on(OLD)).map(() => null), http(400)];
+    await start();
+    expect([rulesOn(OLD).length, statusOn(OLD).length]).toEqual([wanted(on(OLD)).length, 0]);
+    expect((await status()).state).toBe('failed');
+    zernio.moved.set(OLD, MOVED);
+    zernio.calls = [];
+    await hourly(1);
+    expect(creates()).toBe(1);
+    expect(statusOn(OLD)).toHaveLength(1);
+    expect(await status()).toMatchObject({ state: 'ready', problem: null });
+  });
+  it('gets the alerts of the login before on a new login that moved', async () => {
+    await madeOn(OLD);
+    zernio.moved.set(NEW, MOVED);
+    await choose(NEW);
+    expect(namesOn(NEW)).toEqual(allNames);
+    expect(statusOn(NEW)).toHaveLength(1);
+  });
+});
+
 describe('the ad account through another login', () => {
   it('gets the alerts there, and the old ones stay as they are', async () => {
     await madeOn(OLD);
@@ -296,6 +354,32 @@ describe('the ad account through another login', () => {
     expect(rulesOn(OLD)).toEqual(before);
     expect(zernio.calls.filter((call) => !/^(GET|POST) /.test(call))).toEqual([]);
     expect(await status()).toMatchObject({ state: 'ready', told: told() });
+  });
+
+  // Zernio keeps the alerts of a removed connection, as on, and they watch no ads.
+  it.each([
+    ['is a connection that was removed: they are at no login', { listed: false, lists: true }, false],
+    ['is still a connection', { listed: true, lists: true }, true],
+    ['is not known, because Zernio gives no list', { listed: false, lists: false }, true],
+  ])('gets the alerts there, and tells of the old ones by their login, which %s', async (_name, { listed, lists }, elsewhere) => {
+    await madeOn(OLD);
+    if (!listed) zernio.connections.delete(OLD);
+    zernio.lists = lists;
+    await choose(NEW);
+    expect(namesOn(NEW)).toEqual(allNames);
+    expect(rulesOn(OLD).every(({ enabled }) => enabled)).toBe(true);
+    const { told: said } = await status();
+    if (elsewhere) expect(said).toEqual(told());
+    else expect(said).toBeUndefined();
+  });
+
+  it('does not speak of another login when it asks and the old connection was removed', async () => {
+    await madeOn(OLD);
+    turnOff(OLD);
+    zernio.automations.forEach((one) => (one.status = 'active'));
+    zernio.connections.delete(OLD);
+    await choose(NEW);
+    expect((await status()).problem).toBe('Madison has no alerts on this login yet.');
   });
 
   it('gets nothing twice when the login comes back on the same connection', async () => {

@@ -8,9 +8,16 @@ export type MadisonSweepTrigger = 'cron' | 'manual';
 export type MadisonSweepStatus = 'running' | 'ok' | 'skipped' | 'parked' | 'failed';
 export type MadisonSourceStatus = 'ok' | 'failed' | 'cached' | 'skipped';
 
+/** The first and the last of the days that a source could not read. */
+export interface MadisonMissingDays {
+  from: string;
+  to: string;
+}
+
 export interface MadisonSweepSummary {
   checks: Record<string, 'ran' | 'skipped'>;
-  sources: Record<string, { status: MadisonSourceStatus; error?: string; rows?: number }>;
+  /** `missing`: the source has numbers, but not of these days. `partDays`: how many days one query could have, where all of them were too much. */
+  sources: Record<string, { status: MadisonSourceStatus; error?: string; rows?: number; missing?: MadisonMissingDays; partDays?: number }>;
   counts: {
     opened: number;
     escalated: number;
@@ -20,6 +27,10 @@ export interface MadisonSweepSummary {
   };
   /** A daily check that read nothing and is tried once more on its day (madison/second-check.ts). */
   second?: { hour: string; of: string; why: string };
+  /** The checks of the ad account are stopped since then, because its connection was removed in Zernio. The row of the check is `skipped`. */
+  stopped?: { since: string };
+  /** Zernio did not find the connection, and its list did not have it: since the first of these checks in a row. The next one can stop them. */
+  unlisted?: { since: string };
 }
 
 export interface MadisonDailyReport {

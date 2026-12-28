@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { siteRefusal, sitesLine, sitesNamed, sitesOfRun } from '../src/index.ts'
+import { siteLeftOut, siteRefusal, sitesLine, sitesNamed, sitesOfRun } from '../src/index.ts'
 
 const MARK = 'Nobody is watching this run: do not ask questions.'
 const message = (prompt: string, website?: string | null, before = '') => `${before}${prompt}\n\n${MARK}\n${sitesLine({ prompt, website })}`
@@ -82,6 +82,24 @@ test('a run opens the sites of its text and the website of the company, and no o
       /was left out.*It can open only the sites that it was given: example\.com, acme\.example\..*add its whole address \(https:\/\/…\) to the text of the routine/s,
       host,
     )
+})
+
+test('a page that leads to another site is named by its own address, for the model and for the person', () => {
+  const sites = ['acme.example', 'own.example']
+  assert.equal(siteRefusal(sites, 'www.own.example', 'acme.example'), null)
+  assert.equal(
+    siteRefusal(sites, 'call-this-number.example', 'www.acme.example'),
+    'This page of www.acme.example was left out: it leads to another site. Nobody watches this scheduled routine. It can open only the sites that it was given: acme.example, own.example. Go on with the rest. In your answer say in plain words which page was left out, and that staff can open it to see where it leads and add that whole address (https://…) to the text of the routine.',
+  )
+  assert.equal(
+    siteLeftOut(sites, 'call-this-number.example', 'www.acme.example'),
+    'A page of www.acme.example was left out: it leads to another site. This was a scheduled run of a routine. It can open only the sites that it was given: acme.example, own.example. Open the page yourself to see where it leads. Add that whole address (https://…) to the text of the routine if it needs that page.',
+  )
+  // A page that the run asked for itself.
+  assert.equal(
+    siteLeftOut(sites, 'other.example'),
+    'A page of other.example was left out. This was a scheduled run of a routine. It can open only the sites that it was given: acme.example, own.example. Add the whole address (https://…) to the text of the routine if it needs that page.',
+  )
 })
 
 test('a run whose text names no site opens none, also one with no list', () => {

@@ -27,6 +27,8 @@ export interface SourceContext {
   readOwnRuleIds: (of: 'rules' | 'automations') => Promise<RuleIds>;
   /** Rule id -> the marks (`markOf`) of what Madison itself wrote to its rules. Absent: nothing noted them. */
   readWrittenMarks?: () => Promise<Record<string, string[]>>;
+  /** How many days of numbers one query could have at the last daily check, where Meta did not send all of them at once. */
+  readPartDays?: () => Promise<number | null>;
   /** Madison's own rules that are turned off in Zernio, by check (`checkOf`): the rule checks add them. */
   turnedOff?: Set<string>;
   /** Whether Madison's alerts are on the login (`hasAlertsOf`). The rule checks say it after they read the whole list; null: not known. */

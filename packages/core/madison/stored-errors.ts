@@ -23,11 +23,50 @@ export function storedCheckError({ where, error, log }: { where: string; error: 
   return reportError({ where, error, text, log }).text;
 }
 
+/**
+ * Google's word for an ad account that is not enabled yet, or that was deactivated. No other refusal means this. Zernio answers 400 on the
+ * read of the numbers, and 403 on others.
+ */
+const isNotActive = (error: unknown): boolean =>
+  error instanceof ZernioApiError && [400, 403].includes(error.details.status ?? 0) && /\bCUSTOMER_NOT_ENABLED\b/.test(error.message);
+
+/** Zernio does not have the connection of the request, or this login may not see it. */
+const isConnectionGone = (error: unknown): boolean =>
+  error instanceof ZernioApiError &&
+  error.details.status === 404 &&
+  (error.details.code === 'account_not_found' || /\bAccount ID not found\b/.test(error.message));
+
+/** Meta refused the query as too much data. */
+const isTooLarge = (error: unknown): boolean =>
+  error instanceof ZernioApiError &&
+  error.reason === 'http' &&
+  (error.details.code === 'query_too_large' ||
+    (error.details.status === 422 && /Meta refused this insights query as too much data/.test(error.message)));
+
+/** A query for fewer days can work: Meta has too much data for this one, or did not complete it. Zernio says the second also when Meta is down. */
+export const isTooMuchData = (error: unknown): boolean =>
+  isTooLarge(error) ||
+  (error instanceof ZernioApiError &&
+    error.reason === 'http' &&
+    error.details.status === 503 &&
+    /Meta could not complete this insights query/.test(error.message));
+
 /** What a check stores for a source that it could not read. `describe-checks.ts` reads "rate limited" out of it. */
 export function storedSourceError({ where, error, log }: { where: string; error: unknown; log: Log }): string {
   if (error instanceof ZernioApiError && error.reason === 'rate-limited') {
     log(`${where}: ${RATE_LIMITED}`);
     return RATE_LIMITED;
+  }
+  const own = isNotActive(error)
+    ? AD_ACCOUNT_NOT_ACTIVE
+    : isConnectionGone(error)
+      ? CONNECTION_NOT_FOUND
+      : isTooLarge(error)
+        ? TOO_MUCH_DATA
+        : null;
+  if (own) {
+    log(`${where}: ${own}`);
+    return own;
   }
   return reportError({ where, error, text: SOURCE_NOT_READ, log }).text;
 }
@@ -38,19 +77,29 @@ const SOURCE_NOT_READ = 'Madison could not read this.';
 export const OUT_OF_TIME = 'the check ran out of time';
 /** The same, when the reads campaign by campaign can never fit in the time of one check. */
 export const TOO_MANY_CAMPAIGNS = 'too many campaigns for one check';
+/** What a check stores for a source that Google refused because the ad account is not active. */
+export const AD_ACCOUNT_NOT_ACTIVE = 'the ad account is not active';
+/** What a check stores for a source that Meta had too much data for, also in the smallest query. */
+export const TOO_MUCH_DATA = 'too much data for one check';
+/** What a check stores for a source that Zernio refused because it does not find the connection. */
+export const CONNECTION_NOT_FOUND = 'Zernio does not find this connection';
+const FIXED_SOURCE_TEXTS: readonly string[] = [CONNECTION_NOT_FOUND, OUT_OF_TIME, TOO_MANY_CAMPAIGNS, AD_ACCOUNT_NOT_ACTIVE, TOO_MUCH_DATA];
 
 /** Madison's own words for a source: skipped after a rate limit, or an ad rule that is not set up (`NotSetUpError` of the scheduler). */
 const OWN_SOURCE_TEXT = /^(rate limited( earlier in this sweep)?|[^{}\n]{1,200}: run pnpm sync-rules --apply)$/;
 
 function sourceErrorText(stored: string): string {
-  if (stored === OUT_OF_TIME || stored === TOO_MANY_CAMPAIGNS || OWN_SOURCE_TEXT.test(stored)) return stored;
+  if (FIXED_SOURCE_TEXTS.includes(stored) || OWN_SOURCE_TEXT.test(stored)) return stored;
   return /rate.?limit/i.test(stored) ? RATE_LIMITED : storedErrorText(stored, SOURCE_NOT_READ);
 }
 
 /** What a check that read no source at all stores: Madison's own words. */
 export const NOTHING_READ = 'every source failed';
+/** What a check stores that read something, but not the campaigns. */
+export const CAMPAIGNS_NOT_READ = 'the campaigns were not read';
 
-export const checkErrorText = (stored: string): string => (stored === NOTHING_READ ? stored : storedErrorText(stored, CHECK_FAILED));
+export const checkErrorText = (stored: string): string =>
+  [NOTHING_READ, CAMPAIGNS_NOT_READ].includes(stored) ? stored : storedErrorText(stored, CHECK_FAILED);
 
 /** Before the words of a limit, which Madison wrote for the person: the only text that is shown out of an error with no id. */
 export const JOB_LIMIT = 'a cap of the workspace: ';

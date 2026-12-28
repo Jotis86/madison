@@ -519,7 +519,7 @@ export function harness(
     modelUsed: (tokens, reserved) => workspace.modelUsed(tokens, reserved),
     noteRefusedField: (token) => workspace.noteRefusedField(token),
     webFetch: (token) => workspace.webFetch(token),
-    siteRefusal: (token, site) => workspace.siteRefusal(token, site),
+    siteRefusal: (token, hosts, from) => workspace.siteRefusal(token, hosts, from),
     askPerson: (token, questions) => workspace.askPerson(token, questions),
     proposePlan: (token, plan) => workspace.proposePlan(token, plan),
     runAction: (token, call) => workspace.runAction(token, call),

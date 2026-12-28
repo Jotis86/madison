@@ -19,6 +19,7 @@ import {
 } from '@/components/ai-elements/prompt-input';
 import { ErrorMark } from '@/components/ui/marks';
 import { keepDraft, takeDraft } from '@/libs/auth/signed-out';
+import { useViewerId } from '@/libs/auth/viewer';
 import { CatalogMenu } from './CatalogMenu';
 
 /** One line: the full list of what `@` reaches lives in the menu itself and in the routine prompt's help. */
@@ -209,26 +210,27 @@ export function Composer({
   // What the draft starts with lives in this tab's storage: the server draws an empty box, so the first render does too, and
   // the text comes right after it. A session that ended while someone typed left its text for after the sign-in. What was typed
   // before the page was ready (TokenField has just taken it over) goes after either.
+  const viewerId = useViewerId();
   const startedOnce = useRef(false);
   useLayoutEffect(() => {
     if (startedOnce.current) return;
     startedOnce.current = true;
-    const kept = takeDraft();
+    const kept = takeDraft(viewerId);
     const start = seed?.text ?? kept ?? '';
     if (start) setText((typed) => typedAfter(start, typed));
     if (seed) setSeeded(seed.token);
     setStarted(true);
-  }, [seed]);
+  }, [seed, viewerId]);
   // A session that ends while someone types sends the tab to the sign-in page: the text is kept for after it.
   const unsent = useRef('');
   useEffect(() => {
     unsent.current = text;
   }, [text]);
   useEffect(() => {
-    const keep = () => keepDraft(unsent.current);
+    const keep = () => keepDraft(unsent.current, viewerId);
     window.addEventListener('pagehide', keep);
     return () => window.removeEventListener('pagehide', keep);
-  }, []);
+  }, [viewerId]);
   const { fieldRef } = catalog.menu;
   useEffect(() => {
     const field = fieldRef.current;

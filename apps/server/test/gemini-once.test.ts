@@ -211,6 +211,60 @@ test('jsonAnswer: the object of an answer, also in a fence or with words around 
   assert.equal(jsonAnswer('{"a":1} or {"b":2}'), null)
 })
 
+/** The object of an answer, with the fence found by a pattern. */
+function byPattern(text: string, fence = /```(?:json)?\s*\n([\s\S]*?)\n?```/i): unknown {
+  const body = (fence.exec(text)?.[1] ?? text).trim()
+  const [start, end] = [body.indexOf('{'), body.lastIndexOf('}')]
+  if (start < 0 || end <= start) return null
+  try {
+    return JSON.parse(body.slice(start, end + 1))
+  } catch {
+    return null
+  }
+}
+
+/** The same numbers in each run (mulberry32). */
+function numbers(seed: number): () => number {
+  let state = seed
+  return () => {
+    state = (state + 0x6d2b79f5) | 0
+    let t = Math.imul(state ^ (state >>> 15), 1 | state)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+test('jsonAnswer: reads the same object as a pattern does, in many texts with fences', () => {
+  const PARTS = ['```', '```json', '```JSON', '```js', '``', '`', '\n', '\n\n', '\r\n', ' ', '\t', '\u00a0', 'json', 'Here it is:', 'done']
+  const OBJECTS = ['{"a":1}', '{"b":{"c":[1,2]}}', '{\n  "d": "x"\n}', '{"e":"```"}', '{"f":"\\n```\\n"}', '{', '}', '{}', '[1]']
+  const next = numbers(20261225)
+  const one = <T>(from: readonly T[]): T => from[Math.floor(next() * from.length)]!
+  const texts = new Set<string>()
+  while (texts.size < 40_000)
+    texts.add(Array.from({ length: 1 + Math.floor(next() * 12) }, () => one(next() < 0.7 ? PARTS : OBJECTS)).join(''))
+  let objects = 0
+  let missed = 0
+  for (const text of texts) {
+    const expected = byPattern(text)
+    assert.deepEqual(jsonAnswer(text), expected, JSON.stringify(text))
+    if (expected !== null) objects += 1
+    // Two readers that are wrong in one point: the texts tell them from the right one.
+    if (JSON.stringify(byPattern(text, /```\s*\n([\s\S]*?)\n?```/i)) !== JSON.stringify(expected)) missed += 1
+    if (JSON.stringify(byPattern(text, /```(?:json)?\s*([\s\S]*?)\n?```/i)) !== JSON.stringify(expected)) missed += 1
+  }
+  assert.ok(objects > 5_000, `${objects} texts have an object`)
+  assert.ok(missed > 500, `${missed} differences of the wrong readers`)
+})
+
+test('jsonAnswer: a long answer is read at once', () => {
+  const started = performance.now()
+  for (const text of ['```' + '\n'.repeat(400_000), '```json' + ' \n'.repeat(200_000), '```\n'.repeat(100_000), '`'.repeat(400_000)])
+    assert.equal(jsonAnswer(text), null)
+  assert.deepEqual(jsonAnswer('```json' + '\n'.repeat(400_000) + '{"a":1}\n```'), { a: 1 })
+  const took = performance.now() - started
+  assert.ok(took < 2_000, `${took} ms`)
+})
+
 test('a key removed from the settings is a login error, not a failure to try again', async () => {
   let key: string | null = 'fake-gemini-key'
   const agent = new FakeAcpAgent()

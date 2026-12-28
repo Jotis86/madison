@@ -31,6 +31,7 @@ const h = vi.hoisted(() => ({
   letGo: vi.fn(),
   saveHeld: vi.fn(),
   readAgain: vi.fn(),
+  findStop: vi.fn(),
   rows: new Map<string, Row>(),
 }));
 vi.mock('../../logger', () => ({ logger: { info: h.info, warn: h.warn, error: h.error } }));
@@ -52,6 +53,7 @@ vi.mock('../repositories/rules-setup.repository', () => ({
 vi.mock('../repositories/check-save.repository', async (original) => ({ ...(await original<object>()), isCheckSaveHeld: h.saveHeld }));
 vi.mock('../workspace-settings-write', async (original) => ({ ...(await original<object>()), readWorkspaceSettingsAgain: h.readAgain }));
 // The look at a login has its own tests, with a database (apps/scheduler/src/cloud/login-rules.test.ts). Here nobody chose another one.
+vi.mock('../repositories/sweeps.repository', () => ({ findStop: h.findStop }));
 vi.mock('../repositories/login-rules.repository', () => ({ readLoginNote: async () => null, replaceLoginNote: async () => true }));
 vi.mock('../setup/login-rules', () => ({
   isOpen: () => false,
@@ -148,11 +150,12 @@ beforeEach(() => {
   vi.resetAllMocks();
   fakeTable();
   h.accounts = [google, meta];
+  h.findStop.mockResolvedValue(null);
   h.findOwnRuleIds.mockResolvedValue(ids);
   h.readOnly.mockResolvedValue(null);
   h.sync.mockResolvedValue(undefined);
   h.hasNamed.mockResolvedValue(null);
-  h.seeConnection.mockResolvedValue(undefined);
+  h.seeConnection.mockImplementation(async ({ config }: { config: MadisonConfig }) => config);
   vi.stubEnv('ZERNIO_API_KEY', 'sk_fake_key');
 });
 
@@ -355,6 +358,14 @@ describe('startRulesAfterChoice', () => {
     h.claim.mockClear();
     await retryMissingRules({ db: { fake: 'db' } as never, log: { info: vi.fn(), warn: vi.fn() } });
     expect(h.claim).not.toHaveBeenCalled();
+  });
+  it('leaves an ad account alone whose checks are stopped, and takes the next one', async () => {
+    h.findOwnRuleIds.mockResolvedValue(null);
+    h.findStop.mockImplementation(async (_db: unknown, { customerId }: MadisonConfig) =>
+      customerId === google.customerId ? { since: '2026-10-06T08:00:00.000Z' } : null,
+    );
+    await retryMissingRules({ db: { fake: 'db' } as never, log: { info: vi.fn(), warn: vi.fn() } });
+    expect(h.claim.mock.calls.map(([, { customerId }]) => customerId)).toEqual([meta.customerId]);
   });
   it('makes the rest of a first set that stopped when the person chooses the ad account again, with creates only, and not before', async () => {
     h.sync.mockImplementationOnce(async () => {
@@ -767,7 +778,7 @@ describe('retryMissingRules', () => {
       await runAt(0);
       expect(h.rows.get(google.customerId)).toMatchObject({ state: 'failed', nextTryAt: at(5), made: 0 });
       // The sweep of the same hour adopted Madison's rules by name (a person had them): the retry makes none.
-      h.seeConnection.mockResolvedValue(undefined);
+      h.seeConnection.mockImplementation(async ({ config }: { config: MadisonConfig }) => config);
       h.findOwnRuleIds.mockResolvedValue(partMade);
       await runAt(5);
       expect(h.sync).not.toHaveBeenCalled();

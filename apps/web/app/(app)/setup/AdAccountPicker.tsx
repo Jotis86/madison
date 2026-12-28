@@ -44,6 +44,7 @@ export function AdAccountPicker({
   missing = null,
   platformLabel,
   currentId = null,
+  afterLogin = false,
   onPick,
   onCancel,
   onConnect,
@@ -57,22 +58,30 @@ export function AdAccountPicker({
   platformLabel: string;
   /** The ad account that is chosen now, marked in the list. */
   currentId?: string | null;
+  /** Opened after a login that just ended: its ad accounts can come late, and in parts. */
+  afterLogin?: boolean;
   onPick: (account: AdAccountChoice) => void;
   onCancel: () => void;
-  /** For the empty list: another login of the platform. */
+  /** For the empty list, and while the ad accounts of a new login can still come: another login of the platform. */
   onConnect: () => void;
   /** For the empty list, and one that could not be read: read the list again. */
   onReload: () => void;
 }) {
   const [query, setQuery] = useState('');
-  const [active, setActive] = useState(0);
+  // By its id: the list can grow while the person looks at it.
+  const [active, setActive] = useState<string | null>(null);
   const listId = useId();
   const list = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   // The box is off while the list loads, so it takes the focus when the list is there.
   const hasList = accounts !== null && accounts.length > 0;
   useEffect(() => {
-    if (hasList) search.current?.focus();
+    if (!hasList) return;
+    // The list can come late: a person who went to a button of the panel stays there.
+    const panel = search.current?.closest('[role="dialog"]');
+    const at = document.activeElement;
+    if (at !== panel && panel?.contains(at)) return;
+    search.current?.focus();
   }, [hasList]);
   const shown = useMemo(() => {
     const words = query.toLowerCase().split(/\s+/).filter(Boolean);
@@ -80,7 +89,10 @@ export function AdAccountPicker({
   }, [accounts, query]);
   // Only an account that can be chosen takes part in the arrow keys.
   const choosable = useMemo(() => shown.flatMap((account, index) => (isUsable(account) ? [index] : [])), [shown]);
-  const current = choosable.includes(active) ? active : (choosable[0] ?? -1);
+  const marked = shown.findIndex(({ customerId }) => customerId === active);
+  const current = choosable.includes(marked) ? marked : (choosable[0] ?? -1);
+  // The row that has the mark keeps it, also when one above it can be chosen later.
+  if (current >= 0 && shown[current].customerId !== active) setActive(shown[current].customerId);
   const optionId = (index: number) => `${listId}-${index}`;
   useEffect(() => {
     if (current >= 0) list.current?.querySelector(`[id="${listId}-${current}"]`)?.scrollIntoView?.({ block: 'nearest' });
@@ -89,7 +101,7 @@ export function AdAccountPicker({
   const move = (step: 1 | -1) => {
     if (choosable.length === 0) return;
     const at = choosable.indexOf(current);
-    setActive(choosable[(at + step + choosable.length) % choosable.length]);
+    setActive(shown[choosable[(at + step + choosable.length) % choosable.length]].customerId);
   };
   const onKeyDown = (event: KeyboardEvent) => {
     // A key that finishes a word in an input method (Japanese, Chinese, Korean) is not a key for the list.
@@ -103,6 +115,8 @@ export function AdAccountPicker({
     }
   };
 
+  const title = `Choose a ${platformLabel} account`;
+  const isEmpty = accounts?.length === 0;
   return (
     <DrawerShell
       open
@@ -115,16 +129,22 @@ export function AdAccountPicker({
         event.preventDefault();
         search.current?.focus();
       }}
-      title={`Choose a ${platformLabel} account`}
+      title={title}
       description={<span className="sr-only">Search by name or id. Use the arrow keys and Enter to choose.</span>}
     >
       <DrawerBody layout="fill" className="gap-(--sheet-gap)">
+        {/* The end of a long wait, for a screen reader: once, and not again when the list grows. */}
+        {afterLogin ? (
+          <p role="status" className="sr-only">
+            {hasList ? title : null}
+          </p>
+        ) : null}
         <SearchInput
           ref={search}
           value={query}
           onChange={(value) => {
             setQuery(value);
-            setActive(0);
+            setActive(null);
           }}
           placeholder="Search by name or id"
           disabled={accounts === null || accounts.length === 0}
@@ -174,9 +194,9 @@ export function AdAccountPicker({
               ))}
             </div>
           ) : null}
-          {accounts?.length === 0 ? (
+          {isEmpty ? (
             <ListMessage>
-              <p>{`Your ${platformLabel} login has no ad account. A new one can take a few minutes to show.`}</p>
+              <p role="status">{`Your ${platformLabel} login has no ad account. A new one can take a few minutes to show.`}</p>
             </ListMessage>
           ) : null}
           {accounts && accounts.length > 0 && shown.length === 0 ? (
@@ -197,7 +217,7 @@ export function AdAccountPicker({
                   if (usable) onPick(account);
                 }}
                 onMouseMove={() => {
-                  if (usable && index !== current) setActive(index);
+                  if (usable && index !== current) setActive(account.customerId);
                 }}
                 className={cn(
                   'min-w-0 cursor-pointer rounded-md border border-border px-3 py-2',
@@ -217,13 +237,15 @@ export function AdAccountPicker({
           })}
         </div>
       </DrawerBody>
-      {accounts?.length === 0 ? (
+      {isEmpty || afterLogin ? (
         <DrawerFooter wrap>
-          <Button type="button" variant="outline" onClick={onReload}>
-            <RefreshCw />
-            Look again
-          </Button>
-          <Button type="button" onClick={onConnect}>
+          {isEmpty ? (
+            <Button type="button" variant="outline" onClick={onReload}>
+              <RefreshCw />
+              Look again
+            </Button>
+          ) : null}
+          <Button type="button" variant={isEmpty ? 'default' : 'outline'} onClick={onConnect}>
             <Plug />
             Connect another account
           </Button>

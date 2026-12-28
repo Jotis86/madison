@@ -1,3 +1,4 @@
+import { ownValue } from '@/libs/utils/own-value';
 import { copyPlatformOf } from '@/components/ads/copy/ad-copy';
 import type { StagedAdChange } from './ad-change-tree';
 
@@ -95,8 +96,8 @@ export function sharedScopeWarnings(change: StagedAdChange): string[] {
 
   const operation = change.request?.operation ?? '';
   const shared =
-    SHARED_OBJECT[operation] ??
-    (change.diff.some(({ field }) => !NAMES_ONLY.test(field)) ? SHARED_OBJECT_UNLESS_RENAMED[operation] : undefined);
+    ownValue(SHARED_OBJECT, operation) ??
+    (change.diff.some(({ field }) => !NAMES_ONLY.test(field)) ? ownValue(SHARED_OBJECT_UNLESS_RENAMED, operation) : undefined);
   if (shared) warnings.push(shared);
   const deletes = operation === 'deleteAd' ? deleteWarning({ platform, network }) : null;
   if (deletes) warnings.push(deletes);

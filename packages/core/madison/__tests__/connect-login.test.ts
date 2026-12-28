@@ -498,20 +498,23 @@ describe('the login of an ad platform in Zernio', () => {
     expect(await readAdsLogin('google', id('d'))).toEqual(outcome);
   });
   it.each([
-    ['the one of the chosen ad account', [id('a')], { ofChosen: true }],
-    ['one of several', [id('b'), id('a')], { ofChosen: true }],
-    ['another one', [id('b')], { ofChosen: false }],
-    ['not named', [], {}],
-    ['not in the answer', undefined, {}],
-  ])('says whether a login that worked is the one of the chosen ad account: %s', async (_name, accountIds, says) => {
-    const accounts = [{ platform: 'google', socialAccountId: id('a') }];
-    vi.spyOn(activeWorkspace, 'activeCompanyConfig').mockReturnValue({ accounts } as never);
-    routes[`GET /connections/${id('d')}`] = () => connection({ status: 'connected', accountIds });
-    expect(await readAdsLogin('google', id('d'))).toEqual({ status: 'connected', message: null, ...says });
-    // No ad account of this platform is chosen: there is nothing to say.
-    expect(await readAdsLogin('meta', id('d'))).toEqual({ status: 'connected', message: null });
-    vi.mocked(activeWorkspace.activeCompanyConfig).mockRestore();
-  });
+    ['the one of the chosen ad account', [id('a')], { connectionIds: [id('a')] }, { ofChosen: true }],
+    ['one of several', [id('b'), id('a')], { connectionIds: [id('b'), id('a')] }, { ofChosen: true }],
+    ['another one', [id('b')], { connectionIds: [id('b')] }, { ofChosen: false }],
+    ['not named', [], {}, {}],
+    ['not in the answer', undefined, {}, {}],
+  ])(
+    'names the connections of a login that worked, and whether it is the one of the chosen ad account: %s',
+    async (_name, accountIds, named, says) => {
+      const accounts = [{ platform: 'google', socialAccountId: id('a') }];
+      vi.spyOn(activeWorkspace, 'activeCompanyConfig').mockReturnValue({ accounts } as never);
+      routes[`GET /connections/${id('d')}`] = () => connection({ status: 'connected', accountIds });
+      expect(await readAdsLogin('google', id('d'))).toEqual({ status: 'connected', message: null, ...named, ...says });
+      // No ad account of this platform is chosen: there is nothing to say of it.
+      expect(await readAdsLogin('meta', id('d'))).toEqual({ status: 'connected', message: null, ...named });
+      vi.mocked(activeWorkspace.activeCompanyConfig).mockRestore();
+    },
+  );
   it('takes the reason of the way back only for a login that Zernio refused for its billing', async () => {
     const words = { reason: 'free_tier_exceeded', canAddCard: true } as const;
     routes[`GET /connections/${id('d')}`] = () =>

@@ -15,7 +15,7 @@ import { tryFailedRulesAgain } from '@madison/core/madison/setup/connect-ads';
 import { withMadisonRequest } from '@madison/core/madison/workspaces';
 import { mayRead, mayWrite } from '@madison/core/madison/zernio-login/login';
 
-import { setupAfterLogin } from '@/libs/addresses';
+import { landingAddress, setupAfterLogin } from '@/libs/addresses';
 import { landingOf, startZernioConnect } from '@/libs/setup/zernio-connect';
 
 import { knownBrowserCookie } from './known-browser';
@@ -196,7 +196,7 @@ export function cloudZernio({
     const headers = new Headers(response.headers);
     const location = new URL(headers.get('location')!, base);
     change(location, headers);
-    headers.set('location', location.origin === new URL(base).origin ? `${location.pathname}${location.search}` : location.toString());
+    headers.set('location', location.origin === new URL(base).origin ? landingAddress(location.href, base) : location.toString());
     return new Response(null, { status: response.status, headers });
   }
 

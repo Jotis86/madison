@@ -42,7 +42,7 @@ export function geminiFromEnv(
   proxyForRuntime(cfg, 'gemini')
   const fromSettings = env.GEMINI_API_KEY?.trim() || null
   let typed: string | null = null
-  // Made below: a key removed in the page ends the CLI, which holds the old one in its memory.
+  // Made below: a key removed or replaced in the page ends the CLI, which holds the old one in its memory.
   let host: GeminiHost | null = null
   const target = cfg.callbackApps.madison
   const key =
@@ -52,7 +52,7 @@ export function geminiFromEnv(
           target,
           use: (k) => {
             typed = k
-            if (k === null) host?.forgetKey()
+            host?.keyChanged()
           },
           log,
           fetchImpl,

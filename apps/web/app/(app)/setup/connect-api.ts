@@ -1,9 +1,11 @@
 import type { MadisonPlatform } from '@madison/core/madison/config';
 import {
+  BUSY_WAIT_S,
   CHOOSE_AD_ACCOUNT,
   LISTS_ARE_BUSY,
   NOT_CONNECTED,
   ZERNIO_CHANGED,
+  ZERNIO_IS_BUSY,
   type AdAccountChoice,
   type ConnectOutcome,
   type ConnectReturn,
@@ -51,8 +53,26 @@ type Saved = { agentKnows: boolean };
 /** Madison did not read this list, as it reads others of the workspace now. */
 export class ListsAreBusy extends Error {}
 
-export async function listAdAccounts(platform: MadisonPlatform): Promise<{ adAccounts: AdAccountChoice[]; missing?: MissingAdAccounts }> {
-  const response = await timedFetch(`${API}/ad-accounts?platform=${platform}`, { cache: 'no-store' });
+/** Zernio takes no call of this workspace before `waitSeconds`. */
+export class ZernioIsBusy extends Error {
+  constructor(
+    message: string,
+    readonly waitSeconds: number,
+  ) {
+    super(message);
+  }
+}
+
+/** The page asked for something that it does not get, now or a moment later. */
+export class RefusedForGood extends Error {}
+
+/** `only`: no other connection than these is read. `waitSeconds`: a part of the list met a limit of Zernio, which takes no call before then. */
+export async function listAdAccounts(
+  platform: MadisonPlatform,
+  only: readonly string[] = [],
+): Promise<{ adAccounts: AdAccountChoice[]; missing?: MissingAdAccounts; waitSeconds?: number }> {
+  const query = new URLSearchParams([['platform', platform], ...only.map((id) => ['connection', id])]);
+  const response = await timedFetch(`${API}/ad-accounts?${query}`, { cache: 'no-store' });
   leaveWhenSignedOut(response);
   if (!response.ok) throw await refusalOf(response);
   return response.json();
@@ -78,10 +98,13 @@ export class DoInZernioFirst extends Error {
 
 async function refusalOf(response: Response, options?: { writes: boolean }): Promise<Error> {
   const { message, details } = await failedRequest(response, options);
-  const { zernioPage, reason } = (details ?? {}) as { zernioPage?: unknown; reason?: unknown };
+  const { zernioPage, reason, waitSeconds } = (details ?? {}) as { zernioPage?: unknown; reason?: unknown; waitSeconds?: unknown };
   if (reason === LISTS_ARE_BUSY) return new ListsAreBusy(message);
+  if (reason === ZERNIO_IS_BUSY) return new ZernioIsBusy(message, typeof waitSeconds === 'number' ? waitSeconds : BUSY_WAIT_S);
   const page = zernioPageOf(zernioPage);
-  return page ? new DoInZernioFirst(message, page) : new Error(message);
+  if (page) return new DoInZernioFirst(message, page);
+  const isFinal = response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429;
+  return isFinal ? new RefusedForGood(message) : new Error(message);
 }
 
 /** Zernio's own page for the login of an ad platform; it sends the person back to this page of Madison. */

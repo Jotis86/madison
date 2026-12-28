@@ -16,9 +16,9 @@ import { fetchStatusEvents } from './fetch-status-events';
 import { fetchUserRules } from './fetch-user-rules';
 import { fetchMetaCampaigns } from './meta/fetch-meta-campaigns';
 import { fetchMetaChangeEvents } from './meta/fetch-meta-change-events';
-import { fetchMetaCampaignEconomics, fetchMetaCampaignInventory } from './meta/fetch-meta-daily';
+import { fetchMetaCampaignEconomics } from './meta/fetch-meta-daily';
 import { OutOfTimeError } from '../time-limit';
-import { passingReason } from './passing-reason';
+import { NoResultsError, passingReason } from './passing-reason';
 import { NotSetUpError, type Source, type SourceContext, type SourceResults } from './types';
 
 export type { Source, SourceContext, SourceLogger, SourceResult, SourceResults } from './types';
@@ -32,7 +32,7 @@ const SOURCES: Record<MadisonPlatform, Record<SweepKind, Source[]>> = {
   },
   meta: {
     hourly: [fetchMetaCampaigns, fetchMetaChangeEvents, fetchStatusEvents, fetchRuleChecks, fetchUserRules],
-    daily: [fetchMetaCampaignEconomics, fetchMetaCampaignInventory, fetchRuleChecks],
+    daily: [fetchMetaCampaignEconomics, fetchRuleChecks],
     weekly: [],
   },
 };
@@ -85,6 +85,7 @@ export async function fetchSources(context: SourceContext): Promise<SourceResult
                 }),
           rateLimited: limited,
           ...(error instanceof ZernioApiError && { passing: passingReason(error) }),
+          ...(error instanceof NoResultsError && { passing: error.passing }),
           ...(error instanceof NotSetUpError && { notSetUp: true }),
         },
       });

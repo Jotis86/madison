@@ -1,6 +1,7 @@
 import { localMoment } from '@madison/core/limits/retry-time';
 import type { FeedResponse, SweepKind } from '@madison/core/madison';
 import type { MadisonPlatform } from '@madison/core/madison/config';
+import { unreadOf } from '@madison/core/madison/feed/account-message';
 import type { CheckRefusal } from '@madison/core/madison/services/check-refusal';
 import type { FeedSweep } from '@madison/core/madison/types';
 
@@ -77,23 +78,25 @@ export async function endOfChecks(
   const asked = Object.entries(since) as Array<[MadisonPlatform, string]>;
   const ends = await Promise.all(asked.map(async ([platform, from]) => ({ platform, ...(await endOn(platform, kind, from, until)) })));
   const ended: Array<{ at: string; opened: number }> = [];
-  for (const { platform, run: end, nextAt, before } of ends) {
+  // Checked nothing, because the connection of the ad account was removed: the page says so.
+  const checks = ends.filter(({ run: end }) => end === 'none' || end?.status !== 'skipped');
+  for (const { platform, run: end, nextAt, before } of checks) {
     const check = `The ${kind} check of ${MADISON_PLATFORM_LABELS[platform]}`;
     if (end === 'none') throw new Error(`${check} has not started yet.${nextByItself(nextAt)}`);
     if (end?.finishedAt && end.status !== 'ok') {
       const at = localMoment(new Date(end.finishedAt));
       const next = before && cloud ? nextByHand(nextAt, end.startedAt) : nextByItself(nextAt);
       const ran = before ? `${check} ran already ${at} and` : check;
-      if (end.status === 'parked') throw new NoDataError(`${ran} got no data from Zernio.${next}`, { again: !cloud });
+      if (end.status === 'parked') throw new NoDataError(`${ran} could not read ${unreadOf(kind)}.${next}`, { again: !cloud });
       throw new Error(before ? `${ran} failed.${next}` : `${check} failed ${at}.${next}`);
     }
     if (end?.finishedAt) ended.push({ at: end.finishedAt, opened: end.counts?.opened ?? 0 });
   }
-  if (ended.length === 0 || ended.length < ends.length) return null;
+  if (ended.length === 0 || ended.length < checks.length) return null;
   const [last] = ended.map(({ at }) => at).toSorted((a, b) => b.localeCompare(a));
   return {
     endedAt: last,
     opened: ended.reduce((sum, { opened }) => sum + opened, 0),
-    ...(ends.every(({ before }) => before) ? { before: true } : {}),
+    ...(checks.every(({ before }) => before) ? { before: true } : {}),
   };
 }

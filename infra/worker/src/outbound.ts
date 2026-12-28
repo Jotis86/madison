@@ -36,6 +36,7 @@ import {
   zernioDecision,
   zernioJobDecision,
   zernioCallHosts,
+  zernioNotRun,
   zernioSiteRefusal,
 } from '../../../apps/server/src/zernio-guard.ts';
 import { PLAN_MODE_REFUSAL } from '@madison/chat-tools';
@@ -47,7 +48,7 @@ import { modelBodyProblem, TOO_MANY_VALUES } from './model-body.ts';
 import { meterBody, reserveFor } from './model-usage.ts';
 import type { ProcessRoom } from './process-room.ts';
 import type { HookHost, ModelVerdict, Provider, Reservation, Scope, Secrets } from './ports.ts';
-import { shareOfLog } from './log-share.ts';
+import { ALERTS_PER_MINUTE, shareOfLog } from './log-share.ts';
 import { type BodyRead, BodyReader } from './request-body.ts';
 import type { Resolve } from './web-fetch.ts';
 import { serveTools } from './web-mcp.ts';
@@ -158,7 +159,8 @@ async function readSecret(read: () => Promise<string | null>): Promise<{ value: 
 /** One request from the sandbox. */
 export async function handleOutbound(request: Request, props: HookProps, allDeps: HookDeps): Promise<Response> {
   const log = shareOfLog(props.workspaceId, allDeps.log ?? (() => {}));
-  const deps = { ...allDeps, log };
+  const alert = allDeps.alert && shareOfLog(props.workspaceId, allDeps.alert, { most: ALERTS_PER_MINUTE });
+  const deps = { ...allDeps, log, alert };
   const url = new URL(request.url);
   // The run's address is left out of the log: the path after it is enough to see what was refused.
   const where = `${request.method} ${url.hostname}${url.pathname.replace(/^\/t\/[^/]*/, '/t/…').slice(0, 120)}`;
@@ -203,7 +205,7 @@ export async function handleOutbound(request: Request, props: HookProps, allDeps
       room: (bytes) => reader.room(bytes),
       webFetch: (t) =>
         deps.host.webFetch ? deps.host.webFetch(t) : Promise.resolve({ ok: false as const, message: 'web_fetch is not set up here.' }),
-      siteRefusal: (t, host) => deps.host.siteRefusal(t, host),
+      siteRefusal: (t, host, from) => deps.host.siteRefusal(t, host, from),
       askPerson: (t, questions) =>
         deps.host.askPerson
           ? deps.host.askPerson(t, questions)
@@ -741,7 +743,7 @@ async function checkMessage(
       // A read or a staged ad change whose address Zernio opens: in a scheduled run, the same sites as web_fetch. A chat with a person in it may open any.
       const hosts = zernioCallHosts(rule.toolName, rule.args);
       const why = hosts.length > 0 ? await deps.host.siteRefusal(token, hosts).catch(() => SITE_NOT_CHECKED) : null;
-      if (why !== null) denied = zernioSiteRefusal(why);
+      if (why !== null) denied = why === SITE_NOT_CHECKED ? zernioNotRun(why) : zernioSiteRefusal(why);
     }
   }
   if (denied === null && rule.behavior === 'tool') await deps.host.noteCall?.(token);

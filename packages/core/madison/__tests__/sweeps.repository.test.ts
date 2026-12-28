@@ -3,15 +3,21 @@ import type { Client } from 'pg';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   findLastGoodSweeps,
+  findDailyGap,
+  findChangesReadAt,
   findLatestSweepsPerKind,
+  findMissingDays,
+  findPartDays,
   findRunningSweep,
+  findStop,
+  findUnlisted,
   finishSweep,
   insertRunningSweep,
   markAbandonedSweeps,
 } from '../repositories/sweeps.repository';
 import { findLatestSnapshot, saveSnapshot } from '../repositories/snapshots.repository';
 import { listLiveFindings } from '../repositories/findings.repository';
-import { listEvents, recordRunFailure } from '../repositories/events.repository';
+import { listEvents, recordRunFailure, recordStopOrStart } from '../repositories/events.repository';
 import { findState, saveState } from '../repositories/state.repository';
 import { saveSweepResults } from '../repositories/sweep-results.repository';
 import type { ChangeEvent, MadisonDb } from '../types';
@@ -131,6 +137,64 @@ describe('sweeps repository', () => {
     });
     expect(sqlOf()).toContain('update "madison_sweeps" set "finished_at" = $1, "status" = $2, "summary" = $3, "report" = $4, "error" = $5');
     expect(statements[0].values).toEqual(expect.arrayContaining(['parked', 'every source failed', 's1']));
+  });
+  it('findPartDays reads the size of the last query from the newest daily check that ended', async () => {
+    expect(await findPartDays(fakeDb(), { workspaceId: 'w', customerId: '1234567890' })).toBeNull();
+    expect(statements[0].values).toEqual(['w', '1234567890', 'daily', 'running', 1]);
+    expect(sqlOf()).toContain('order by "madison_sweeps"."started_at" desc limit $5');
+    const sources = (source: object) => ({ checks: {}, sources: { 'campaign-economics': { status: 'ok', ...source } } });
+    rows = [[JSON.stringify(sources({ partDays: 8 }))]];
+    expect(await findPartDays(fakeDb(), { workspaceId: 'w', customerId: '1234567890' })).toBe(8);
+    rows = [[JSON.stringify(sources({}))]];
+    expect(await findPartDays(fakeDb(), { workspaceId: 'w', customerId: '1234567890' })).toBeNull();
+  });
+  it('findMissingDays reads the days from the last daily check that ended well', async () => {
+    const missing = { from: '2026-08-28', to: '2026-09-20' };
+    rows = [[JSON.stringify({ checks: {}, sources: { 'campaign-economics': { status: 'ok', missing } } })]];
+    expect(await findMissingDays(fakeDb(), { workspaceId: 'w', customerId: 'c' })).toEqual(missing);
+    expect(statements[0].values).toEqual(['w', 'c', 'daily', 'ok', 1]);
+    rows = [];
+    expect(await findMissingDays(fakeDb(), { workspaceId: 'w', customerId: 'c' })).toBeNull();
+  });
+  it('findDailyGap reads the last good daily check, and the first one after it that was not', async () => {
+    const at = '2026-10-06T05:00:00.000Z';
+    rows = [['2026-10-06 05:00:00']];
+    expect(await findDailyGap(fakeDb(), { workspaceId: 'w', customerId: 'c' })).toEqual({ lastGood: new Date(at), since: new Date(at) });
+    expect(statements.map(({ values }) => values)).toEqual([
+      ['w', 'c', 'daily', 'ok'],
+      ['w', 'c', 'daily', 'parked', 'failed', at],
+    ]);
+    rows = [[null]];
+    expect(await findDailyGap(fakeDb(), { workspaceId: 'w', customerId: 'c' })).toEqual({ lastGood: null, since: null });
+  });
+  it('findStop and findUnlisted read the note of the last check of any kind that did not fail and does not run', async () => {
+    const [stopped, unlisted] = [{ since: '2026-10-06T08:00:00.000Z' }, { since: '2026-10-06T07:00:00.000Z' }];
+    rows = [[JSON.stringify({ checks: {}, sources: {}, stopped, unlisted })]];
+    expect(await findStop(fakeDb(), { workspaceId: 'w', customerId: 'c' })).toEqual(stopped);
+    expect(await findUnlisted(fakeDb(), { workspaceId: 'w', customerId: 'c' })).toEqual(unlisted);
+    expect(sqlOf()).toContain('order by "madison_sweeps"."started_at" desc limit');
+    expect(statements[0].values).toEqual(['w', 'c', 'ok', 'parked', 'skipped', 1]);
+    for (const none of [[[JSON.stringify({ checks: {}, sources: {} })]], [[null]], []]) {
+      rows = none;
+      expect(await findStop(fakeDb(), { workspaceId: 'w', customerId: 'c' })).toBeNull();
+    }
+  });
+  it('findChangesReadAt takes the last hourly check before the stop that read the changes', async () => {
+    rows = [['2026-10-08 08:07:00+00']];
+    expect(await findChangesReadAt(fakeDb(), { workspaceId: 'w', customerId: 'c', before: NOW })).toEqual(new Date('2026-10-08T08:07:00Z'));
+    expect(sqlOf()).toContain(`"madison_sweeps"."summary"->'sources'->'change-events'->>'status' = 'ok'`);
+    expect(statements[0].values).toEqual(['w', 'c', 'hourly', NOW.toISOString(), 1]);
+    rows = [];
+    expect(await findChangesReadAt(fakeDb(), { workspaceId: 'w', customerId: 'c', before: NOW })).toBeNull();
+  });
+  it('recordStopOrStart writes a stop, and a start with the time of the stop', async () => {
+    const one = { workspaceId: 'w', customerId: 'c', sweepId: 's1', at: NOW };
+    await recordStopOrStart(fakeDb(), one);
+    await recordStopOrStart(fakeDb(), { ...one, since: '2026-10-06T08:00:00.000Z' });
+    expect(statements.map(({ values }) => values)).toEqual([
+      expect.arrayContaining(['w', 'c', 's1', 'run-failed', 'warn', JSON.stringify({ run: { status: 'stopped' } })]),
+      expect.arrayContaining(['info', JSON.stringify({ run: { status: 'started', since: '2026-10-06T08:00:00.000Z' } })]),
+    ]);
   });
   it('findLatestSweepsPerKind keeps the newest of each kind', async () => {
     expect(await findLatestSweepsPerKind(fakeDb(), { workspaceId: 'w', customerId: '1234567890' })).toEqual({ latest: {}, finished: {} });

@@ -9,11 +9,13 @@ import { Callout } from '@/components/ui/callout';
 import { EmptyState } from '@/components/ui/empty-state';
 import { ExternalLink, ListChecks, Plus } from '@/components/ui/icons';
 import { toast } from '@/components/ui/sonner';
+import { useLasting } from '@/hooks/use-lasting';
 import { SubNav, type SubNavItem } from '@/components/ui/sub-nav';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import type { RuleDraft, UserRule } from '@madison/core/madison/user-rules/contract';
 import { sameProblem, WaitProblem } from '@/components/ui/wait-status';
+import { withUnseenShown } from '@/libs/unseen-signs';
 import { MADISON_QUERY_KEY, POLLING } from '../paged-list';
 import { whyNoRules } from './why-no-rules';
 import { DeleteRule } from './DeleteRule';
@@ -42,6 +44,9 @@ const copyOf = (rule: UserRule): RuleDraft | null =>
   rule.draft && !rule.diagram.view.hold && !rule.diagram.view.critical ? { ...rule.draft, name: `${rule.name} (copy)` } : null;
 
 type Tab = 'rules' | 'checks' | 'changes';
+
+/** A first read that takes longer is a slow Zernio, and a rule can change ads in that time. */
+const SLOW_READ_MS = 3_000;
 
 /** A rule that changes ads in a way the page cannot show can be paused here, and turned on only in Zernio. */
 const switchLocked = (rule: UserRule) => !rule.monitoring && !rule.active && rule.draft === null;
@@ -72,6 +77,9 @@ export function RulesView({ readOnly = false }: { readOnly?: boolean }) {
   const noKey = setup?.zernio === 'no_key';
   const noAccount = setup !== undefined && !noKey && setup.ads.length > 0 && setup.ads.every(({ customerId }) => customerId === null);
   const rules = useQuery({ queryKey: RULES_KEY, queryFn: listRules, ...POLLING, enabled: setupQuery.isFetched && !noKey && !noAccount });
+  const readsLong = useLasting(rules.isFetching && !rules.data, SLOW_READ_MS);
+  // In doubt the switch that stops the automatic rules is there. After a failed first read it stays while the next one runs.
+  const stopNeeded = rules.isError || (rules.data ? rules.data.stopNeeded !== false : rules.errorUpdateCount > 0 || readsLong);
   const canWrite = !readOnly && (rules.data?.canWrite ?? false);
   // Read before the click on "New rule", so that the panel opens at once.
   const options = useQuery({ ...OPTIONS_QUERY, enabled: canWrite });
@@ -147,7 +155,7 @@ export function RulesView({ readOnly = false }: { readOnly?: boolean }) {
   const switchFor = (rule: UserRule) => (
     <label className="flex items-center gap-2 text-sm">
       <Switch
-        aria-label={`${rule.name}: on`}
+        aria-label={`${withUnseenShown(rule.name)}: on`}
         checked={rule.active}
         disabled={!(rule.active ? canPause : canWrite) || switchLocked(rule) || (!rule.active && ownersOnly(rule)) || status.isPending}
         onCheckedChange={(active) => {
@@ -280,7 +288,7 @@ export function RulesView({ readOnly = false }: { readOnly?: boolean }) {
       <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2 border-b border-border">
         <SubNav items={tabs} value={shown} onChange={setTab} rule={false} />
         <div className="flex flex-wrap items-center gap-1.5 pb-1.5">
-          {readOnly || (rules.data && !canPause) ? null : <StopAutomatic refresh={refresh} />}
+          {readOnly || (rules.data && !canPause) ? null : <StopAutomatic needed={stopNeeded} refresh={refresh} />}
           {hasNewRule ? (
             <Button size="sm" loading={editing !== null && options.isFetching && !options.data} onClick={() => open(null)}>
               <Plus aria-hidden /> New rule

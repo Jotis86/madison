@@ -468,7 +468,7 @@ export function createApp({
 
   // ---- brain: the map of the knowledge files, assets, skills and jobs, for the admin's Brain view
 
-  const readBrain = brainReader(cfg.agentCwd, cfg.overlay)
+  const readBrain = brainReader(cfg.agentCwd, cfg.overlay, log)
   app.get('/brain', (c) => c.json(readBrain()))
 
   // The map names the file and has just brought the merged folder up to date, so this does not do that again per image.

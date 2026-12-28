@@ -8,6 +8,7 @@ import { MessageCircleQuestion, PencilLine, ShieldQuestion } from '@/components/
 import type { ChatQuestion, ChatRequest, ChatResolution } from '@madison/core/madison';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
+import { ownValue } from '@/libs/utils/own-value';
 import { actionCall } from './action-words';
 import { ActionRequest, ActionTitle } from './ActionRequest';
 import { ShownText } from './ShownText';
@@ -174,7 +175,10 @@ function QuestionForm({
   const [other, setOther] = useState<Record<string, string>>({});
   const { questions } = request;
   const answers = Object.fromEntries(
-    questions.map(({ question }) => [question, answerOf({ picked: picked[question] ?? [], other: other[question] ?? '' })]),
+    questions.map(({ question }) => [
+      question,
+      answerOf({ picked: ownValue(picked, question) ?? [], other: ownValue(other, question) ?? '' }),
+    ]),
   );
   const answered = (index: number) => Boolean(answers[questions[index].question]);
   const current = questions[step];
@@ -196,8 +200,8 @@ function QuestionForm({
             key={current.question}
             question={current}
             labelled={!several}
-            picked={picked[current.question] ?? []}
-            other={other[current.question] ?? ''}
+            picked={ownValue(picked, current.question) ?? []}
+            other={ownValue(other, current.question) ?? ''}
             disabled={pending}
             onPicked={(labels) => {
               setPicked({ ...picked, [current.question]: labels });
@@ -433,7 +437,8 @@ const CANCELLED: Record<string, string> = {
 };
 
 function describeOutcome({ request, outcome }: { request: ChatRequest; outcome: RequestOutcome }): ReactNode {
-  if (outcome.resolution.cancelled === true) return `Cancelled: ${CANCELLED[String(outcome.resolution.reason)] ?? 'nobody answered'}`;
+  if (outcome.resolution.cancelled === true)
+    return `Cancelled: ${ownValue(CANCELLED, String(outcome.resolution.reason)) ?? 'nobody answered'}`;
   const by = outcome.resolvedBy ? ` by ${whoIs(outcome.resolvedBy)}` : ' when the turn was interrupted';
   if (request.kind === 'question') {
     const answers = Object.values((outcome.resolution.answers ?? {}) as Record<string, string>).join(' · ');

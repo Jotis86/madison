@@ -21,7 +21,7 @@ export default async function ChatPage(props: { searchParams: Promise<SearchPara
       isDemo(await props.searchParams, staff) ? (
         <ChatReportDemo />
       ) : (
-        <ChatView userId={staff.userId} cloud={isCloudMode()} ofSetup={await waitsForSetup()} />
+        <ChatView userId={staff.userId} userEmail={staff.email} cloud={isCloudMode()} ofSetup={await waitsForSetup()} />
       ),
     { duringSetup: async (staff) => isChatOfSetup(staff, (await props.searchParams).conversation) },
   );

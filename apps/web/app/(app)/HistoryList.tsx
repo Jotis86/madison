@@ -1,6 +1,7 @@
 'use client';
 
 import type { EventType, HistoryItem, HistoryPage, HistoryTone } from '@madison/core/madison';
+import { changesMissed } from '@madison/core/madison/feed/account-message';
 import { DataTable, type DataTableColumn } from '@/components/ui/DataTable';
 import { History } from '@/components/ui/icons';
 import { FilterField, SeverityFilter } from './filters';
@@ -16,7 +17,7 @@ const TYPE_LABELS: Record<Exclude<EventType, 'change'>, string> = {
   acked: 'Cleared',
   snoozed: 'Snoozed',
   unsnoozed: 'Snooze ended',
-  'run-failed': 'Failed checks',
+  'run-failed': 'Checks',
 };
 const TYPE_OPTIONS = [{ value: ALL, label: 'All activity' }, ...Object.entries(TYPE_LABELS).map(([value, label]) => ({ value, label }))];
 
@@ -51,17 +52,20 @@ function historyColumns(moment: ReturnType<typeof useMoment>): DataTableColumn<H
       className: 'tabular-nums text-muted-foreground',
       cell: (item) => <time dateTime={item.at}>{moment(item.at)}</time>,
     },
-    { id: 'event', header: 'Event', headerClassName: 'w-36', cell: (item) => <Tag tone={EVENT_TONE[item.tone]}>{item.label}</Tag> },
+    { id: 'event', header: 'Event', headerClassName: 'w-44', cell: (item) => <Tag tone={EVENT_TONE[item.tone]}>{item.label}</Tag> },
     {
       id: 'what',
       header: 'What happened',
       className: 'look-v2:max-sm:whitespace-normal',
-      cell: (item) => (
-        <span title={[item.text, item.detail].filter(Boolean).join('. ')}>
-          {item.text}
-          {item.detail ? <span className="text-muted-foreground"> · {item.detail}</span> : null}
-        </span>
-      ),
+      cell: (item) => {
+        const text = item.between ? changesMissed(moment(item.between[0]), moment(item.between[1])) : item.text;
+        return (
+          <span title={[text, item.detail].filter(Boolean).join('. ')}>
+            {text}
+            {item.detail ? <span className="text-muted-foreground"> · {item.detail}</span> : null}
+          </span>
+        );
+      },
     },
   ];
 }

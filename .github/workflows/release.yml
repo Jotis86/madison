@@ -6,7 +6,8 @@
 #   rehearsal  pushes the tested images to a registry inside the job, the same way as `publish`
 #   assets     makes the files of the `curl | sh` install (scripts/release/release-assets): the archive madison-<version>.tar.gz, install.sh
 #              with its version pinned, and SHA256SUMS. It checks them, and runs the tests of install.sh. Always, and it publishes nothing.
-#   publish    pushes the images to ghcr.io and makes the GitHub release, with the three files of `assets`
+#   publish    pushes the images to ghcr.io and makes the GitHub release, with the three files of `assets`. It is a pre-release until npm
+#              has the version (publish-cli.yml, job `newest`)
 #
 # OFF BY DEFAULT: `publish` runs only for a tag, and only when the repository variable MADISON_PUBLISH_IMAGES is exactly
 # `true`. Without it, and on a start by hand, everything else runs and nothing goes to a registry. Each
@@ -373,4 +374,6 @@ jobs:
             done
             echo "The release $TAG is there already"; exit 0
           fi
-          gh release create "$TAG" --verify-tag --title "Madison $TAG" --notes-file "docs/releases/$TAG.md" "${files[@]}"
+          # A pre-release is never the newest release for GitHub. So Madison does not show "Update to", and install.sh is still the one of
+          # the version before, until npm gives out the package: then the job `newest` of publish-cli.yml makes it the newest one.
+          gh release create "$TAG" --prerelease --verify-tag --title "Madison $TAG" --notes-file "docs/releases/$TAG.md" "${files[@]}"

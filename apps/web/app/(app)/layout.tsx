@@ -6,6 +6,7 @@ import { SupportChatProvider } from '@/components/shell/SupportChat';
 import { ownerEmail, withStaffWorkspace } from '@/libs/auth';
 import { isLocalAuth, readAuthConfig } from '@/libs/auth/config';
 import { isCloudMode } from '@/libs/auth/cloud-staff';
+import { ViewerProvider } from '@/libs/auth/viewer';
 import { hasSetup, isSelfHosted } from '@/libs/setup/self-hosted';
 import { publicSiteOf } from '@/libs/site-links';
 import { doesSetup } from '@/libs/setup/first-run';
@@ -61,7 +62,9 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
                   companyName={shownCompanyName()}
                   updateButton={updates ? <UpdateButton /> : null}
                 >
-                  <ModelNeedProvider>{isCloudMode() ? <AccessBar>{children}</AccessBar> : children}</ModelNeedProvider>
+                  <ViewerProvider userId={staff.userId}>
+                    <ModelNeedProvider>{isCloudMode() ? <AccessBar>{children}</AccessBar> : children}</ModelNeedProvider>
+                  </ViewerProvider>
                 </AppShell>
               </UpdateNotice>
             </SupportChatProvider>

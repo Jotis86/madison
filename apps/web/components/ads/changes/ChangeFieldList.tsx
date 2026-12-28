@@ -4,7 +4,7 @@ import { useState, type ReactNode } from 'react';
 import { ArrowRight } from '@/components/ui/icons';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/libs/design-system';
-import { keywordSyntax, NOT_SET, type ChangeField, type ItemStatus, type KeywordsField, type ListField, type ValueField } from '@/components/ads/changes/change-fields';
+import { keywordSyntax, NOT_SET, saysMatch, type ChangeField, type ItemStatus, type KeywordsField, type ListField, type ValueField } from '@/components/ads/changes/change-fields';
 import { WarningText } from '@/components/ui/marks';
 
 /** A change shows this many of its values, and a list this many of its entries; the rest open with "Show n more". */
@@ -110,7 +110,7 @@ const CHIP_TONE: Record<ItemStatus, string> = {
   kept: 'bg-muted text-foreground',
 };
 
-/** Keywords as Google writes them: [exact], "phrase", broad; a negative one behind a minus sign. */
+/** Keywords as Google writes them: [exact], "phrase", broad; a negative one behind a minus sign. A keyword with brackets or quotes of its own has its type in words. */
 function Keywords({ field }: { field: KeywordsField }) {
   const { shown, toggle } = useFold({ items: changedFirst(field.items), limit: KEYWORDS_SHOWN, noun: 'keywords' });
   return (
@@ -121,7 +121,7 @@ function Keywords({ field }: { field: KeywordsField }) {
           <li key={`${index}:${keywordSyntax(item)}`} title={`${field.negative ? 'Negative, ' : ''}${item.match} match`} className={cn('min-w-0 break-words rounded-sm px-1.5 type-body-14', CHIP_TONE[item.status])}>
             <span className="sr-only">{SPOKEN[item.status]}</span>
             {field.negative ? '−' : ''}{keywordSyntax(item)}
-            <span className="sr-only">, {item.match} match</span>
+            {saysMatch(item) ? null : <span className="sr-only">, {item.match} match</span>}
           </li>
         ))}
       </ul>

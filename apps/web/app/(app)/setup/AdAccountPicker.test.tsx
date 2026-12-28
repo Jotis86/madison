@@ -190,6 +190,36 @@ describe('the ad account picker', () => {
     expect(onConnect).toHaveBeenCalledOnce();
     expect(onReload).toHaveBeenCalledOnce();
   });
+  it('keeps the marked row when the list grows, and when a row above it can be chosen now', () => {
+    const picker = (accounts: AdAccountChoice[]) => (
+      <AdAccountPicker {...{ accounts, onPick, onCancel, onConnect, onReload }} platformLabel="Google Ads" />
+    );
+    const view = render(picker([account('444', 'No currency', { currency: null }), ACCOUNTS[0]!]));
+    const marked = () => screen.getAllByRole('option').find((option) => option.getAttribute('aria-selected') === 'true')?.textContent;
+    expect(marked()).toContain('Acme Shoes');
+    view.rerender(picker([account('444', 'No currency'), ACCOUNTS[0]!, ACCOUNTS[2]!]));
+    expect(marked()).toContain('Acme Shoes');
+    key('Enter');
+    expect(onPick).toHaveBeenCalledWith(ACCOUNTS[0]);
+  });
+  it('after a login, another account can be connected while the list loads, and also when it is there', () => {
+    const picker = (accounts: AdAccountChoice[] | null) => (
+      <AdAccountPicker {...{ accounts, onPick, onCancel, onConnect, onReload }} platformLabel="Google Ads" afterLogin />
+    );
+    const view = render(picker(null));
+    const connect = screen.getByRole('button', { name: 'Connect another account' });
+    expect(screen.queryByRole('button', { name: 'Look again' })).toBeNull();
+    view.rerender(picker(ACCOUNTS));
+    // The same button: a person who is on it stays on it.
+    expect(screen.getByRole('button', { name: 'Connect another account' })).toBe(connect);
+    view.rerender(picker([]));
+    expect(screen.getByRole('button', { name: 'Look again' })).toBeTruthy();
+    fireEvent.click(connect);
+    expect(onConnect).toHaveBeenCalledOnce();
+    cleanup();
+    open(null);
+    expect(screen.queryByRole('button', { name: 'Connect another account' })).toBeNull();
+  });
   it('a list that cannot be read is no list: the search box is closed, and Try again reads it again', () => {
     open(null, null, 'Zernio did not answer.');
     expect(screen.queryByRole('listbox')).toBeNull();

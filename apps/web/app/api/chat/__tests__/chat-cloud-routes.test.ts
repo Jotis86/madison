@@ -442,14 +442,19 @@ describe('the chat routes in the cloud', () => {
   it("gives the Brain step its chat's state and staged files, from the object", async () => {
     const staged = [{ path: 'knowledge/a.md', status: 'added', additions: 1, deletions: 0, diff: '+a' }];
     const last = [{ type: 'error', payload: { code: 'cloud_notice', message: 'No credit left.' } }];
-    object.brainRun.mockResolvedValue({ ok: true, status: 'idle', staged, version: 'm1', last });
+    object.brainRun.mockResolvedValue({ ok: true, status: 'idle', staged, version: 'm1', diffs: true, last });
     const answer = await readBrainRun(new NextRequest(`${BASE}/setup/brain/${SESSION}`), segment());
     expect(await answer.json()).toEqual({
       status: 'idle',
       staged,
       version: 'm1',
+      diffs: true,
       end: { text: 'No credit left.', error: true, failed: true },
     });
+    // An object from before `diffs` gives paths only.
+    object.brainRun.mockResolvedValue({ ok: true, status: 'idle', staged, version: 'm1' });
+    const older = await readBrainRun(new NextRequest(`${BASE}/setup/brain/${SESSION}`), segment());
+    expect(await older.json()).toMatchObject({ version: 'm1', diffs: false });
     expect(object.brainRun).toHaveBeenCalledWith('w1', SESSION);
     object.brainRun.mockResolvedValue({ ok: false, status: 400, message: 'Not a chat id.' });
     expect((await readBrainRun(new NextRequest(`${BASE}/setup/brain/${SESSION}`), segment())).status).toBe(404);

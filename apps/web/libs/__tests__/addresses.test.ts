@@ -7,6 +7,7 @@ import {
   firstSetupAddress,
   isAppPage,
   joinAddress,
+  landingAddress,
   loginAddress,
   newAddressOf,
   returnAddress,
@@ -94,6 +95,50 @@ describe('returnAddress', () => {
     expect(opened(address).origin).toBe('https://madison.test');
     expect(opened(address).searchParams.get('ask')).toBe(value);
     expect([...opened(address).searchParams.keys()]).toEqual(['ask']);
+  });
+});
+
+describe('landingAddress, where a login ends', () => {
+  const OWN = 'https://madison.test/api/auth';
+
+  it('is the page that was asked for, with its query', () => {
+    for (const page of [...pages, '/join']) {
+      expect(landingAddress(page, OWN)).toBe(page);
+      expect(landingAddress(`${page}?next=%2Frules%3Fa%3D1&invite=x`, OWN)).toBe(`${page}?next=%2Frules%3Fa%3D1&invite=x`);
+      expect(landingAddress(`https://madison.test${page}?a=1`, OWN)).toBe(`${page}?a=1`);
+    }
+    expect(landingAddress('/app/settings?tab=x', OWN)).toBe('/settings?tab=x');
+  });
+
+  it.each([
+    ...ELSEWHERE,
+    '/.//other.site',
+    '/%2e//other.site',
+    '/chat/..//other.site',
+    'https://madison.test//other.site',
+    'https://madison.test@other.site/chat',
+  ])('is a page of this host for %j', (address) => {
+    const landing = landingAddress(address, OWN);
+    const { origin, pathname } = opened(landing);
+    expect([origin, isAppPage(pathname)]).toEqual(['https://madison.test', true]);
+    expect(landing.startsWith(pathname)).toBe(true);
+  });
+
+  it('is the first page for a page that is not there, for a route, and where nothing can be read', () => {
+    for (const address of [
+      '/admin',
+      '/api/workspace/export',
+      '/api/auth/sign-out',
+      '',
+      undefined,
+      null,
+      1,
+      ['/chat'],
+      {},
+      'http://madison.test/chat',
+    ])
+      expect(landingAddress(address, OWN)).toBe('/');
+    for (const own of ['', '/api/auth']) expect(landingAddress('/chat', own)).toBe('/');
   });
 });
 

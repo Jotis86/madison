@@ -100,6 +100,17 @@ export function formatDay(day: string): string {
   return formatDate({ iso: `${day}T00:00:00Z`, timeZone: 'UTC' });
 }
 
+const DAY_MONTH = new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'short' });
+
+/** `7 to 13 Dec`, or `29 Nov to 5 Dec` across a month end; one day alone is `7 Dec`. */
+export function dayRange(first: string, last: string): string {
+  const [from, to] = [first, last].map((day) => DAY_MONTH.formatToParts(new Date(`${day}T00:00:00Z`)));
+  const part = (parts: Intl.DateTimeFormatPart[], type: 'day' | 'month') => parts.find((p) => p.type === type)?.value ?? '';
+  if (first === last) return `${part(to, 'day')} ${part(to, 'month')}`;
+  const sameMonth = part(from, 'month') === part(to, 'month');
+  return `${part(from, 'day')}${sameMonth ? '' : ` ${part(from, 'month')}`} to ${part(to, 'day')} ${part(to, 'month')}`;
+}
+
 const MATCH_SOURCE_LABELS: Record<string, string> = {
   ADVERTISER_PROVIDED_KEYWORD: 'your keywords',
   AI_MAX_BROAD_MATCH: 'AI Max broad match',

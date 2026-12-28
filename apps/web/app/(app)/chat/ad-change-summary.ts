@@ -1,3 +1,4 @@
+import { ownValue } from '@/libs/utils/own-value';
 import type { AdChangeLevel } from '@madison/core/ads/zernio-reads';
 import type { StagedAdChange } from './ad-change-tree';
 
@@ -193,7 +194,7 @@ const CREATE_KEYWORD_LISTS: { field: string; kind: CountKind }[] = [
 ];
 
 function keywordUnits(change: StagedAdChange): CountUnit[] | null {
-  const spec = change.request ? KEYWORD_OPERATIONS[change.request.operation] : undefined;
+  const spec = change.request ? ownValue(KEYWORD_OPERATIONS, change.request.operation) : undefined;
   if (!spec) return null;
   const key = `change:${change.id}`;
   if (typeof spec.lists === 'string') {

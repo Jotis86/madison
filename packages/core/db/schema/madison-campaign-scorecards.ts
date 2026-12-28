@@ -20,11 +20,11 @@ export interface MadisonScorecardRecent extends MadisonScorecardTotals {
   to: string;
 }
 
-/** `w0` is the final week ending on the scored date, `w1` and `w2` the two before it. `recent` is absent on scorecards built before it existed. */
+/** `w0` is the final week ending on the scored date, `w1` and `w2` the two before it, absent when not all their days were read. `recent` is absent on scorecards built before it existed. */
 export interface MadisonScorecardWindows {
   w0: MadisonScorecardWindow;
-  w1: MadisonScorecardWindow;
-  w2: MadisonScorecardWindow;
+  w1?: MadisonScorecardWindow;
+  w2?: MadisonScorecardWindow;
   recent?: MadisonScorecardRecent;
 }
 

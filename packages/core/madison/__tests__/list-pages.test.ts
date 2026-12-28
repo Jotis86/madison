@@ -419,6 +419,9 @@ describe('listChanges', () => {
 });
 
 describe('exportChanges', () => {
+  /** The file as a text, with its first mark. */
+  const csvOf = async (query: Parameters<typeof exportChanges>[0]) =>
+    new TextDecoder('utf-8', { ignoreBOM: true }).decode(await new Response(await exportChanges(query)).arrayBuffer());
   it('writes every change behind the filters as a CSV a spreadsheet opens, on the account clock', async () => {
     const budgetChange = {
       operation: 'UPDATE',
@@ -448,7 +451,7 @@ describe('exportChanges', () => {
     ]);
     h.findLatestSnapshot.mockResolvedValue({ payload: { campaigns: [{ id: 'c1', name: 'Bike bags' }] } });
     h.listAdSetNames.mockResolvedValue(new Map());
-    const csv = await exportChanges({ workspaceId: 'zernio', days: 'all', actor: 'mia@acme.example.com', now: NOW });
+    const csv = await csvOf({ workspaceId: 'zernio', days: 'all', actor: 'mia@acme.example.com', now: NOW });
     expect(h.listEvents).toHaveBeenCalledWith(
       DB,
       expect.objectContaining({ since: null, type: 'change', actor: 'mia@acme.example.com', limit: 1000 }),
@@ -471,7 +474,7 @@ describe('exportChanges', () => {
     ]);
     h.findLatestSnapshot.mockResolvedValue(null);
     h.listAdSetNames.mockResolvedValue(new Map());
-    const csv = await exportChanges({ workspaceId: 'zernio', days: 'all', timeZone: 'America/New_York', now: NOW });
+    const csv = await csvOf({ workspaceId: 'zernio', days: 'all', timeZone: 'America/New_York', now: NOW });
     const [header, first] = csv.slice(1).split('\r\n');
 
     expect(header).toMatch(/^Date & time \(America\/New_York\),/);
@@ -489,12 +492,12 @@ describe('exportChanges', () => {
     h.listEvents.mockResolvedValueOnce(full).mockResolvedValueOnce(full.slice(0, 3));
     h.findLatestSnapshot.mockResolvedValue(null);
     h.listAdSetNames.mockResolvedValue(new Map());
-    const csv = await exportChanges({ workspaceId: 'zernio', days: 7, now: NOW });
+    const csv = await csvOf({ workspaceId: 'zernio', days: 7, now: NOW });
     expect(h.listEvents).toHaveBeenLastCalledWith(DB, expect.objectContaining({ limit: 1000, after: { at: full[999]!.at, id: 'e999' } }));
     expect(csv.trimEnd().split('\r\n')).toHaveLength(1004);
     // Exactly a thousand: the next read is empty, and the file has no more than them.
     h.listEvents.mockResolvedValueOnce(full).mockResolvedValueOnce([]);
-    expect((await exportChanges({ workspaceId: 'zernio', days: 7, now: NOW })).trimEnd().split('\r\n')).toHaveLength(1001);
+    expect((await csvOf({ workspaceId: 'zernio', days: 7, now: NOW })).trimEnd().split('\r\n')).toHaveLength(1001);
   });
   it('holds each change once, also when a check adds one while the file is made', async () => {
     const change = (id: string, minute: number) =>
@@ -515,7 +518,7 @@ describe('exportChanges', () => {
     });
     h.findLatestSnapshot.mockResolvedValue(null);
     h.listAdSetNames.mockResolvedValue(new Map());
-    const csv = await exportChanges({ workspaceId: 'zernio', days: 7, now: NOW });
+    const csv = await csvOf({ workspaceId: 'zernio', days: 7, now: NOW });
     const people = csv
       .trimEnd()
       .split('\r\n')
@@ -523,6 +526,24 @@ describe('exportChanges', () => {
       .map((row) => row.split(',')[1]);
     expect(people).toHaveLength(1500);
     expect(new Set(people).size).toBe(1500);
+  });
+  it('makes a file of 100,000 changes, and for more says what to do and reads none', async () => {
+    h.listEvents.mockResolvedValue([]);
+    h.countEvents.mockResolvedValueOnce(100_000);
+    expect(await csvOf({ workspaceId: 'zernio', days: 'all', now: NOW })).toMatch(/Date & time/);
+    expect(h.listEvents).toHaveBeenCalledTimes(1);
+    h.countEvents.mockResolvedValueOnce(100_001);
+    await expect(exportChanges({ workspaceId: 'zernio', days: 'all', actor: 'mia@acme.example.com', now: NOW })).rejects.toMatchObject({
+      status: 400,
+      code: 'range_too_large',
+      message: 'This list has more than 100,000 changes. Choose a shorter period or add a filter, then download again.',
+    });
+    // The count has the filters of the file.
+    expect(h.countEvents).toHaveBeenLastCalledWith(
+      DB,
+      expect.objectContaining({ workspaceId: 'zernio', since: null, type: 'change', actor: 'mia@acme.example.com' }),
+    );
+    expect(h.listEvents).toHaveBeenCalledTimes(1);
   });
   it('gives no file when a later read fails', async () => {
     const full = Array.from({ length: 1000 }, (_, i) =>
@@ -558,7 +579,7 @@ describe('exportChanges', () => {
       .mockClear()
       .mockResolvedValueOnce(new Map([['s1', 'Cities']]))
       .mockResolvedValueOnce(new Map([['s2', 'Trails']]));
-    const rows = (await exportChanges({ workspaceId: 'zernio', days: 7, now: NOW })).trimEnd().split('\r\n').slice(1);
+    const rows = (await csvOf({ workspaceId: 'zernio', days: 7, now: NOW })).trimEnd().split('\r\n').slice(1);
     expect(h.findLatestSnapshot).toHaveBeenCalledOnce();
     expect(h.listAdSetNames.mock.calls.map(([{ platformAdSetIds }]) => platformAdSetIds)).toEqual([['gone', 's1'], ['s2']]);
     expect(rows.every((row) => row.includes(',Bike bags,'))).toBe(true);

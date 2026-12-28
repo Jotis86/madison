@@ -1,13 +1,13 @@
 'use client';
 
-import type { ReactNode } from 'react';
+import { type ReactNode, useState } from 'react';
 import { Download, ImageOff, MessageCircle } from '@/components/ui/icons';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { DetailView } from '@/components/ui/detail-view';
 import type { DetailViewContent } from '@/components/ui/detail-view-types';
 import { useShownWhileClosing } from '@/components/ui/drawer-swap';
-import { assetTypeLabel, isAssetPath } from '@madison/core/madison/brain/asset-files';
+import { assetTypeLabel, isAssetFile, isAssetPath } from '@madison/core/madison/brain/asset-files';
 import type { BrainEdge } from '@madison/core/madison/brain/contract';
 import { formatDay } from '@madison/core/madison/format';
 import { StatusPill } from '@/components/ui/status-pill';
@@ -24,6 +24,9 @@ function Plain({ children }: { children: ReactNode }) {
   return <p className="text-sm text-muted-foreground">{children}</p>;
 }
 
+/** A list shows this many of its links; the rest open with "Show n more". */
+const LINKS_SHOWN = 10;
+
 function LinkList({
   links,
   end,
@@ -37,27 +40,45 @@ function LinkList({
   nodes: Map<string, MapNode>;
   onJump: (id: string) => void;
 }) {
+  const [open, setOpen] = useState(false);
   if (links.length === 0) return <Plain>{leftOut ? NOT_KNOWN : 'None.'}</Plain>;
+  // The broken ones first: they need a person, and a long list does not hide them.
+  const ordered = [...links.filter((edge) => edge.broken), ...links.filter((edge) => !edge.broken)];
+  // A button that hides one link takes the place of that link.
+  const folds = links.length > LINKS_SHOWN + 1;
   return (
-    <ul className="space-y-0.5">
-      {links.map((edge) => {
-        const id = edge[end];
-        const other = nodes.get(id);
-        const Icon = kindLook(other?.kind ?? MISSING).icon;
-        return (
-          <li key={`${edge.from}->${edge.to}`}>
-            <Button variant="ghost" size="sm" className="h-8 w-full justify-start gap-2 px-1.5 text-sm" onClick={() => onJump(id)}>
-              <Icon className="shrink-0 text-muted-foreground" aria-hidden />
-              <span className="truncate">{other?.title ?? id}</span>
-              <span className="ml-auto flex shrink-0 items-center gap-1 text-muted-foreground">
-                {edge.broken ? <StatusPill size="sm" label="Broken" variant="warning" /> : null}
-                {edgeLabel(edge)}
-              </span>
-            </Button>
-          </li>
-        );
-      })}
-    </ul>
+    <div className="space-y-0.5">
+      <ul className="space-y-0.5">
+        {(folds && !open ? ordered.slice(0, LINKS_SHOWN) : ordered).map((edge) => {
+          const id = edge[end];
+          const other = nodes.get(id);
+          const Icon = kindLook(other?.kind ?? MISSING).icon;
+          return (
+            <li key={`${edge.from}->${edge.to}`}>
+              <Button variant="ghost" size="sm" className="h-8 w-full justify-start gap-2 px-1.5 text-sm" onClick={() => onJump(id)}>
+                <Icon className="shrink-0 text-muted-foreground" aria-hidden />
+                <span className="truncate">{other?.title ?? id}</span>
+                <span className="ml-auto flex shrink-0 items-center gap-1 text-muted-foreground">
+                  {edge.broken ? <StatusPill size="sm" label="Broken" variant="warning" /> : null}
+                  {edgeLabel(edge)}
+                </span>
+              </Button>
+            </li>
+          );
+        })}
+      </ul>
+      {folds ? (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="h-6 px-1.5 text-xs text-muted-foreground hover:text-foreground"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+        >
+          {open ? 'Show less' : `Show ${links.length - LINKS_SHOWN} more`}
+        </Button>
+      ) : null}
+    </div>
   );
 }
 
@@ -142,9 +163,12 @@ function describeNode({
   const missing = node.kind === MISSING;
   const asset = isAssetPath(node.id) && !missing;
   const refusal = notServed(node);
+  /** What the texts say of this file: of a text, that is known also when only links to assets are left out. */
+  const saidLeftOut = isAssetFile(node.id) ? map.leftOut : map.textsLeftOut;
   // Madison's own files are always read.
-  const leftOut = map.leftOut && !node.own;
-  const titled = (title: string, { length }: { length: number }) => (map.leftOut && length === 0 ? title : `${title} (${length})`);
+  const leftOut = saidLeftOut && !node.own;
+  const titled = (title: string, { length }: { length: number }, unsure: boolean) =>
+    unsure && length === 0 ? title : `${title} (${length})`;
   // An image or a PDF holds no date, question or link that the map reads.
   const readable = !missing && (!asset || node.id.endsWith('.md'));
   return {
@@ -188,23 +212,23 @@ function describeNode({
       },
       readable && {
         id: 'questions',
-        title: titled('Open questions', node.openQuestions),
+        title: titled('Open questions', node.openQuestions, saidLeftOut),
         content: <OpenQuestions node={node} leftOut={leftOut} />,
       },
       (readable || node.learnings.length > 0) && {
         id: 'learnings',
-        title: titled('Learnings', node.learnings),
-        content: <Learnings node={node} leftOut={map.leftOut} />,
+        title: titled('Learnings', node.learnings, saidLeftOut),
+        content: <Learnings node={node} leftOut={saidLeftOut} />,
       },
       {
         id: 'incoming',
-        title: titled(asset ? 'Used by' : 'Linked from', incoming),
-        content: <LinkList leftOut={map.leftOut} links={incoming} end="from" nodes={nodes} onJump={onJump} />,
+        title: titled(asset ? 'Used by' : 'Linked from', incoming, saidLeftOut),
+        content: <LinkList key={node.id} leftOut={saidLeftOut} links={incoming} end="from" nodes={nodes} onJump={onJump} />,
       },
       readable && {
         id: 'outgoing',
-        title: titled('Links to', outgoing),
-        content: <LinkList leftOut={leftOut} links={outgoing} end="to" nodes={nodes} onJump={onJump} />,
+        title: titled('Links to', outgoing, map.leftOut),
+        content: <LinkList key={node.id} leftOut={map.leftOut && !node.own} links={outgoing} end="to" nodes={nodes} onJump={onJump} />,
       },
     ],
     tabs:

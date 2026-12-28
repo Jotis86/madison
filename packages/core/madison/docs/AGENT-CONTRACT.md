@@ -33,6 +33,7 @@ Click price signals: `cpc-blowout` (hourly event, critical at once, one per camp
 The daily and weekly reports describe the current state of one account's ads over the last complete week (ending two days back on Google, once it has counted the conversions; one day back on Meta), given everything Madison knows. They are not week-over-week or day-over-day. The input carries only what Madison must quote:
 
 - `figures`: spend, clicks, conversions, CPC and CPA. The app computed them: quote, do not recompute.
+- `missingDays`: `{ from, to }`, the days before that week that the ad platform did not send, or null. When it is there, the report says which days are missing and compares nothing with them.
 - `campaigns[]`: one row per campaign that delivered, same figures plus impression share lost to budget and rank.
 - `findings[]` (the 10 most urgent live problems) and `signalCounts` (the rest, by check and severity).
 - `changes`: only what moves spend, budgets, conversion goals and campaigns created or removed, newest first, per origin (`staff`, `platform`).

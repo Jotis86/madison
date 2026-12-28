@@ -1122,9 +1122,101 @@ test('a key removed in the page: the CLI, which holds it in memory, ends with it
   assert.equal(agent.spawned.length, 2)
   assert.equal(agent.spawned[1]!.env.GEMINI_API_KEY, undefined)
   c.close()
-  // forgetKey with no key held does nothing.
-  h.forgetKey()
+  // With no key held, a change ends nothing.
+  h.keyChanged()
   assert.equal(agent.spawned.length, 2)
+})
+
+/** A host whose key the test changes, as the page does: `use` is what the answer of the web app runs (gemini-env.ts). */
+function hostWithKey(agent: FakeAcpAgent, first: string | null) {
+  let key = first
+  const h = new GeminiHost({
+    command: 'gemini',
+    root: tempRoot(),
+    model: 'gemini-fake',
+    servers: [],
+    instructions: 'You are Madison.',
+    apiKey: () => key,
+    log: () => {},
+    spawn: agent.spawn,
+  })
+  const use = (next: string | null, tell = true) => {
+    key = next
+    if (tell) h.keyChanged()
+  }
+  return { h, use }
+}
+const REPLACED = 'The Gemini API key was replaced while Madison worked on this, so this answer stopped. Send your message again to go on.'
+const resultOf = (events: AgentEvent[]) => (events.find((e) => e.type === 'result') as any).result
+
+test('a key replaced in the page: the CLI, which holds the old one in memory, ends; a running turn says why, and the chat goes on', async () => {
+  const agent = new FakeAcpAgent()
+  agent.prompts = [[text('working'), { waitForCancel: true }]]
+  const { h, use } = hostWithKey(agent, 'fake-old-key')
+  const a = geminiProcess(h, { mcp: fixedMcp([]), resumeId: null })
+  a.send({ text: 'a', images: [] })
+  const it = a[Symbol.asyncIterator]()
+  await it.next()
+  use('fake-new-key')
+  const { ok, error, ownWords } = resultOf(await read(it, 1))
+  assert.deepEqual({ ok, error, ownWords }, { ok: false, error: REPLACED, ownWords: true })
+  assert.equal((await it.next()).done, true, 'the session of the old key ended')
+  // The same chat, with its next message: a CLI with the new key only.
+  const b = geminiProcess(h, { mcp: fixedMcp([]), resumeId: 'gemini:sess-old' })
+  b.send({ text: 'b', images: [] })
+  assert.equal(resultOf(await read(b[Symbol.asyncIterator](), 1)).ok, true)
+  assert.deepEqual(
+    agent.spawned.map((s) => s.env.GEMINI_API_KEY),
+    ['fake-old-key', 'fake-new-key'],
+  )
+  // The same key again changes nothing.
+  use('fake-new-key')
+  assert.equal(h.connection().closed, false)
+  assert.equal(agent.spawned.length, 2)
+  b.close()
+})
+
+test('a key replaced while a session starts: its message ends with the same words', async () => {
+  const agent = new FakeAcpAgent()
+  const { h, use } = hostWithKey(agent, 'fake-old-key')
+  const a = geminiProcess(h, { mcp: fixedMcp([]), resumeId: null })
+  a.send({ text: 'a', images: [] })
+  use('fake-new-key')
+  const { ok, error, ownWords } = resultOf(await read(a[Symbol.asyncIterator](), 1))
+  assert.deepEqual({ ok, error, ownWords }, { ok: false, error: REPLACED, ownWords: true })
+})
+
+test('a key replaced before anybody said so: the next session starts a CLI with the new one', async () => {
+  const agent = new FakeAcpAgent()
+  const { h, use } = hostWithKey(agent, 'fake-old-key')
+  await h.check()
+  use('fake-new-key', false)
+  const a = geminiProcess(h, { mcp: fixedMcp([]), resumeId: null })
+  a.send({ text: 'a', images: [] })
+  assert.equal(resultOf(await read(a[Symbol.asyncIterator](), 1)).ok, true)
+  assert.deepEqual(
+    agent.spawned.map((s) => s.env.GEMINI_API_KEY),
+    ['fake-old-key', 'fake-new-key'],
+  )
+  a.close()
+})
+
+test('a key replaced while the CLI takes the first one: the session starts with the new key', async () => {
+  const agent = new FakeAcpAgent()
+  const { h, use } = hostWithKey(agent, null)
+  await h.check()
+  use('fake-first-key')
+  agent.onAuthenticate = () => {
+    agent.onAuthenticate = null
+    use('fake-new-key')
+  }
+  const a = geminiProcess(h, { mcp: fixedMcp([]), resumeId: null })
+  a.send({ text: 'a', images: [] })
+  assert.equal(resultOf(await read(a[Symbol.asyncIterator](), 1)).ok, true)
+  const given = agent.received.filter((m) => m.method === 'authenticate').map((m) => (m.params as any)._meta['api-key'])
+  assert.deepEqual(given, ['fake-first-key', 'fake-new-key'])
+  assert.equal(agent.spawned.length, 1)
+  a.close()
 })
 
 test('a turn of a session that did not start points at no conversation, so its message can still be edited', async () => {
@@ -1172,6 +1264,13 @@ test('the Gemini runtime from the env: the settings and the start check name the
   answer = { key: null }
   await g.key!.ask()
   assert.equal(conn.closed, true, 'the CLI that held the removed key ended')
+  // Typed again, and then replaced: the CLI that holds the earlier one ends too.
+  answer = { key: `AIza${'k'.repeat(35)}` }
+  await g.key!.ask()
+  const second = g.host.connection()
+  answer = { key: `AIza${'n'.repeat(35)}` }
+  await g.key!.ask()
+  assert.equal(second.closed, true, 'the CLI that held the replaced key ended')
   g.key!.stop()
 })
 
@@ -1193,7 +1292,7 @@ test('a key removed while the CLI takes it: the session does not start, and the 
   key = `AIza${'k'.repeat(35)}`
   agent.onAuthenticate = () => {
     key = null
-    h.forgetKey()
+    h.keyChanged()
   }
   const a = geminiProcess(h, { mcp: fixedMcp([]), resumeId: null })
   a.send({ text: 'a', images: [] })

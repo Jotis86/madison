@@ -28,6 +28,7 @@ import {
   listStaffChangedCampaignIds,
   listSweepFindingChanges,
   recordRunFailure,
+  recordStopOrStart,
 } from '@madison/core/madison/repositories/events.repository';
 import { CHANGE_CHECK_KEY, listLiveFindings, listRecentlyResolvedFindings } from '@madison/core/madison/repositories/findings.repository';
 import { replaceAudit } from '@madison/core/madison/repositories/keyword-audits.repository';
@@ -37,6 +38,7 @@ import { checkOf, madisonRules, type MadisonRuleDefinition, makesNow, readsHourl
 import { readHourlyWindows } from '@madison/core/madison/services/read-hourly-windows';
 import { cloudMode } from '@madison/core/madison/install-mode';
 import { checksToAdd } from '@madison/core/madison/setup/left-out-rules';
+import { isConnectionListed } from '@madison/core/madison/setup/listed-connection';
 import { noteCheckOfLogin } from '@madison/core/madison/setup/login-rules';
 import { notMadeChecks } from '@madison/core/madison/setup/not-made-checks';
 import { ownRuleIdsForSweep } from '@madison/core/madison/services/read-own-rules';
@@ -46,15 +48,25 @@ import { saveSnapshot } from '@madison/core/madison/repositories/snapshots.repos
 import { pruneHistory } from '@madison/core/madison/repositories/retention.repository';
 import { SweepOverError, type SweepTurn, takeSweepTurn, whileSweepRuns } from '@madison/core/madison/repositories/sweep-turns.repository';
 import { upsertScorecards } from '@madison/core/madison/repositories/scorecards.repository';
-import { findState, saveState } from '@madison/core/madison/repositories/state.repository';
+import { findState, moveChangeCursor, saveState } from '@madison/core/madison/repositories/state.repository';
 import { saveSweepResults, type ChangesRead } from '@madison/core/madison/repositories/sweep-results.repository';
 import {
+  findChangesReadAt,
+  findPartDays,
   findRunningSweep,
+  findStop,
+  findUnlisted,
   finishSweep,
   insertRunningSweep,
   markAbandonedSweeps,
 } from '@madison/core/madison/repositories/sweeps.repository';
-import { NOTHING_READ, storedCheckError } from '@madison/core/madison/stored-errors';
+import {
+  AD_ACCOUNT_NOT_ACTIVE,
+  CAMPAIGNS_NOT_READ,
+  CONNECTION_NOT_FOUND,
+  NOTHING_READ,
+  storedCheckError,
+} from '@madison/core/madison/stored-errors';
 import { accountClock, accountDateTime, economicsWindow, lastFullDays, searchTermWindow, shiftDate } from '@madison/core/madison/schedule';
 import type {
   AccountClock,
@@ -86,7 +98,8 @@ const realSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(reso
 export interface SweepOutcome {
   sweepId: string | null;
   /** `checks-not-set-up`: the sweep did the rest of its work, but Zernio misses what some checks need. Its row is stored as `ok`, with the checks in `summary.skipReasons`. */
-  status: 'ok' | 'checks-not-set-up' | 'skipped' | 'parked' | 'failed';
+  /** `stopped`: the connection of the ad account was removed in Zernio, so nothing was checked. It is no failure. */
+  status: 'ok' | 'checks-not-set-up' | 'skipped' | 'parked' | 'failed' | 'stopped';
   counts: ReconcilePlan['counts'] | null;
   /** What the account usually spends a day, in its currency, as the daily sweep read it (usual-spend.ts). Absent when its numbers do not say it. */
   usualSpend?: number;
@@ -115,6 +128,11 @@ function sourceSummary(results: SourceResults): SweepSummary['sources'] {
   for (const [key, result] of Object.entries(results)) {
     if (!result) continue;
     summary[key] = result.status === 'ok' ? { status: result.status, rows: result.rows } : { status: result.status, error: result.error };
+  }
+  const economics = okInputs(results)['campaign-economics'];
+  if (economics) {
+    const { missing, partDays } = economics;
+    Object.assign(summary['campaign-economics']!, missing && { missing }, partDays && { partDays });
   }
   return summary;
 }
@@ -385,6 +403,7 @@ export async function runSweep({
   requestJob,
   classifier,
   readBrainFile,
+  isListed = isConnectionListed,
   turn,
 }: {
   kind: SweepKind;
@@ -402,6 +421,8 @@ export async function runSweep({
   requestJob?: (request: JobRequest) => Promise<void>;
   classifier?: ClassifierTransport;
   readBrainFile?: ReadBrainFile;
+  /** Whether Zernio's list of connections still has the one of the ad account. */
+  isListed?: (config: MadisonConfig) => Promise<boolean>;
   /** The queue message of the sweep, where several run at the same time (cloud/consume.ts). Absent: only the lock of the kind. */
   turn?: SweepTurn;
 }): Promise<SweepOutcome> {
@@ -456,6 +477,7 @@ export async function runSweep({
     sleep,
     classifier,
     readBrainFile,
+    isListed,
   })
     .catch(async (error: unknown) => {
       // Its row goes with the workspace. And a sweep that has no row any more has no failure to tell.
@@ -484,12 +506,13 @@ export async function runSweep({
   const { outcome, requests } = ended;
   if (outcome.status === 'checks-not-set-up') await tellNotSetUp({ db, config, kind, outcome, logger });
   else if (outcome.status !== 'failed') logger.info('Sweep finished', { kind, customerId, ...outcome });
-  if (outcome.status === 'ok' || outcome.status === 'checks-not-set-up') {
+  if (outcome.status === 'ok' || outcome.status === 'checks-not-set-up' || outcome.status === 'parked') {
     if (kind === 'hourly' && requests.length === 0) logger.info('No triage needed', { sweepId });
     for (const request of requests) await handOffJob({ request, requestJob, logger });
   }
   // Last, because it can take long the first time: the review has started, and old rows are not a reason to lose the results.
-  if (kind === 'daily' && outcome.status !== 'failed')
+  // While the checks are stopped, the old rows are all that a person has.
+  if (kind === 'daily' && outcome.status !== 'failed' && outcome.status !== 'stopped')
     await pruneHistory(db, { workspaceId, customerId, now, retention: config.retention }).then(
       (pruned) => logger.info('History pruned', pruned),
       (cause: unknown) => logger.warn('History not pruned', { error: cause instanceof Error ? cause.message : String(cause) }),
@@ -634,7 +657,42 @@ async function ruleFollowsForSweep({
 }
 
 const HOUR_MS = 3_600_000;
+/** Two answers that a connection is gone, an hour apart, stop the checks. The start of an hourly check moves by some minutes. */
+const GONE_FOR_MS = HOUR_MS - 5 * 60_000;
 type StoreSweep = <T>(write: (tx: MadisonDb) => Promise<T>) => Promise<T>;
+
+/**
+ * The connection of the ad account was removed in Zernio: nothing is checked until it is back. `since` is null at the first of these
+ * checks. It is no failure, and nothing that is stored goes away, only the findings that waited for a second look: they would come late.
+ */
+async function stayStopped({
+  store,
+  sweepId,
+  config: { workspaceId, customerId },
+  since,
+  now,
+}: {
+  store: StoreSweep;
+  sweepId: string;
+  config: MadisonConfig;
+  since: string | null;
+  now: Date;
+}): Promise<{ outcome: SweepOutcome; requests: JobRequest[] }> {
+  await store(async (tx) => {
+    // Another kind of check can have stopped them since this one began.
+    const before = since ?? (await findStop(tx, { workspaceId, customerId }))?.since;
+    if (!before) await recordStopOrStart(tx, { workspaceId, customerId, sweepId, at: now });
+    await saveState(tx, { workspaceId, customerId, state: { pendingFindings: {} } });
+    const summary: SweepSummary = {
+      checks: {},
+      sources: {},
+      counts: { opened: 0, escalated: 0, resolved: 0, refreshed: 0 },
+      stopped: { since: before ?? now.toISOString() },
+    };
+    await finishSweep(tx, { workspaceId, sweepId, status: 'skipped', finishedAt: new Date(), summary, report: null, error: null });
+  });
+  return { outcome: { sweepId, status: 'stopped', counts: null }, requests: [] };
+}
 
 async function execute({
   sweepId,
@@ -652,6 +710,7 @@ async function execute({
   sleep,
   classifier,
   readBrainFile,
+  isListed,
 }: {
   sweepId: string;
   store: StoreSweep;
@@ -668,8 +727,17 @@ async function execute({
   sleep: (ms: number) => Promise<void>;
   classifier: ClassifierTransport | undefined;
   readBrainFile: ReadBrainFile | undefined;
+  isListed: (config: MadisonConfig) => Promise<boolean>;
 }): Promise<{ outcome: SweepOutcome; requests: JobRequest[] }> {
   const { workspaceId, customerId } = settings;
+  /** What the list says. Null when it gives no clear answer: then nothing stops, and nothing starts again. */
+  const listed = () =>
+    isListed(settings).catch((error: unknown) => {
+      logger.warn('The list of connections was not read', { customerId, error: error instanceof Error ? error.message : String(error) });
+      return null;
+    });
+  const stopped = await findStop(db, { workspaceId, customerId });
+  if (stopped && (await listed()) !== true) return stayStopped({ store, sweepId, config: settings, since: stopped.since, now });
   // A daily or weekly sweep of the queue can wait for hours. It keeps the day of its own hour, so that a wait over midnight does not leave
   // out a day and count another one twice.
   const lastOfHour = turn && kind !== 'hourly' ? turn.since.getTime() + HOUR_MS - 1 : Infinity;
@@ -682,7 +750,9 @@ async function execute({
   ]);
   // A finding of a person's rule that closed before a person last turned the rule's switch stays closed: switched on again, it starts fresh.
   const recentlyResolved = resolved.filter((finding) => !followedAgain({ finding, follows }));
-  const carriedCursor = state?.changeEventCursor ?? null;
+  const storedCursor = state?.changeEventCursor ?? null;
+  // The connection is back: what changed while the checks were stopped is not read as new.
+  const carriedCursor = stopped ? accountDateTime({ now, timeZone: settings.timeZone }) : storedCursor;
   const turnedOff = new Set<string>();
   const madisonRulesHere: { any: boolean | null } = { any: null };
   const context: SourceContext = {
@@ -698,6 +768,7 @@ async function execute({
     changeEventCursor: carriedCursor,
     readOwnRuleIds: ownRuleIdsForSweep({ db, config: settings, client, logger }),
     readWrittenMarks: async () => (await readCheckSave(db, workspaceId)).written,
+    readPartDays: () => findPartDays(db, { workspaceId, customerId }),
     turnedOff,
     madisonRulesHere,
     unfollowedRuleIds: new Set(follows.flatMap(({ ruleId, follows: on }) => (on ? [] : [ruleId]))),
@@ -709,7 +780,21 @@ async function execute({
   const attempted = Object.entries(results).flatMap(([key, r]) =>
     key !== 'rule-checks' && key !== 'user-rules' && r && r.status !== 'skipped' ? [r] : [],
   );
-  const parked = attempted.length > 0 && attempted.every((r) => r?.status === 'failed');
+  const main = MAIN_SOURCE[kind] && results[MAIN_SOURCE[kind]];
+  const emptyListOnly = isEmptyListOnly(results);
+  const nothingRead = attempted.length > 0 && attempted.every((r) => r?.status === 'failed');
+  const parked = main ? main.status !== 'ok' || emptyListOnly : nothingRead;
+  // Another kind of check can have stopped them while this one read. Its row is the older one, so a failed check would hide the stop.
+  const stoppedMeanwhile = parked && !stopped ? await findStop(db, { workspaceId, customerId }) : null;
+  if (stoppedMeanwhile) return stayStopped({ store, sweepId, config: settings, since: stoppedMeanwhile.since, now });
+  // One answer is not enough: the list of connections must say it too, and both again in the check an hour later.
+  const notFound = parked && attempted.some((result) => result.status === 'failed' && result.error === CONNECTION_NOT_FOUND);
+  let unlisted: SweepSummary['unlisted'];
+  if (notFound && (await listed()) === false) {
+    unlisted = (await findUnlisted(db, { workspaceId, customerId })) ?? { since: now.toISOString() };
+    if (stopped || now.getTime() - Date.parse(unlisted.since) >= GONE_FOR_MS)
+      return stayStopped({ store, sweepId, config: settings, since: stopped?.since ?? null, now });
+  }
   if (inputs.campaigns?.timeZone) logger.info('Account time zone', { reported: inputs.campaigns.timeZone, configured: config.timeZone });
 
   const events = inputs['change-events'] ?? [];
@@ -725,7 +810,7 @@ async function execute({
   // Madison adds none to a login without its other alerts.
   const adds = hourlyWindows && madisonRulesHere.any !== false;
   const toAdd = adds ? await checksToAdd(db, config) : { comes: new Set<string>(), waits: new Set<string>() };
-  const detection = runDetectors({
+  const detected = runDetectors({
     kind,
     inputs,
     context: {
@@ -741,6 +826,7 @@ async function execute({
       liveStatusFlipKeys: live.flatMap(({ checkKey, key }) => (checkKey === STATUS_FLIP_CHECK ? [key] : [])),
     },
   });
+  const detection = onlyJudged({ detection: detected, results, rules: inputs['rule-checks'] ?? [], parked });
   const pending = state?.pendingFindings ?? {};
   const plan = reconcileFindings({
     detected: detection.findings,
@@ -757,7 +843,11 @@ async function execute({
   });
   const audit = draftKeywordAudit({ kind, sweepId, inputs, intents: searchIntents, config, clock });
   const skipReasons = skipReasonsOf({ detection, results });
-  const why = parked && kind === 'daily' && turn?.planned ? allPassing(attempted) : null;
+  // Only the results, or the list of campaigns that they need, say whether a second try can help.
+  const needed = emptyListOnly
+    ? liveReadsOf(results)
+    : [results['campaign-economics'], results['campaign-inventory']].flatMap((result) => result ?? []);
+  const why = parked && kind === 'daily' && turn?.planned ? allPassing(needed) : null;
   const second = why && turn ? planSecondCheck({ now, of: turn.since, timeZone: settings.timeZone, why }) : null;
   const summary: SweepSummary = {
     checks: Object.fromEntries([...detection.ran.map((k) => [k, 'ran']), ...detection.skipped.map((k) => [k, 'skipped'])]),
@@ -765,15 +855,26 @@ async function execute({
     sources: sourceSummary(results),
     counts: plan.counts,
     ...(second && { second }),
+    ...(unlisted && { unlisted }),
   };
   const report = kind === 'hourly' ? null : buildReport({ kind, today: clock.date, config });
   const status = parked ? 'parked' : 'ok';
-  const error = parked ? NOTHING_READ : null;
+  const error = !parked ? null : nothingRead ? NOTHING_READ : CAMPAIGNS_NOT_READ;
   const requests = await store(async (tx) => {
+    // Of two checks that find the connection back at the same time, one tells it.
+    const cursorIsHere = !stopped || (await moveChangeCursor(tx, { workspaceId, customerId, from: storedCursor, to: carriedCursor ?? '' }));
+    if (stopped && cursorIsHere) {
+      // The checks that failed before the stop read no changes either.
+      const readAt = await findChangesReadAt(tx, { workspaceId, customerId, before: new Date(stopped.since) });
+      await recordStopOrStart(tx, { workspaceId, customerId, sweepId, since: readAt?.toISOString() ?? stopped.since, at: now });
+    }
     await saveSweepResults(tx, {
       workspaceId,
       plan,
-      changes: kind === 'hourly' ? changesRead({ events: inputs['change-events'] ?? [], readFrom: carriedCursor, now, config }) : null,
+      changes:
+        kind === 'hourly' && cursorIsHere
+          ? changesRead({ events: inputs['change-events'] ?? [], readFrom: carriedCursor, now, config })
+          : null,
       sweepId,
       customerId,
       now,
@@ -785,9 +886,22 @@ async function execute({
     if (!samePending(pending, plan.pending)) await saveState(tx, { workspaceId, customerId, state: { pendingFindings: plan.pending } });
     await finishSweep(tx, { workspaceId, sweepId, status, finishedAt: new Date(), summary, report, error });
     if (parked && !turn?.second)
-      await recordRunFailure(tx, { workspaceId, customerId, sweepId, kind, status: 'parked', error, at: new Date() });
+      await recordRunFailure(tx, {
+        workspaceId,
+        customerId,
+        sweepId,
+        kind,
+        status: 'parked',
+        error,
+        checked: detection.ran.some((check) => check in RULE_CHECK_KIND),
+        at: new Date(),
+      });
     // In the same step: with results that are stored and a review that nobody knows of, a problem that is said only once would be lost.
-    return parked ? [] : jobRequestsOf(tx, { sweepId, kind, clock, now, config, auditId });
+    // Zernio can judge the alerts although Madison did not read the campaigns: these problems get their review. The one of a day waits for
+    // the second try, and does not come after a check that read nothing.
+    const isJudged = detection.ran.some((check) => check in RULE_CHECK_KIND) || plan.counts.opened + plan.counts.escalated > 0;
+    const isReviewed = !parked || (isJudged && (kind === 'hourly' || (!second && !nothingRead)));
+    return isReviewed ? jobRequestsOf(tx, { sweepId, kind, clock, now, config, auditId }) : [];
   });
   // A check that could read nothing says nothing of the alerts either.
   if (kind === 'hourly' && !parked)
@@ -802,9 +916,11 @@ async function execute({
     !parked && notSetUp.length > 0
       ? { sweepId, status: 'checks-not-set-up', counts: plan.counts, notSetUp }
       : { sweepId, status, counts: plan.counts };
+  // Meta's results are of the whole account. Google's are read campaign by campaign, so its list says if one is missing.
+  const inventory = config.platform === 'meta' ? [] : inputs['campaign-inventory'];
   const spend =
-    kind === 'daily' && inputs['campaign-economics'] && inputs['campaign-inventory']
-      ? usualSpendOf({ economics: inputs['campaign-economics'], inventory: inputs['campaign-inventory'], today: clock.date })
+    kind === 'daily' && inputs['campaign-economics'] && inventory
+      ? usualSpendOf({ economics: inputs['campaign-economics'], inventory, today: clock.date })
       : null;
   return {
     outcome: {
@@ -872,6 +988,66 @@ async function hourlyWindowsOf({
     });
     return null;
   }
+}
+
+/**
+ * What a check is about: without it, the check is no good one, whatever else it read. The log of Madison's status automation, for one, is
+ * Zernio's own, so it still answers after the login of the ad account ended. An ad account with no campaigns answers with an empty list.
+ */
+const MAIN_SOURCE: Partial<Record<SweepKind, SourceKey>> = { hourly: 'campaigns', daily: 'campaign-economics' };
+
+/**
+ * Google's list of campaigns for the day is Zernio's own copy, and it is empty too after the connection ended. The reads that go to Google
+ * itself say which one it is: for an ad account with no campaigns they work.
+ */
+function isEmptyListOnly(results: SourceResults): boolean {
+  const { 'campaign-inventory': list, 'campaign-economics': economics } = results;
+  const isEmpty = list?.status === 'ok' && list.data.length === 0 && economics?.status === 'ok';
+  const live = liveReadsOf(results);
+  return isEmpty && live.length > 0 && live.every(({ status }) => status !== 'ok');
+}
+const liveReadsOf = (results: SourceResults) =>
+  [results['ad-strength'], results['impression-share-week']].flatMap((result) => result ?? []);
+
+/**
+ * A check of an ad rule counts as made only when its rule judged something. A rule can run with nothing to look at: on a check that read no
+ * data itself, as after a connection is removed, only a rule that judged a campaign says that there was something. An ad account that is
+ * not active at Google has no new numbers, so its rules judge old ones. Its open problems then stay as they are: nothing says that they ended.
+ */
+function onlyJudged({
+  detection,
+  results,
+  rules,
+  parked,
+}: {
+  detection: ReturnType<typeof runDetectors>;
+  results: SourceResults;
+  rules: RuleCheckState[];
+  parked: boolean;
+}): ReturnType<typeof runDetectors> {
+  const notActive = Object.values(results).some((result) => result?.status === 'failed' && result.error === AD_ACCOUNT_NOT_ACTIVE);
+  if (!notActive && !parked) return detection;
+  const judged = new Set<string>(rules.flatMap(({ checkKey, lastRun }) => ((lastRun?.judged ?? 0) > 0 ? [checkKey] : [])));
+  // What is empty here can be empty because the login ended: Zernio's own lists still answer then.
+  const { 'status-events': statuses, 'user-rules': own } = results;
+  const isEmpty: Partial<Record<string, boolean>> = {
+    [STATUS_FLIP_CHECK]: !(statuses?.status === 'ok' && statuses.data.length > 0),
+    [USER_RULE_CHECK]: !(own?.status === 'ok' && own.data.some(({ openAlerts }) => openAlerts.length > 0)),
+  };
+  const isLost = (check: string) =>
+    check in isEmpty ? parked && isEmpty[check] === true : check in RULE_CHECK_KIND && (notActive || !judged.has(check));
+  const lost = detection.ran.filter(isLost);
+  const reason = notActive ? 'account-not-active' : 'nothing-judged';
+  return {
+    ...detection,
+    findings: detection.findings.filter(({ checkKey }) => !isLost(checkKey)),
+    ran: detection.ran.filter((check) => !isLost(check)),
+    skipped: [...detection.skipped, ...lost],
+    skipReasons: {
+      ...detection.skipReasons,
+      ...Object.fromEntries(lost.flatMap((check) => (check in isEmpty ? [] : [[check, reason]]))),
+    },
+  };
 }
 
 /** The rule checks have their reasons. The status check gets one when the automation it reads is not set up. */

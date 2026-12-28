@@ -2,12 +2,12 @@ import '../../../scripts/checks/test-temp.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createApp, type Deps } from '../src/app.ts'
-import { ALWAYS_LOADED_CAP, masterImports } from '../src/always-loaded.ts'
-import { buildBrain, isStarter, mentions, openQuestions, parseLearnings } from '../src/brain.ts'
+import { ALWAYS_LOADED_CAP, alwaysLoaded, masterImports } from '../src/always-loaded.ts'
+import { brainReader, buildBrain, isStarter, mentions, openQuestions, parseLearnings } from '../src/brain.ts'
 import { OWN_ROOT } from './own-files.ts'
 import type { JobTask } from '../src/job-prompts.ts'
 
@@ -98,6 +98,70 @@ test('openQuestions, parseLearnings and masterImports read the files as written'
     },
   ])
   assert.deepEqual(masterImports(FILES['CLAUDE.md']), ['knowledge/guidelines.md'])
+})
+
+test('masterImports: a file in the company folder and its sub-folders, no path that leads out of it', () => {
+  const inside = [
+    'knowledge/a.md',
+    './knowledge/b.md',
+    'a:b.md',
+    '~notes.md',
+    'knowledge/data-sources/INDEX.md',
+    'x..y.md',
+    '.claude/rules.md',
+  ]
+  const outside = [
+    '/dev/zero',
+    '../../dev/zero',
+    'knowledge/../../x.md',
+    '..',
+    '~/notes.md',
+    'C:/x.md',
+    'c:\\x.md',
+    '\\\\host\\x.md',
+    '..\\x.md',
+  ]
+  const master = [...inside, ...outside].map((path) => `@${path}`).join('\n')
+  assert.deepEqual(masterImports(master), inside)
+  // The reader is a fake: it is asked for no other path.
+  const asked = new Set<string>()
+  const { paths, bytes } = alwaysLoaded((path) => {
+    asked.add(path)
+    return path === 'CLAUDE.md' ? master : 'four'
+  })
+  assert.deepEqual([...asked], ['CLAUDE.md', ...inside])
+  assert.deepEqual(paths, ['CLAUDE.md', ...inside])
+  assert.equal(bytes, Buffer.byteLength(master) + 4 * inside.length)
+})
+
+test('the map counts only files inside the company folder, and the log names an import that is left out, once', () => {
+  const outside = fixture({ 'big.md': 'x'.repeat(5000) }, false)
+  const { root, cleanup } = fixture({
+    ...FILES,
+    'CLAUDE.md': '# M\n\n@knowledge/guidelines.md\n@knowledge/link.md\n@../big.md\n@knowledge/gone.md\n',
+  })
+  try {
+    symlinkSync(join(outside.root, 'big.md'), join(root, 'knowledge', 'link.md'))
+    symlinkSync('guidelines.md', join(root, 'knowledge', 'inside.md'))
+    const logged: string[] = []
+    const read = brainReader(root, null, (line) => logged.push(line))
+    const { bytes } = read().alwaysLoaded
+    const own = ['CLAUDE.md', 'knowledge/guidelines.md'].reduce((sum, path) => sum + readFileSync(join(root, path)).length, 0)
+    assert.equal(bytes, own)
+    read()
+    assert.deepEqual(logged, [
+      'CLAUDE.md imports ../big.md: it is outside the company folder, so it is left out',
+      'CLAUDE.md imports knowledge/link.md: it is outside the company folder, so it is left out',
+    ])
+    // A new commit makes a new map, and the same imports are not logged again.
+    writeFileSync(join(root, 'CLAUDE.md'), `${readFileSync(join(root, 'CLAUDE.md'), 'utf8')}@knowledge/inside.md\n`)
+    execFileSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qam', 'second'], { stdio: 'ignore' })
+    assert.ok(read().alwaysLoaded.bytes > own)
+    assert.equal(logged.length, 2)
+  } finally {
+    cleanup()
+    outside.cleanup()
+  }
 })
 
 test('buildBrain: nodes by kind, edges by kind, broken links, learnings and commits', () => {

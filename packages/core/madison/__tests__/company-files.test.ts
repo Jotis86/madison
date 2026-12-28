@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -285,6 +285,40 @@ describe('readCompanyFile', () => {
   it('refuses a name that is not a regular file (a device)', async () => {
     symlinkSync('/dev/null', join(company, 'null'));
     expect((await refusal(readCompanyFile('null'))).status).toBe(400);
+  });
+
+  it('reads a file only by the name that its folder lists, in each part of the path', async () => {
+    // What a disk answers that finds a file by a second name: the file opens, and the listing says the other name.
+    const lists = (from: string, to: string) => async (folder: string) => readdirSync(folder).map((name) => (name === from ? to : name));
+    for (const [from, to] of [
+      ['knowledge', '.knowledge'],
+      ['icp.md', '.icp.md'],
+      ['knowledge', 'Knowledge'],
+    ] as const)
+      expect((await refusal(readCompanyFile('knowledge/icp.md', lists(from, to)))).status).toBe(404);
+    // Also at the end of a link.
+    symlinkSync(join(company, 'knowledge', 'icp.md'), join(company, 'alias.md'));
+    expect((await refusal(readCompanyFile('alias.md', lists('knowledge', '.knowledge')))).status).toBe(404);
+    expect(await readCompanyFile('alias.md')).toMatchObject({ kind: 'text', content: 'icp' });
+  });
+
+  it('reads names with accents in both Unicode forms, other scripts, spaces, emoji and ~', async () => {
+    const names = [
+      'caf\u00e9.md',
+      'nin\u0303o.md',
+      '\u5e83\u544a.md',
+      'our plan 2026.md',
+      '\u{1f468}\u200d\u{1f469} a.md',
+      'draft~1.md',
+      'notes.md~',
+    ];
+    for (const name of names) {
+      writeFileSync(join(company, 'knowledge', name), name);
+      expect(await readCompanyFile(`knowledge/${name}`)).toMatchObject({ kind: 'text', content: name });
+      // A Mac can list the other form of a letter.
+      const mac = async (folder: string) => readdirSync(folder).map((listed) => listed.normalize('NFD'));
+      expect(await readCompanyFile(`knowledge/${name}`, mac)).toMatchObject({ kind: 'text', content: name });
+    }
   });
 
   it('answers 404 for every path when there is no company folder', async () => {

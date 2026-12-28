@@ -29,10 +29,60 @@ function chartMarkdown(spec: ChartSpec): string {
   return [`### ${spec.title}`, spec.subtitle, table, spec.source ? `Source: ${spec.source}` : undefined].filter(Boolean).join('\n\n');
 }
 
+/**
+ * The tags that load a file or have a picture behind them, some with what must come after them for that. So a tag that a text only names,
+ * as `<video>` or `<img alt="Shoe">`, stays, and so does a `<link>` that names another page. The last one is any tag with more than its
+ * name, but no address between `<` and `>`.
+ */
+const LOADING_TAGS: { tag: RegExp; needs?: RegExp }[] = [
+  {
+    tag: /<(?:img|picture|source|video|audio|track|input|object|embed|iframe)[\s/]/iy,
+    needs: /\b(?:src|srcset|srcdoc|poster|data)\s*=/gi,
+  },
+  { tag: /<(?:image|feimage)[\s/]/iy },
+  { tag: /<link(?!\s+rel="(?:canonical|alternate)"[\s/>])[\s/]/iy, needs: /\b(?:href|imagesrcset)\s*=/gi },
+  { tag: /<style\b/iy },
+  {
+    tag: /<(?=[a-z])(?![a-z][a-z0-9-]{0,30}\s{0,9}\/?>)(?![a-z][a-z0-9+.-]{0,30}:[^\s<>]{0,2000}>)/iy,
+    needs: /\b(?:style|background)\s*=/gi,
+  },
+];
+/** Where the words of a picture end and its address or its name starts. */
+const ADDRESS = /\]\s?[([]/g;
+/** `[name]: address`, which makes a picture of `![name]`. A footnote has the same form, so it counts only for a name that starts as one. */
+const NAMED_ADDRESS = /(?<!\[\^[^\]\n]{0,99})\]:/;
+
+const lastOf = (text: string, sign: RegExp): number => [...text.matchAll(sign)].at(-1)?.index ?? -1;
+
+/**
+ * The same markdown with each picture as plain text: a report has none, and another program would load it. A mark that can start no
+ * picture (`rows![0]`) stays. A picture ends in its own paragraph, so the last address of a paragraph says which marks can start one.
+ */
+function withoutPictures(markdown: string): string {
+  const named = NAMED_ADDRESS.test(markdown);
+  const footnotes = markdown.includes(']:');
+  const tags = LOADING_TAGS.map(({ tag, needs }) => ({ tag, before: needs ? lastOf(markdown, needs) : Infinity }));
+  const loads = (at: number) =>
+    tags.some(({ tag, before }) => {
+      tag.lastIndex = at;
+      return at < before && tag.test(markdown);
+    });
+  return markdown
+    .replace(/</g, (sign, at: number) => (loads(at) ? '&lt;' : sign))
+    .split(/(\n[ \t]*\n)/)
+    .map((paragraph) => {
+      const last = lastOf(paragraph, ADDRESS);
+      return paragraph.replace(/!\[(\s*\^?)/g, (mark, start: string, at: number) =>
+        named || at < last || (footnotes && start.includes('^')) ? `!\\[${start}` : mark,
+      );
+    })
+    .join('');
+}
+
 /** The report as markdown: its text as Madison wrote it, each chart as a table of its data under the chart's title. */
 export function reportMarkdown(report: Exportable): string {
   const blocks = report.blocks.map((block) => (block.type === 'markdown' ? block.text.trim() : chartMarkdown(block.chart)));
-  return `${[`# ${report.title}`, report.summary, ...blocks].filter(Boolean).join('\n\n')}\n`;
+  return withoutPictures(`${[`# ${report.title}`, report.summary, ...blocks].filter(Boolean).join('\n\n')}\n`);
 }
 
 const escapeHtml = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');

@@ -111,13 +111,39 @@ describe('StagedChangesSidebar knowledge', () => {
     expect(rows[3]).toContain('characters that do not show');
   });
 
+  it('says in the closed row of a staged file that its change is not shown, or only a part of it', () => {
+    const row = (name: string, diff: string) => ({ ...FILE, path: `knowledge/${name}.md`, diff });
+    const lines = '--- a/x\n+++ b/x\n@@ -1,1 +1,1 @@\n-a\n+b';
+    const staged = [
+      row('whole', lines),
+      row('long', `${lines}\n… (truncated)`),
+      row('big', 'File knowledge/big.md modified: too big to show a diff'),
+      row('large', 'This file is too large to show. Publish includes this change.'),
+      row('left-out', '… (diff left out: this change is too big to show here)'),
+      row('end', '--- a/x\n+++ b/x'),
+    ];
+    render(sidebar({ decisionError: null, staged }));
+    const rows = [...screen.getByRole('list', { name: 'Staged files' }).children];
+    expect(rows.map((one) => one.querySelector('button')!.getAttribute('aria-expanded'))).toEqual(rows.map(() => 'false'));
+    const none = 'This file is too big, or not text, so the change is not shown here.';
+    expect(rows.map((one) => one.querySelector('p')?.textContent ?? null)).toEqual([
+      null,
+      'Only the first part of the change is shown here.',
+      none,
+      none,
+      none,
+      'The two differ only in the end of the last line, or in characters that do not show.',
+    ]);
+    expect(screen.getByRole('button', { name: 'Publish' }).hasAttribute('disabled')).toBe(false);
+  });
+
   it('says why a publish was refused and keeps the file there to publish again', () => {
     const onDecide = vi.fn();
     const { rerender } = render(sidebar({ decisionError: null, onDecide }));
     expect(screen.queryByText(REFUSAL)).toBeNull();
     rerender(sidebar({ decisionError: REFUSAL, onDecide }));
     expect(screen.getByText(REFUSAL)).toBeTruthy();
-    expect(screen.getByText('knowledge/guidelines.md')).toBeTruthy();
+    expect(screen.getByTitle('knowledge/guidelines.md')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Publish' }));
     expect(onDecide).toHaveBeenCalledWith('approve');
     // Someone else decided on the files: the old refusal is about nothing.

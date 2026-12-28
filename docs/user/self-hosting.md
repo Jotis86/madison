@@ -55,11 +55,11 @@ The checksum finds a broken or cut download. It does not find a release that was
 Get the files of a release. [The list of releases](https://github.com/zernio-dev/madison/releases) has the newest one:
 
 ```sh
-git clone --branch v0.1.6 https://github.com/zernio-dev/madison
+git clone --branch v0.1.7 https://github.com/zernio-dev/madison
 cd madison
 ```
 
-To use the newest code, leave out `--branch v0.1.6`. The steps are the same: your computer then builds the images itself.
+To use the newest code, leave out `--branch v0.1.7`. The steps are the same: your computer then builds the images itself.
 
 Run these in that folder.
 
@@ -141,7 +141,7 @@ Run both again after you add an ad account to `company/madison.yaml` or change a
 
 ### Madison in your Zernio account
 
-Zernio runs the rules, not your computer. So after you stop or uninstall Madison, these stay in your Zernio account until you remove them there: Madison's own rules, the rules that you made (also one that changes ads without asking), and the access of Madison or its API key. Before you uninstall, press **Stop all automatic rules** on the **Rules** page. Then delete the rules that you do not need, and remove Madison's access or the key in Zernio. The button pauses the rules on the ad accounts that Madison has now: look in Zernio for rules on an ad account that you used before.
+Zernio runs the rules, not your computer. So after you stop or uninstall Madison, these stay in your Zernio account until you remove them there: Madison's own rules, the rules that you made (also one that changes ads without asking), and the access of Madison or its API key. Before you uninstall, press **Stop all automatic rules** on the **Rules** page. The button is there while such a rule is on, or when Madison cannot read all rules. With a key that can only read there is no button: pause the rules in Zernio. Then delete the rules that you do not need, and remove Madison's access or the key in Zernio. The button pauses the rules on the ad accounts that Madison has now: look in Zernio for rules on an ad account that you used before.
 
 On this computer, the volumes stay (your data; `npx @zernio/madison uninstall` prints the command that deletes them), the Docker images (`docker image ls` shows them), and Madison's folder, with `.env`, `company/` and `backups/`. They hold your keys and your chats: delete them yourself when you do not need them.
 
@@ -192,7 +192,7 @@ After the login, Madison opens its set-up (`/setup`). The rest of the app opens 
 - Without Zernio Madison runs, but no sweep and no routine does. The scheduler's log says so once. The first sweep after you connect it runs at its next time.
 - The page tries a pasted key at Zernio and then stores it in Madison's database, encrypted with `MADISON_SECRET_KEY` of `.env`. That is a secret of 64 characters, 0-9 and a-f (`openssl rand -hex 32` makes one). Without it the page cannot store a key.
 - Keep a copy of `MADISON_SECRET_KEY`. If you lose or change it, Madison cannot read the stored key any more. Then put the key in `.env` as `ZERNIO_API_KEY`.
-- The Rules page lists the ad rules, and you make, change, pause, copy and delete them there, with your Zernio key. A click on a rule opens it as a diagram of what it checks and does. "New rule" opens a side panel with two ways: "Describe it", where you write the rule in your own words and Madison fills in the form for you to check and save, and "Set it up manually". "Edit" opens the same form: the ad account, the level (campaigns, ad sets, ads, keywords, search terms), which campaigns, ad sets and ads by name, conditions, when it checks (also quiet hours), and what it does. A preview of the rule is drawn as you type. A rule that changes ads is always saved paused, and you turn it on after a review of what it would change. It asks you before each change. If you choose **Change ads automatically** and confirm it, that rule changes ads without asking, within the limits that you set in it. **Stop all automatic rules** on the page pauses every rule of that kind at once. A rule with settings that the form does not have (nested groups, top and bottom ranks, notification destinations and more) opens in Zernio: the page has a link to it. Madison's own checks are in the tab "Madison's checks" and open like any rule; if you change or delete one, its check follows (or goes quiet), and `sync-rules --apply` asks before it writes over it. Only the logged-in owner can write; the Zernio key stays on the server.
+- The Rules page lists the ad rules, and you make, change, pause, copy and delete them there, with your Zernio key. A click on a rule opens it as a diagram of what it checks and does. "New rule" opens a side panel with two ways: "Describe it", where you write the rule in your own words and Madison fills in the form for you to check and save, and "Set it up manually". "Edit" opens the same form: the ad account, the level (campaigns, ad sets, ads, keywords, search terms), which campaigns, ad sets and ads by name, conditions, when it checks (also quiet hours), and what it does. A preview of the rule is drawn as you type. A rule that changes ads is always saved paused, and you turn it on after a review of what it would change. It asks you before each change. If you choose **Change ads automatically** and confirm it, that rule changes ads without asking, within the limits that you set in it. While such a rule is on, or when Madison cannot read all rules, **Stop all automatic rules** on the page pauses every rule of that kind at once. A rule with settings that the form does not have (nested groups, top and bottom ranks, notification destinations and more) opens in Zernio: the page has a link to it. Madison's own checks are in the tab "Madison's checks" and open like any rule; if you change or delete one, its check follows (or goes quiet), and `sync-rules --apply` asks before it writes over it. Only the logged-in owner can write; the Zernio key stays on the server.
 - A new key replaces the old one, without a restart. The page shows a check mark and never sends the key back.
 - The agent never gets the key or the secret. The agent service asks the web app for the key and adds it to the calls that the agent makes to Zernio. This works only with `AGENT_MCP_PROXY=on`, as in the container. An agent service that runs without it needs the key in its own settings.
 
@@ -251,7 +251,7 @@ Madison runs on Claude by default. In **Settings > Connections**, and in the pan
 
 ## Update
 
-A release is a version, such as 0.1.6. [The list of releases](https://github.com/zernio-dev/madison/releases) says what changed.
+A release is a version, such as 0.1.7. [The list of releases](https://github.com/zernio-dev/madison/releases) says what changed.
 
 **Madison tells you.** When there is a newer release, the side menu has the button **Update to** with its number. It opens the command for your install, which you copy and run in a terminal, or this guide when the computer has no Node.js: Madison never updates by itself. For this, Madison asks `https://github.com/zernio-dev/madison/releases/latest` for the number of the newest release, at most once in 24 hours, and only while you have a page of Madison open. The request has no version, no id, no cookie and no other data of your install: only the name `Madison`, and the same general headers as every program that uses this kind of request. GitHub sees the internet address of your computer, as when you install or update. When GitHub cannot be reached, nothing happens. To turn it off, go to **Settings > Check for new versions**: then Madison asks nothing.
 
@@ -267,10 +267,10 @@ A release is a version, such as 0.1.6. [The list of releases](https://github.com
 
    Go on only when it gives no error. Write down the file, and the last line: that is the version you run now. [`backup.md`](backup.md) says what is in the file.
 
-2. Get the files of the new release, and start it. On `main`, use `git pull` in place of `git checkout v0.1.6`:
+2. Get the files of the new release, and start it. On `main`, use `git pull` in place of `git checkout v0.1.7`:
 
    ```sh
-   git fetch --tags && git checkout v0.1.6 &&
+   git fetch --tags && git checkout v0.1.7 &&
      scripts/setup
    ```
 

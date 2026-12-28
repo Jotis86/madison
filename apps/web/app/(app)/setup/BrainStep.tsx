@@ -18,13 +18,14 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { WaitStatus } from '@/components/ui/wait-status';
 import { useWait } from '@/hooks/use-wait';
 import { cn } from '@/libs/design-system';
+import { useViewerId } from '@/libs/auth/viewer';
 import { withLocalMoments } from '@madison/core/limits/retry-time';
 import { ownerText } from '@madison/errors';
 
 import { useBrainImport } from '../brain/BrainTransfer';
 import { FolderZipError, zipPickedFolder } from '../brain/folder-zip';
 import { ChatApiError, changedAgain, conflictOf, decideStaged, interruptTurn } from '../chat/chat-api';
-import { ChangedFiles, StagedFileRow } from '../chat/StagedFiles';
+import { ChangedFiles, StagedFileRow, unshownNote } from '../chat/StagedFiles';
 import { getJson, MADISON_QUERY_KEY, postJson } from '../paged-list';
 import { NoModelGiven, useModelNeed } from '../model-provider/model-need';
 import { brainRunQuery, type BuildState, failureOf, NOT_FINISHED, runAgain, type StagedFile } from './brain-run';
@@ -35,6 +36,8 @@ import { StoryAction } from './StoryAction';
 import { SETUP_KEY } from './use-setup';
 
 const RUN_POLL_MS = 10 * 1000;
+/** Once the files are here with their changes: each answer has them all. */
+const FILES_POLL_MS = 60 * 1000;
 /** Everything the app read of the brain, here and on the Brain page: an import and a publish make it read again. */
 const ALL_OF_BRAIN = [...MADISON_QUERY_KEY, 'brain'];
 const BRAIN_KEY = [...ALL_OF_BRAIN, 'live'];
@@ -63,9 +66,9 @@ const reasonHere = (text: string) => ownerText(withLocalMoments(text), { at: 'se
 const STATUS_WORD: Record<StagedFile['status'], string> = { added: 'new', modified: 'changed', deleted: 'removed' };
 
 /**
- * A website run: its state while Madison works, then the brain files it wrote and one button that publishes them to the
- * brain, here in the step (the chat shows the same files with their changes). `onBuild`: where the run is, for the buttons of the step's
- * frame. Once published, the set-up goes on by itself (`onPublished`). A run that ends with no file says why, and so does one that failed,
+ * A website run: its state while Madison works, then the brain files it wrote, each with its change as the chat shows it, and one button
+ * that publishes them to the brain, here in the step. There is no such button while only their paths are here: a person publishes what
+ * they could read. `onBuild`: where the run is, for the buttons of the step's frame. Once published, the set-up goes on by itself (`onPublished`). A run that ends with no file says why, and so does one that failed,
  * also when it wrote files before: then, and after a stop, Try again has Madison go on.
  */
 function RunState({
@@ -100,10 +103,13 @@ function RunState({
     data: run,
     error,
     isFetched,
+    isFetching,
+    refetch,
     dataUpdatedAt,
   } = useQuery({
     ...brainRunQuery(id),
-    refetchInterval: RUN_POLL_MS,
+    refetchInterval: ({ state: { data } }) =>
+      data?.status === 'idle' && data.diffs && data.staged.length > 0 ? FILES_POLL_MS : RUN_POLL_MS,
   });
   // At each answer: `dataUpdatedAt` changes with every poll, and the callbacks are stable.
   useEffect(() => {
@@ -113,6 +119,7 @@ function RunState({
   }, [run, dataUpdatedAt, waiting, onGone, queryClient]);
   const staged = run?.status === 'idle' ? run.staged : [];
   const filesWait = staged.length > 0;
+  const readable = filesWait && run?.diffs === true;
   const failure = discarded ? null : failureOf(run);
   const failed = failure !== null;
   const stopped = run?.status === 'idle' && !discarded && run.end?.stopped === true;
@@ -196,10 +203,9 @@ function RunState({
     </Button>
   );
 
-  const filesLine =
-    staged.length === 1
-      ? 'Madison wrote 1 brain file. Publish it to use it.'
-      : `Madison wrote ${staged.length} brain files. Publish them to use them.`;
+  const one = staged.length === 1;
+  const wrote = `Madison wrote ${one ? '1 brain file' : `${staged.length} brain files`}.`;
+  const filesLine = readable ? `${wrote} Publish ${one ? 'it to use it' : 'them to use them'}.` : wrote;
   const line = error
     ? 'Madison cannot see the build now. This page looks again by itself.'
     : !run
@@ -267,8 +273,8 @@ function RunState({
       {staged.length > 0 ? (
         <ul aria-label="Brain files to publish" className="max-h-96 space-y-1 overflow-y-auto rounded-md border border-border p-2">
           {staged.map((file) =>
-            file.diff ? (
-              <StagedFileRow key={file.path} file={file} defaultOpen={false} />
+            readable ? (
+              <StagedFileRow key={file.path} file={file} defaultOpen={false} note={unshownNote(file)} />
             ) : (
               <li key={file.path} className="flex items-center justify-between gap-3 type-body">
                 <span className="truncate font-mono text-xs">{file.path}</span>
@@ -278,8 +284,20 @@ function RunState({
           )}
         </ul>
       ) : null}
+      {filesWait && !readable ? (
+        <Callout
+          tone="danger"
+          action={
+            <Button size="sm" variant="outline" onClick={() => void refetch()} loading={isFetching}>
+              Retry
+            </Button>
+          }
+        >
+          The text of these files did not load.
+        </Callout>
+      ) : null}
       <div className="flex flex-wrap gap-2">
-        {staged.length > 0 ? (
+        {readable ? (
           <StoryAction>
             <Button size="lg" onClick={() => void decide('approve')} disabled={waiting} loading={waiting && deciding === 'approve'}>
               {waiting && deciding === 'approve'
@@ -517,10 +535,11 @@ export function BrainStep({
   };
   // A new person has a website, and no zip.
   const [choice, setChoice] = useState<Choice>('website');
-  const [typed, setTyped] = useState<Typed>(typedBefore);
+  const viewerId = useViewerId();
+  const [typed, setTyped] = useState<Typed>(() => typedBefore(viewerId));
   const type = (next: Partial<Typed>) =>
     setTyped((before) => {
-      keepTyped({ ...before, ...next });
+      keepTyped({ ...before, ...next }, viewerId);
       return { ...before, ...next };
     });
 

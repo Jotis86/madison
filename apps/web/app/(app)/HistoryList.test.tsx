@@ -17,12 +17,12 @@ const zones = [
   { customerId: 'm', platform: 'meta' as const, timeZone: 'America/Los_Angeles' },
 ];
 
-function show(platform: PlatformView) {
+function show(platform: PlatformView, item = entry) {
   render(
     <PlatformProvider value={platform}>
       <AccountsProvider value={zones}>
         <HistoryList
-          history={{ items: [entry], total: 1 }}
+          history={{ items: [item], total: 1 }}
           pager={{ page: 1, limit: 25, loading: false, onPageChange: () => {} }}
           filtered={false}
         />
@@ -44,5 +44,18 @@ describe('HistoryList', () => {
     cleanup();
     show('google');
     expect(screen.getByText('Wed 14 Oct, 04:00')).toBeTruthy();
+  });
+  it('says the times in the text in the same clock as the time of the line', () => {
+    vi.stubEnv('TZ', 'Europe/Madrid');
+    show('meta', {
+      ...entry,
+      label: 'Checks started again',
+      text: 'Changes made between Tue 13 Oct, 16:00 and Tue 13 Oct, 19:00 are not in this list',
+      between: ['2026-10-13T23:00:00.000Z', entry.at],
+    });
+    const zone = '(CEST|GMT\\+2)';
+    expect(
+      screen.getByText(new RegExp(`^Changes made between Wed 14 Oct, 01:00 ${zone} and Wed 14 Oct, 04:00 ${zone} are not in this list$`)),
+    ).toBeTruthy();
   });
 });

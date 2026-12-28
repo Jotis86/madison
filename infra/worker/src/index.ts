@@ -699,8 +699,8 @@ export class WorkspaceObject extends DurableObject<Env> implements WorkspaceLimi
   async scopeOf(token: string) {
     return this.core.scopeOf(token);
   }
-  async siteRefusal(token: string, hosts: string | readonly string[]): Promise<string | null> {
-    return this.core.siteRefusal(token, hosts);
+  async siteRefusal(token: string, hosts: string | readonly string[], from?: string): Promise<string | null> {
+    return this.core.siteRefusal(token, hosts, from);
   }
   async scopeAgain(token: string) {
     return this.core.scopeAgain(token);
@@ -815,7 +815,7 @@ export class OutboundHook extends WorkerEntrypoint<Env, HookProps> {
         modelAllowed: (token, reserve) => host.modelAllowed(token, reserve),
         modelUsed: (tokens, reserved) => host.modelUsed(tokens, reserved),
         webFetch: (token) => host.webFetch(token),
-        siteRefusal: (token, site) => host.siteRefusal(token, site),
+        siteRefusal: (token, hosts, from) => host.siteRefusal(token, hosts, from),
         showTool: (token, call) => host.showTool(token, call),
         askPerson: (token, questions) => host.askPerson(token, questions),
         proposePlan: (token, plan) => host.proposePlan(token, plan),

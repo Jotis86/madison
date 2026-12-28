@@ -21,7 +21,7 @@ import { PlanForm, type PlanRequest, type Respond } from './RequestCard';
 import type { StagedConflict } from '@madison/core/madison/brain/store/chat-staged';
 import type { ReportEvent } from '@madison/core/madison/chart-spec';
 import type { StagedAdChange } from './ad-change-tree';
-import { ChangedFiles, StagedFileRow } from './StagedFiles';
+import { ChangedFiles, StagedFileRow, unshownNote } from './StagedFiles';
 import { useCloseAtWidth } from './use-close-at-width';
 import { PublishedFilesList, PushedChangesPanel, pushedWords, usePushedChanges } from './PushedChanges';
 import type { PublishedFiles, StagedDecision, StagedFile } from './transcript';
@@ -120,7 +120,7 @@ function KnowledgePanel({
         ) : rest.length > 0 ? (
           <ul className="space-y-1.5" aria-label="Staged files">
             {rest.map((file) => (
-              <StagedFileRow key={file.path} file={file} defaultOpen={staged.length <= 3} />
+              <StagedFileRow key={file.path} file={file} defaultOpen={staged.length <= 3} note={unshownNote(file)} />
             ))}
           </ul>
         ) : null}

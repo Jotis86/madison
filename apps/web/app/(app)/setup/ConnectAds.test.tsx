@@ -133,8 +133,8 @@ describe('connect ads: one state for each row, never two equal buttons', () => {
     await userEvent.keyboard('{Escape}');
     cleanup();
     open({ state: 'not_found', customerId: '123' }, true);
-    expect(screen.getByRole('button', { name: 'Choose ad account' })).toBeTruthy();
-    expect(await menuItems()).toEqual(['Connect another account', 'Remove']);
+    expect(screen.getByRole('button', { name: 'Connect Google Ads' })).toBeTruthy();
+    expect(await menuItems()).toEqual(['Choose ad account', 'Remove']);
   });
   it.each(['reconnect', 'not_found'] as const)(
     '%s, and another connection reaches the ad account: one press switches to it',
@@ -144,7 +144,7 @@ describe('connect ads: one state for each row, never two equal buttons', () => {
       expect(await screen.findByRole('button', { name: 'Switch connection of Google Ads' })).toBeTruthy();
       expect(screen.getByText('Old connection')).toBeTruthy();
       expect(screen.queryByRole('button', { name: /^Reconnect|^Choose ad account/ })).toBeNull();
-      expect(await menuItems()).toEqual(['Change ad account', state === 'reconnect' ? 'Reconnect' : 'Connect another account']);
+      expect(await menuItems()).toEqual(['Change ad account', ...(state === 'reconnect' ? ['Reconnect'] : [])]);
       await userEvent.keyboard('{Escape}');
       await press('Switch connection of Google Ads');
       await vi.waitFor(() => expect(h.refresh).toHaveBeenCalledOnce());
@@ -279,6 +279,44 @@ describe('connect ads: one state for each row, never two equal buttons', () => {
     expect(screen.getByText('Zernio takes longer than usual to answer.')).toBeTruthy();
     rerender(row({ state: 'not_chosen' }, true));
     expect(screen.queryByText('Checking…')).toBeNull();
+  });
+  describe('an ad account whose connection was removed in Zernio, after the new login', () => {
+    const login = { ...NO_LOGIN, returned: { platform: 'google' as const, kind: 'connected' as const } };
+    const row = (connection: Partial<AdsConnection>, back = login) => (
+      <QueryClientProvider client={new QueryClient()}>
+        <ConnectAds connection={ads({ customerId: '123', ...connection })} canRemove={false} canChoose from="accounts" login={back} />
+      </QueryClientProvider>
+    );
+    const puts = () => calls.filter(({ method }) => method === 'PUT').map(({ body }) => body);
+    it('is chosen by itself on the new connection, also when the page learns only later that it was removed', async () => {
+      // The row also looks for another connection of the ad account, with the same question.
+      const waiting: ((given: unknown) => void)[] = [];
+      answers['GET /ad-accounts'] = () => new Promise((resolve) => waiting.push(resolve));
+      const { rerender } = render(row({ state: 'unknown', checking: true }));
+      await vi.waitFor(() => expect(calls).toHaveLength(1));
+      rerender(row({ state: 'not_found' }));
+      const given = { adAccounts: [account({ customerId: '456', connectionId: id('b') }), account({ connectionId: id('b') })] };
+      for (const answer of waiting) answer(given);
+      await vi.waitFor(() => expect(puts()).toEqual([expect.objectContaining({ connectionId: id('b'), customerId: '123' })]));
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+    it('is left as it is when its own connection is back', async () => {
+      answers['GET /ad-accounts'] = () => ({ adAccounts: [account({ inUse: true })] });
+      render(row({ state: 'not_found' }));
+      await vi.waitFor(() => expect(calls.some(({ path }) => path === '/ad-accounts')).toBe(true));
+      await vi.waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      expect(puts()).toEqual([]);
+    });
+    it('is asked for when the login does not reach it, or when it was not removed', async () => {
+      answers['GET /ad-accounts'] = () => ({ adAccounts: [account({ customerId: '456', connectionId: id('b') })] });
+      render(row({ state: 'not_found' }));
+      expect(await screen.findByRole('dialog')).toBeTruthy();
+      cleanup();
+      answers['GET /ad-accounts'] = () => ({ adAccounts: [account({ connectionId: id('b') })] });
+      render(row({ state: 'connected' }));
+      expect(await screen.findByRole('dialog')).toBeTruthy();
+      expect(puts()).toEqual([]);
+    });
   });
   it('does not say that the login ended while it connects the account again', () => {
     const row = (login = NO_LOGIN) => (
@@ -587,6 +625,6 @@ describe('connect ads: the steps', () => {
     expect(h.refresh).not.toHaveBeenCalled();
     cleanup();
     open({ state: 'not_found', customerId: '123' });
-    expect(await menuItems()).toEqual(['Connect another account']);
+    expect(await menuItems()).toEqual(['Choose ad account']);
   });
 });

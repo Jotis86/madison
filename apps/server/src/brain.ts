@@ -3,9 +3,9 @@
 // names. Read from the checkout's files and git history, once per HEAD commit.
 
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, statSync } from 'node:fs'
-import { join } from 'node:path'
-import { ALWAYS_LOADED_CAP, alwaysLoaded, MASTER } from './always-loaded.ts'
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { join, sep } from 'node:path'
+import { ALWAYS_LOADED_CAP, alwaysLoaded, importsLeftOut, MASTER, masterImports } from './always-loaded.ts'
 import { parseAssetIndex, parseFrontmatter, PRODUCTS_DIR, readSkills, SKILLS_DIR, walk } from './catalog.ts'
 import { TASKS } from './job-prompts.ts'
 import type { JobAccount, JobTask } from './job-prompts.ts'
@@ -43,9 +43,20 @@ export type Brain = {
 const LEARNINGS = 'knowledge/learnings.md'
 const GROUP_NAMES: Record<string, string> = { 'data-sources': 'Data sources' }
 
+/** Where the file `path` of `root` is; null when there is none, or when it is not a plain file inside `root`, also through a link. */
+const fileIn = (root: string, path: string): string | null => {
+  try {
+    const top = realpathSync(root)
+    const real = realpathSync(join(top, path))
+    return real.startsWith(top + sep) && statSync(real).isFile() ? real : null
+  } catch {
+    return null
+  }
+}
 const read = (root: string, path: string): string => {
   try {
-    return readFileSync(join(root, path), 'utf8')
+    const file = fileIn(root, path)
+    return file ? readFileSync(file, 'utf8') : ''
   } catch {
     return ''
   }
@@ -388,9 +399,22 @@ export function buildBrain(root: string, tasks: Record<string, JobTask> = TASKS,
   }
 }
 
-/** The map, computed again only when HEAD moves (with an overlay: or when a file of the merged folder changes). */
-export function brainReader(root: string, overlay: Overlay | null = null): () => Brain {
+/**
+ * The map, computed again only when HEAD moves (with an overlay: or when a file of the merged folder changes). The log names each import
+ * of CLAUDE.md that is left out, once.
+ */
+export function brainReader(root: string, overlay: Overlay | null = null, log: (msg: string) => void = () => {}): () => Brain {
   let cached: { key: string; brain: Brain } | null = null
+  const named = new Set<string>()
+  const nameLeftOut = () => {
+    const master = read(root, MASTER)
+    const links = masterImports(master).filter((path) => existsSync(join(root, path)) && !fileIn(root, path))
+    for (const path of [...importsLeftOut(master), ...links]) {
+      if (named.has(path)) continue
+      named.add(path)
+      log(`${MASTER} imports ${path}: it is outside the company folder, so it is left out`)
+    }
+  }
   return () => {
     const files = overlay ? overlay.refresh() : ''
     let key = ''
@@ -406,6 +430,7 @@ export function brainReader(root: string, overlay: Overlay | null = null): () =>
     }
     if (cached && key && cached.key === key) return cached.brain
     const brain = buildBrain(root, TASKS, overlay)
+    nameLeftOut()
     cached = { key, brain }
     return brain
   }

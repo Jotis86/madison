@@ -15,11 +15,19 @@ vi.mock('pg', () => {
     const { rows, affectedRows } = await h.client.query(text, values ?? (rest as { values?: unknown[] }).values ?? [], { rowMode });
     return { rows, rowCount: affectedRows ?? rows.length, fields: [], command: '' };
   };
-  const connection = { query, release: () => {}, on: () => connection };
+  // The engine has one session: a transaction waits for the one before it.
+  let before: Promise<void> = Promise.resolve();
   class Pool {
     query = query;
     on = () => this;
-    connect = async () => connection;
+    connect = async () => {
+      const turn = before;
+      let release = () => {};
+      before = new Promise((resolve) => (release = resolve));
+      await turn;
+      const connection = { query, release, on: () => connection };
+      return connection;
+    };
   }
   return { Pool, default: { Pool } };
 });
@@ -116,7 +124,7 @@ beforeEach(async () => {
 
 it('only counts without the setting: every row stays', async () => {
   const before = await all();
-  expect(await purgeDeleted(ports, false)).toEqual({ chats: 1, routines: 1, kept: 0, failed: 0, left: 0 });
+  expect(await purgeDeleted(ports, false)).toEqual({ chats: 1, routines: 1, kept: 0, failed: 0, left: 0, notAsked: 0 });
   expect(await all()).toEqual(before);
   expect(purged).toEqual([]);
   expect(logger.info).toHaveBeenCalledWith('Would purge deleted chats and routines', { workspaceId: 'a', chats: 1, routines: 1 });
@@ -124,11 +132,11 @@ it('only counts without the setting: every row stays', async () => {
 
 it('takes the chat and the routine deleted 31 days ago with their events and reports, and nothing else of any workspace', async () => {
   expect((await all()).chats).toEqual([...KEPT, 'a-old'].sort());
-  expect(await purgeDeleted(ports, true)).toEqual({ chats: 1, routines: 1, kept: 0, failed: 0, left: 0 });
+  expect(await purgeDeleted(ports, true)).toEqual({ chats: 1, routines: 1, kept: 0, failed: 0, left: 0, notAsked: 0 });
   expect(purged).toEqual(['a a-old']);
   expect(await all()).toEqual({ chats: KEPT, events: KEPT, reports: KEPT, routines: KEPT });
   // The next day finds nothing more.
-  expect(await purgeDeleted(ports, true)).toEqual({ chats: 0, routines: 0, kept: 0, failed: 0, left: 0 });
+  expect(await purgeDeleted(ports, true)).toEqual({ chats: 0, routines: 0, kept: 0, failed: 0, left: 0, notAsked: 0 });
 });
 
 it('takes each chat in its own workspace, from 30 days and an hour on', async () => {
@@ -141,6 +149,43 @@ it('takes each chat in its own workspace, from 30 days and an hour on', async ()
   expect([...purged].sort()).toEqual(['a a-old', 'b b-after', 'b b-old']);
   const kept = [...KEPT, 'b-before'].sort();
   expect(await all()).toEqual({ chats: kept, events: kept, reports: kept, routines: kept });
+});
+
+it('asks each workspace for itself: a chat or a routine past its time is a yes, also in a suspended one', async () => {
+  const now = await ports.now();
+  const olderThan = new Date(restorableSince(now).getTime() - 60 * 60_000);
+  expect(await ports.hasExpired('a', olderThan)).toBe(true);
+  expect(await ports.hasExpired('b', olderThan)).toBe(false);
+  // Only the routine, then only the chat.
+  await h.client.exec(`reset role; delete from madison_chat_sessions where id = '${id('a-old')}'; set role madison_app;`);
+  expect(await ports.hasExpired('a', olderThan)).toBe(true);
+  await h.client.exec(`reset role; delete from madison_chat_routines where id = '${id('a-old')}';`);
+  await insert('b', 'b-old', 40);
+  await h.client.exec(`delete from madison_chat_routines where id = '${id('b-old')}';
+    update madison_workspaces set status = 'suspended' where id = 'b'; set role madison_app;`);
+  expect(await ports.hasExpired('a', olderThan)).toBe(false);
+  expect(await ports.hasExpired('b', olderThan)).toBe(true);
+  expect(await purgeDeleted(ports, true)).toEqual({ chats: 1, routines: 0, kept: 0, failed: 0, left: 0, notAsked: 0 });
+  expect(purged).toEqual(['b b-old']);
+  // One that is being deleted is not in the list, and gives no answer.
+  expect(await ports.listIds()).toEqual(['a', 'b']);
+  await expect(ports.hasExpired('gone', olderThan)).rejects.toThrow('being deleted');
+});
+
+it('keeps a chat and a routine that a person restored after the question', async () => {
+  const asked = {
+    ...ports,
+    hasExpired: async (workspaceId: string, olderThan: Date) => {
+      const answer = await ports.hasExpired(workspaceId, olderThan);
+      if (workspaceId === 'a')
+        await h.client.exec(`reset role; update madison_chat_sessions set deleted_at = null where id = '${id('a-old')}';
+          update madison_chat_routines set deleted_at = null where id = '${id('a-old')}'; set role madison_app;`);
+      return answer;
+    },
+  };
+  expect(await purgeDeleted(asked, true)).toMatchObject({ chats: 0, routines: 0, failed: 0 });
+  expect(purged).toEqual([]);
+  expect(await all()).toMatchObject({ chats: [...KEPT, 'a-old'].sort(), routines: [...KEPT, 'a-old'].sort() });
 });
 
 it('a chat that was restored counts its 30 days from its last delete', async () => {

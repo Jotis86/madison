@@ -8,7 +8,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { MADISON_QUERY_KEY } from '../paged-list';
 import { Composer } from './Composer';
-import { keepDraft, leaveWhenSignedOut } from '@/libs/auth/signed-out';
+import { keepDraft, leaveWhenSignedOut, takeDraft } from '@/libs/auth/signed-out';
+import { ViewerProvider } from '@/libs/auth/viewer';
 import { readDraft, readSelection } from './token-field-dom';
 
 // The server's page shows the message box before the browser has the page's code. What a person types in that time is only in
@@ -32,17 +33,19 @@ function newClient() {
 
 const page = (seed: { token: string; text: string } | null = null, client = newClient()) => (
   <QueryClientProvider client={client}>
-    <Composer
-      busy={false}
-      planMode={false}
-      model={null}
-      mcpServers={[]}
-      customTools={[]}
-      seed={seed}
-      onSend={onSend}
-      onPlanMode={vi.fn()}
-      onInterrupt={vi.fn()}
-    />
+    <ViewerProvider userId="ana">
+      <Composer
+        busy={false}
+        planMode={false}
+        model={null}
+        mcpServers={[]}
+        customTools={[]}
+        seed={seed}
+        onSend={onSend}
+        onPlanMode={vi.fn()}
+        onInterrupt={vi.fn()}
+      />
+    </ViewerProvider>
   </QueryClientProvider>
 );
 
@@ -110,11 +113,25 @@ it('turns Send on for an Ask Madison on a full page load, when nothing was typed
 it('keeps the draft of an ended session and puts the text typed before the page is ready after it', async () => {
   vi.stubGlobal('location', { ...window.location, assign: vi.fn() });
   leaveWhenSignedOut(new Response(null, { status: 401 }));
-  keepDraft('A long question kept');
+  keepDraft('A long question kept', 'ana');
   vi.unstubAllGlobals();
   typeBeforeReady('hi');
   await ready();
   expect(readDraft(box()).text).toBe('A long question kept hi');
+});
+
+it('starts empty after the ended session of another person, and keeps its own text when its session ends', async () => {
+  vi.stubGlobal('location', { ...window.location, assign: vi.fn() });
+  leaveWhenSignedOut(new Response(null, { status: 401 }));
+  vi.unstubAllGlobals();
+  keepDraft('A long question kept', 'ben');
+  await ready();
+  expect(readDraft(box()).text).toBe('');
+  expect(sessionStorage.length).toBe(0);
+  box().focus();
+  await userEvent.setup().keyboard('Mine');
+  window.dispatchEvent(new Event('pagehide'));
+  expect(takeDraft('ana')).toBe('Mine');
 });
 
 it.each([

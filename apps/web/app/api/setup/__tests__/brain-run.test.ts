@@ -36,14 +36,20 @@ describe('the Brain step run on a self-hosted Madison', () => {
         event(2, 'session.staged', { files: [file('knowledge/b.md'), { bad: 1 }], version: 'v2' }),
       ],
     });
-    expect(await (await read()).json()).toEqual({ status: 'idle', staged: [file('knowledge/b.md')], version: 'v2', end: null });
+    expect(await (await read()).json()).toEqual({
+      status: 'idle',
+      staged: [file('knowledge/b.md')],
+      version: 'v2',
+      diffs: true,
+      end: null,
+    });
     expect(h.readChatSession).toHaveBeenCalledWith({ workspaceId: 'acme', sessionId: SESSION, after: 0, limit: 1000 });
 
     h.readChatSession.mockResolvedValue({
       session: { status: 'idle' },
       events: [event(1, 'session.staged', { files: [file('knowledge/a.md')] }), event(2, 'session.committed', { files: [] })],
     });
-    expect(await (await read()).json()).toEqual({ status: 'idle', staged: [], version: null, end: null });
+    expect(await (await read()).json()).toEqual({ status: 'idle', staged: [], version: null, diffs: true, end: null });
   });
 
   it('reads the events page after page, from the last number it saw', async () => {
@@ -52,7 +58,13 @@ describe('the Brain step run on a self-hosted Madison', () => {
     h.readChatSession
       .mockResolvedValueOnce({ session: { status: 'idle' }, events: first })
       .mockResolvedValueOnce({ session: { status: 'idle' }, events: [event(1001, 'session.staged', { files: [file('knowledge/b.md')] })] });
-    expect(await (await read()).json()).toEqual({ status: 'idle', staged: [file('knowledge/b.md')], version: null, end: null });
+    expect(await (await read()).json()).toEqual({
+      status: 'idle',
+      staged: [file('knowledge/b.md')],
+      version: null,
+      diffs: true,
+      end: null,
+    });
     expect(h.readChatSession.mock.calls.map(([input]) => (input as { after: number }).after)).toEqual([0, 1000]);
   });
 
@@ -67,6 +79,7 @@ describe('the Brain step run on a self-hosted Madison', () => {
       status: 'idle',
       staged: [file('knowledge/a.md')],
       version: null,
+      diffs: true,
       end: { text: 'No credit left. Then try again.', error: true, failed: true },
     });
   });

@@ -2,7 +2,7 @@
 
 import { createContext, useContext } from 'react';
 import type { FilterOption } from '@/components/ui/filter-dropdown';
-import { MADISON_PLATFORM_NAMES, type MadisonConfig, type MadisonPlatform } from '@madison/core/madison/config';
+import { MADISON_PLATFORM_LABELS, MADISON_PLATFORM_NAMES, type MadisonConfig, type MadisonPlatform } from '@madison/core/madison/config';
 import { PlatformTile, type PlatformType } from '@/libs/platform-icons';
 
 export const ALL_PLATFORMS = 'all';
@@ -11,7 +11,7 @@ export const ALL_PLATFORMS = 'all';
 export const MADISON_PLATFORM_ICONS: Record<MadisonPlatform, PlatformType> = { google: 'googleads', meta: 'metaads' };
 
 /** The ad network's full name, as the platform filter and the routine picker write it. The badge writes the short name. */
-export const MADISON_PLATFORM_LABELS: Record<MadisonPlatform, string> = { google: 'Google Ads', meta: 'Meta Ads' };
+export { MADISON_PLATFORM_LABELS };
 
 /** Every platform's icon side by side, so "All platforms" shows what it covers. */
 function AllPlatformsIcon() {

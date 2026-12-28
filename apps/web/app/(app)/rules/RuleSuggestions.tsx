@@ -11,6 +11,7 @@ import { sameProblem, WaitProblem, WaitStatus } from '@/components/ui/wait-statu
 import type { RuleSuggestion, RuleSuggestions as Page, SuggestionAccount } from '@madison/core/madison/user-rules/contract';
 import { PlatformTile } from '@/libs/platform-icons';
 import { cn } from '@/libs/utils/cn';
+import { withUnseenShown } from '@/libs/unseen-signs';
 import { MADISON_PLATFORM_ICONS, MADISON_PLATFORM_LABELS } from '../platform';
 import { DraftConditions } from './DraftConditions';
 import { ruleSubject } from './rule-words';
@@ -85,7 +86,7 @@ export function RuleSuggestions({
         try {
           await decideSuggestion({ suggestion, decision });
         } catch (error) {
-          failed.push(`${suggestion.name}: ${error instanceof Error ? error.message : String(error)}`);
+          failed.push(`${withUnseenShown(suggestion.name)}: ${error instanceof Error ? error.message : String(error)}`);
         }
       }
       return { done: items.length - failed.length, failed };
@@ -154,11 +155,11 @@ export function RuleSuggestions({
               {suggestions.map((suggestion) => (
                 <li
                   key={suggestion.id}
-                  aria-label={suggestion.name}
+                  aria-label={withUnseenShown(suggestion.name)}
                   className="flex flex-col gap-3 px-4 py-3 text-sm sm:flex-row sm:items-center sm:justify-between"
                 >
                   <div className="min-w-0 space-y-1">
-                    <p className="font-medium">{suggestion.name}</p>
+                    <p className="font-medium">{withUnseenShown(suggestion.name)}</p>
                     <p className="text-muted-foreground" title={ruleSubject(suggestion.draft)}>
                       {suggestion.why}
                     </p>

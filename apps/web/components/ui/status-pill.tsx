@@ -1,6 +1,7 @@
 "use client";
 
 import type { ComponentType, ReactNode } from 'react';
+import { ownValue } from '@/libs/utils/own-value';
 import { AlertCircle, Check, ErrorCircle, Pause } from '@/components/ui/icons';
 import { capitalize } from '@/libs/utils/capitalize';
 import { cn } from '@/libs/utils/cn';
@@ -107,9 +108,9 @@ interface StatusPillProps {
 export function StatusPill({ status, label, variant, title, suffix: ownSuffix, size = 'md', className }: StatusPillProps) {
   const displayText = label || status || '';
   // A custom label keeps its status's colour: the lookup tries the status before the text shown.
-  const resolvedVariant = variant || STATUS_VARIANTS[(status ?? '').toLowerCase()] || STATUS_VARIANTS[displayText.toLowerCase()] || 'neutral';
+  const resolvedVariant = variant || ownValue(STATUS_VARIANTS, (status ?? '').toLowerCase()) || ownValue(STATUS_VARIANTS, displayText.toLowerCase()) || 'neutral';
   const suffix = ownSuffix ?? VARIANT_MARKS[resolvedVariant];
-  const Icon = STATUS_ICONS[(status ?? '').toLowerCase()] ?? STATUS_ICONS[displayText.toLowerCase()];
+  const Icon = ownValue(STATUS_ICONS, (status ?? '').toLowerCase()) ?? ownValue(STATUS_ICONS, displayText.toLowerCase());
 
   return (
     <span

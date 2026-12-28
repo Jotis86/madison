@@ -24,11 +24,12 @@ type Core = {
   stageChat(bucket: Bucket, ws: string, chat: string, input: Parameters<BrainEditsLike['stage']>[2]): ReturnType<BrainEditsLike['stage']>;
   stagedPaths(bucket: Bucket, ws: string, chat: string): ReturnType<BrainEditsLike['paths']>;
   stagedCard(bucket: Bucket, ws: string, chat: string): ReturnType<BrainEditsLike['card']>;
+  writeChatStaged(bucket: Bucket, ws: string, chat: string, staged: NonNullable<Staged>): Promise<string | null>;
   dropChatStaged(bucket: Bucket, ws: string, chat: string, ifVersion?: string): Promise<boolean>;
   pruneChatStaged(bucket: Bucket, ws: string, chat: string, signal?: AbortSignal): Promise<void>;
 };
 const store = '../../../packages/core/madison/brain/store/';
-const { brainBase, readChatStaged, stageChat, stagedCard, stagedPaths, dropChatStaged, pruneChatStaged } = (await import(
+const { brainBase, readChatStaged, stageChat, stagedCard, stagedPaths, writeChatStaged, dropChatStaged, pruneChatStaged } = (await import(
   `${store}chat-staged.ts`
 )) as Core;
 const { FakeR2 } = (await import(`${store}__tests__/fake-r2.ts`)) as { FakeR2: new () => Bucket };
@@ -158,6 +159,8 @@ test('a chat run edits a copy of the brain; the changes in the four folders are 
   assert.equal(run.status, 'idle');
   assert.equal(run.staged.length, 3);
   assert.equal(run.version, (staged[0]!.payload as { version: string }).version);
+  assert.equal(run.diffs, true);
+  assert.deepEqual(run.staged, files, 'the files of the card, with their diffs');
   // Its turns and its last words go with it: the app shows them for a build that has no file, or that failed.
   assert.ok(run.last.every(({ type }) => ['user.message', 'error', 'assistant.message', 'turn.completed'].includes(type)));
   assert.deepEqual(run.last.at(-1), { type: 'turn.completed', payload: { status: 'success', result: null } });
@@ -334,6 +337,59 @@ test('a job that starts and ends while a chat runs leaves the chat its brain edi
   await h.settle();
   const run = await h.workspace.brainRun('chat-1');
   assert.deepEqual(run.ok && run.staged.map((file) => file.path), ['knowledge/a.md']);
+});
+
+test("the set-up's step gets the content of the set that is staged now, or only its paths", async () => {
+  const { h, bucket, sandbox, brainEdits } = brainHarness();
+  await brainIn(bucket, { 'knowledge/a.md': 'one\n' });
+  let working: unknown;
+  h.container.programs = [
+    edits(sandbox, { 'knowledge/a.md': 'two\n' }),
+    async (io) => {
+      const run = await h.workspace.brainRun('chat-1');
+      working = run.ok && [run.status, run.diffs, run.staged.map(({ diff }) => diff)];
+      return edits(sandbox, { 'knowledge/b.md': 'new\n' })(io);
+    },
+  ];
+  await h.send('chat-1', 'edit');
+  await h.settle();
+  let reads = 0;
+  const { card } = brainEdits;
+  brainEdits.card = (...of) => (reads++, card(...of));
+  const look = async () => {
+    const run = await h.workspace.brainRun('chat-1');
+    assert.ok(run.ok);
+    return run;
+  };
+  const first = await look();
+  assert.match(first.staged[0]!.diff, /^-one$[^]*^\+two$/m);
+  assert.equal(reads, 0, 'the stored card has it');
+  await h.send('chat-1', 'more');
+  await h.settle();
+  assert.deepEqual(working, ['running', false, ['']], 'only paths while she works');
+  const second = await look();
+  assert.notEqual(second.version, first.version);
+  assert.deepEqual(
+    second.staged.map(({ path, diff }) => [path, diff !== '']),
+    [
+      ['knowledge/a.md', true],
+      ['knowledge/b.md', true],
+    ],
+  );
+
+  // The set is another one than the card shows, and the card cannot be made: no content of the older set, and the next look tries again.
+  const set = (await readChatStaged(bucket, WS, 'chat-1'))!;
+  set.entries.pop();
+  await writeChatStaged(bucket, WS, 'chat-1', set);
+  brainEdits.card = async () => Promise.reject(new Error('R2 is down'));
+  const third = await look();
+  assert.deepEqual([third.diffs, third.staged.map(({ path, diff }) => [path, diff])], [false, [['knowledge/a.md', '']]]);
+  brainEdits.card = (...of) => (reads++, card(...of));
+  const fourth = await look();
+  assert.deepEqual([fourth.diffs, fourth.version, fourth.staged.length], [true, third.version, 1]);
+  assert.match(fourth.staged[0]!.diff, /^\+two$/m);
+  await look();
+  assert.equal(reads, 1, 'made once, then stored');
 });
 
 test('a reject drops the staged files and says so; a purge of the chat drops them too', async () => {
@@ -767,11 +823,11 @@ test('a chat that changes a skill stages it at its path in the brain, and gets i
   assert.ok(h.container.execs.some((e) => e.argv.at(-1) === '/workspace/.claude/skills/own/SKILL.md'));
 });
 
-test('the Brain step gets the paths and states, with no diff', async () => {
+test('the Brain step gets the state of the chat, and the files as the card shows them', async () => {
   const { h, bucket, sandbox } = brainHarness();
   await brainIn(bucket, { 'knowledge/a.md': 'one\n' });
   h.container.programs = [edits(sandbox, { 'knowledge/a.md': 'two\n' })];
-  assert.deepEqual(await h.workspace.brainRun('chat-1'), { ok: true, status: 'queued', staged: [], version: null, last: [] });
+  assert.deepEqual(await h.workspace.brainRun('chat-1'), { ok: true, status: 'queued', staged: [], version: null, diffs: false, last: [] });
   // Of the message only its start: it says that the turn built the brain.
   await h.send('chat-1', `/company-brain https://shop.example/ ${'x'.repeat(5_000)}`);
   await h.settle();
@@ -783,7 +839,8 @@ test('the Brain step gets the paths and states, with no diff', async () => {
   assert.deepEqual(rest, {
     ok: true,
     status: 'idle',
-    staged: [{ path: 'knowledge/a.md', status: 'modified', additions: 0, deletions: 0, diff: '' }],
+    diffs: true,
+    staged: (h.socket.of('session.staged')[0]!.payload as { files: unknown }).files,
   });
 });
 

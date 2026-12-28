@@ -4,9 +4,11 @@ import { useState } from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { CheckStatus, FeedResponse, SweepKind, SweepReviewJob } from '@madison/core/madison';
+import type { AccountMessage } from '@madison/core/madison/feed/account-message';
 import { HealthCard } from './HealthCard';
 
 const NEXT = '2026-10-13T19:00:00.000Z';
+const STOPPED: AccountMessage = { kind: 'stopped', nextAt: NEXT };
 const check = (overrides: Partial<CheckStatus>): CheckStatus => ({
   key: 'spend-pace',
   label: 'Spend pace',
@@ -27,7 +29,13 @@ function show(
     failedSources = [],
     nextAt = NEXT,
     platform,
+    message,
+    stopped = false,
+    onForce = () => {},
   }: {
+    stopped?: boolean;
+    onForce?: (kind: SweepKind) => void;
+    message?: { message: AccountMessage; title: string; text: string | null; isBack?: boolean };
     platform?: 'google' | 'meta';
     forcing?: SweepKind | null;
     dailyRunning?: boolean;
@@ -49,7 +57,17 @@ function show(
     kinds: { hourly: kind, daily: { ...kind, running: dailyRunning, lastJob: dailyJob }, weekly: kind },
     jobs,
   };
-  render(<HealthCard platform={platform} status={status} generatedAt="2026-10-13T18:20:00.000Z" forcing={forcing} onForce={() => {}} />);
+  render(
+    <HealthCard
+      platform={platform}
+      message={message}
+      status={status}
+      generatedAt="2026-10-13T18:20:00.000Z"
+      forcing={forcing}
+      stopped={stopped}
+      onForce={onForce}
+    />,
+  );
 }
 
 beforeEach(() => vi.stubEnv('TZ', 'Europe/Madrid'));
@@ -264,8 +282,8 @@ describe('HealthCard', () => {
     expect(figure.className).toContain('text-foreground');
     expect(figure.className).not.toContain('danger');
     expect(figure.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
-    expect(screen.queryByRole('list')).toBeNull();
-    expect(screen.getByRole('group', { name: /^1 of 1 checks ran: Madison's daily review: Madison ran out of time/ })).toBeTruthy();
+    // In words on the page, so a phone has them too.
+    expect(screen.getByRole('listitem').textContent).toMatch(/^Madison's daily review: Madison ran out of time/);
   });
 
   it('puts a warning sign at the checks figure for a source the last run could not read, even when every check ran', async () => {
@@ -279,7 +297,92 @@ describe('HealthCard', () => {
     expect(figure.className).toContain('text-foreground');
     expect(figure.className).not.toContain('danger');
     expect(figure.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
-    expect(screen.getByRole('group', { name: '1 of 1 checks ran: Daily run: Could not read the weekly impression share.' })).toBeTruthy();
+    expect(screen.getByRole('listitem').textContent).toBe('Daily run: Could not read the weekly impression share.');
+  });
+
+  it('has a warning sign for a message, and none when the connection of the ad account is there again', () => {
+    const signOf = (isBack: boolean) => {
+      show([check({})], { message: { message: STOPPED, title: 'Meta Ads', text: null, isBack } });
+      const sign = document.querySelector('[data-slot="callout"] > svg')?.innerHTML;
+      cleanup();
+      return sign;
+    };
+    expect(signOf(true)).toBeTruthy();
+    expect(signOf(true)).not.toBe(signOf(false));
+  });
+
+  it('says the message of the ad account as text in both views, and its reason not a second time', async () => {
+    const message = {
+      message: { kind: 'no-report', since: NEXT, nextAt: null, tooMuch: true } as const,
+      title: 'No daily report of Meta Ads today',
+      text: 'Meta has too much data to send at once.',
+    };
+    show([check({})], {
+      message,
+      failedSources: [
+        { kind: 'daily', source: 'campaign-economics', reason: 'Could not read the daily campaign results.' },
+        { kind: 'daily', source: 'rule-checks', reason: "Could not read Madison's ad rules." },
+      ],
+    });
+    expect(screen.getByText(message.title)).toBeTruthy();
+    expect(screen.getByText(message.text)).toBeTruthy();
+    await userEvent.click(screen.getByRole('tab', { name: 'Status' }));
+    expect(screen.getByText(message.title)).toBeTruthy();
+    expect(screen.getAllByRole('listitem').map(({ textContent }) => textContent)).toEqual([
+      "Daily run: Could not read Madison's ad rules.",
+    ]);
+  });
+
+  it('says once that the ad account is not active, and keeps every other reason and the warning sign', async () => {
+    const checks = [
+      check({
+        label: 'Ads showing',
+        key: 'zero-delivery',
+        state: 'skipped',
+        reason: 'This ad account is not active at Google.',
+        notActive: true,
+      }),
+      check({ state: 'skipped', reason: "Its ad rule's last run failed." }),
+    ];
+    const failedSources: FeedResponse['status']['failedSources'] = [
+      {
+        kind: 'hourly',
+        source: 'campaigns',
+        reason: 'Could not read the campaign list: this ad account is not active at Google.',
+        notActive: true,
+      },
+      { kind: 'daily', source: 'campaign-economics', reason: 'Could not read the daily campaign results (rate limit).' },
+    ];
+    const message = { message: { kind: 'not-active' } as const, title: 'Google says that this ad account is not active', text: null };
+    const lines = async (over: Parameters<typeof show>[1], of = checks) => {
+      show(of, over);
+      await userEvent.click(screen.getByRole('tab', { name: 'Status' }));
+      return screen.queryAllByRole('listitem').map(({ textContent }) => textContent);
+    };
+    expect(await lines({ message, failedSources })).toEqual([
+      "Spend pace: Its ad rule's last run failed.",
+      'Daily run: Could not read the daily campaign results (rate limit).',
+    ]);
+    cleanup();
+    expect(await lines({ message, failedSources: failedSources.slice(0, 1) }, checks.slice(0, 1))).toEqual([]);
+    expect(screen.getByText('0 of 1').querySelector('svg')).toBeTruthy();
+    cleanup();
+    // Without the message, as when a bar about the login goes first, nothing else says it.
+    expect(await lines({ failedSources })).toHaveLength(4);
+  });
+
+  it('starts no check while the checks are stopped, and lets a person start one when they are not', () => {
+    const onForce = vi.fn();
+    const buttons = () => screen.getAllByRole('button', { name: /^Run the .+ checks now$/ });
+    const message = { message: STOPPED, title: 'Madison stopped the checks of Meta Ads', text: null };
+    show([check({})], { message, stopped: true, nextAt: null, onForce });
+    expect(buttons().map((button) => (button as HTMLButtonElement).disabled)).toEqual([true, true, true]);
+    for (const button of buttons()) fireEvent.click(button);
+    expect(onForce).not.toHaveBeenCalled();
+    cleanup();
+    show([check({})], { message: { ...message, isBack: true }, nextAt: null, onForce });
+    fireEvent.click(buttons()[0]);
+    expect(onForce).toHaveBeenCalledWith('hourly');
   });
 
   it('keeps the keyboard on the row while the check that it started runs, and gives the button back after', async () => {

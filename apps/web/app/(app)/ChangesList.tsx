@@ -1,5 +1,6 @@
 'use client';
 
+import { useMutation } from '@tanstack/react-query';
 import { useViewerTimeZone } from '@/hooks/use-viewer-time-zone';
 import { useState, type ReactNode } from 'react';
 import { ChevronRight, Download, History, MessageSquareText } from '@/components/ui/icons';
@@ -8,6 +9,8 @@ import { sentenceEnum } from '@madison/core/madison/format';
 import { Button } from '@/components/ui/button';
 import { DataTable, type DataTableColumn } from '@/components/ui/DataTable';
 import { FilterToggle } from '@/components/ui/filter-panel';
+import { toast } from '@/components/ui/sonner';
+import { downloadFile } from '@/libs/download';
 import { changeAsk, useAskMadison } from './ask-madison';
 import { FilterButton, FilterField } from './filters';
 import { LIST_TABLE } from './list-table';
@@ -76,6 +79,11 @@ export function ChangeFilters({
 }) {
   const platform = usePlatform();
   const timeZone = useViewerTimeZone();
+  const file = useMutation({
+    mutationFn: () => downloadFile(`/api/changes/export?${filterParams({ ...filters, platform, timeZone })}`, 'madison-changes.csv'),
+    // It can say what to choose for a file that can be made.
+    onError: (error: Error) => toast.error(error.message, { duration: 10_000 }),
+  });
   const pick = (field: keyof ChangeNarrowing) => (picked: string) => onChange({ ...value, [field]: picked });
   const detailsSet = DETAIL_FIELDS.filter((field) => value[field] !== ALL).length;
   return (
@@ -117,10 +125,9 @@ export function ChangeFilters({
           />
         </FilterButton>
       </div>
-      <Button asChild variant="outline" size="sm">
-        <a href={`/api/changes/export?${filterParams({ ...filters, platform, timeZone })}`} download>
-          <Download className="h-3.5 w-3.5" /> Download CSV
-        </a>
+      <Button type="button" variant="outline" size="sm" loading={file.isPending} onClick={() => file.mutate()}>
+        {file.isPending ? null : <Download className="h-3.5 w-3.5" />}
+        Download CSV
       </Button>
     </>
   );

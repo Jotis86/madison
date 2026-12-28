@@ -3,11 +3,13 @@
 import { useViewerTimeZone } from '@/hooks/use-viewer-time-zone';
 import { withLocalMoments } from '@madison/core/limits/retry-time';
 import Link from 'next/link';
-import { useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { Play, TriangleAlert } from '@/components/ui/icons';
 import { LoaderCircle } from '@/components/shell/madison-icons';
 import type { CheckStatus, FeedResponse, SweepKind, SweepReviewJob } from '@madison/core/madison';
+import type { SourceKey } from '@madison/core/madison/types';
 import type { MadisonPlatform } from '@madison/core/madison/config';
+import type { AccountMessage } from '@madison/core/madison/feed/account-message';
 import { formatClock, formatDate } from '@madison/core/madison/format';
 import { Tooltip } from '@/components/ui/tooltip';
 import { Button } from '@/components/ui/button';
@@ -108,6 +110,7 @@ function ScheduleRow({
   generatedAt,
   timeZone,
   forcing,
+  stopped,
   onForce,
 }: {
   schedule: (typeof SCHEDULES)[number];
@@ -115,6 +118,8 @@ function ScheduleRow({
   generatedAt: string;
   timeZone: string;
   forcing: SweepKind | null;
+  /** No check can run on the ad account now. */
+  stopped: boolean;
   onForce: (kind: SweepKind) => void;
 }) {
   const info = status.kinds[schedule.kind];
@@ -196,14 +201,14 @@ function ScheduleRow({
               size="icon"
               variant="outline"
               className="h-7 w-7 shrink-0 disabled:opacity-100 @max-md:row-span-2"
-              disabled={forcing !== null}
+              disabled={forcing !== null || stopped}
               onClick={() => {
                 pressed.current = true;
                 onForce(schedule.kind);
               }}
               aria-label={`Run the ${schedule.kind} checks now`}
             >
-              <Play className={`h-3.5 w-3.5 transition-opacity ${forcing ? 'opacity-40' : ''}`} />
+              <Play className={`h-3.5 w-3.5 transition-opacity ${forcing || stopped ? 'opacity-40' : ''}`} />
             </Button>
           </Tooltip>
         </>
@@ -212,46 +217,32 @@ function ScheduleRow({
   );
 }
 
-/** A figure with `problems` is bold with a warning sign beside it, and says them on hover. */
-function Stat({ value, label, problems = [] }: { value: string; label: string; problems?: string[] }) {
-  const stat = (
-    <div
-      className="px-3 py-2.5"
-      role={problems.length ? 'group' : undefined}
-      aria-label={problems.length ? `${value} ${label}: ${problems.join(' ')}` : undefined}
-    >
+/** A figure with a `problem` is bold with a warning sign beside it. */
+function Stat({ value, label, problem = false }: { value: string; label: string; problem?: boolean }) {
+  return (
+    <div className="px-3 py-2.5">
       <dd
-        className={`flex items-center gap-0.5 whitespace-nowrap text-lg tabular-nums tracking-tight text-foreground ${problems.length ? 'font-bold' : 'font-medium'}`}
+        className={`flex items-center gap-0.5 whitespace-nowrap text-lg tabular-nums tracking-tight text-foreground ${problem ? 'font-bold' : 'font-medium'}`}
       >
         {value}
-        {problems.length ? <TriangleAlert aria-hidden className="size-3.5 shrink-0" /> : null}
+        {problem ? <TriangleAlert aria-hidden className="size-3.5 shrink-0" /> : null}
       </dd>
       <dt className="text-[11px] text-muted-foreground">{label}</dt>
     </div>
   );
-  if (!problems.length) return stat;
-  return (
-    <Tooltip
-      className="max-w-md"
-      content={
-        <ul className="space-y-1 text-left">
-          {problems.map((problem) => (
-            <li key={problem}>{problem}</li>
-          ))}
-        </ul>
-      }
-    >
-      {stat}
-    </Tooltip>
-  );
 }
 
-/** One line per check that did not run, review that did not deliver and source that could not be read on the last runs. */
-function problemsOf(status: Status): string[] {
+const DAILY_NUMBERS: string[] = ['campaign-economics', 'campaign-inventory'] satisfies SourceKey[];
+
+/** One line per check that did not run, review that did not deliver and source that could not be read on the last runs, but not what `told` says over them. */
+function problemsOf(status: Status, { told }: { told: AccountMessage | null }): string[] {
+  const saysNotActive = told?.kind === 'not-active';
+  const saysNoNumbers = told?.kind === 'no-report' || told?.kind === 'missing-days';
   const label = (kind: SweepKind) => SCHEDULES.find((schedule) => schedule.kind === kind)?.label ?? kind;
   return [
     ...status.checks
       .filter((check) => check.state === 'skipped' || check.state === 'not-set-up')
+      .filter(({ notActive }) => !(saysNotActive && notActive))
       .map((check) => `${check.label}: ${check.reason ?? 'did not run.'}`),
     ...SCHEDULES.flatMap(({ kind }) => {
       const job = status.kinds[kind].lastJob;
@@ -259,21 +250,34 @@ function problemsOf(status: Status): string[] {
         ? [`Madison's ${label(kind).toLowerCase()} review: ${job.error ? withLocalMoments(job.error) : JOB_STATUS[job.status].label}`]
         : [];
     }),
-    ...status.failedSources.map((failure) => `${label(failure.kind)} run: ${failure.reason}`),
+    ...status.failedSources
+      .filter(({ source, notActive }) => !(saysNotActive && notActive) && !(saysNoNumbers && DAILY_NUMBERS.includes(source)))
+      .map((failure) => `${label(failure.kind)} run: ${failure.reason}`),
   ];
 }
 
-function StatusOverview({ status }: { status: Status }) {
+function StatusOverview({ status, told }: { status: Status; told: AccountMessage | null }) {
   const nextHourly = useMinutesUntil(status.kinds.hourly.nextAt);
   const ran = status.checks.filter((check) => check.state === 'ok').length;
   const possible = status.checks.filter((check) => check.state !== 'not-available' && check.state !== 'not-used').length;
-  const problems = problemsOf(status);
+  const problems = problemsOf(status, { told });
+  // Also where the message says why.
+  const notRun = status.checks.some(({ state }) => state === 'skipped' || state === 'not-set-up');
   return (
-    <dl className="grid grid-cols-3 divide-x divide-border border border-border">
-      <Stat value={status.campaignsWatched === null ? '-' : String(status.campaignsWatched)} label="active campaigns watched" />
-      <Stat value={`${ran} of ${possible}`} label="checks ran" problems={problems} />
-      <Stat value={nextHourly || '-'} label="until the next check" />
-    </dl>
+    <>
+      <dl className="grid grid-cols-3 divide-x divide-border border border-border">
+        <Stat value={status.campaignsWatched === null ? '-' : String(status.campaignsWatched)} label="active campaigns watched" />
+        <Stat value={`${ran} of ${possible}`} label="checks ran" problem={notRun || problems.length > 0} />
+        <Stat value={nextHourly || '-'} label="until the next check" />
+      </dl>
+      {problems.length ? (
+        <ul className="mt-3 space-y-1 text-sm text-foreground">
+          {problems.map((problem) => (
+            <li key={problem}>{problem}</li>
+          ))}
+        </ul>
+      ) : null}
+    </>
   );
 }
 
@@ -286,17 +290,23 @@ const HEALTH_VIEWS: SubNavItem<HealthView>[] = [
 
 export function HealthCard({
   platform,
+  message = null,
   status,
   generatedAt,
   forcing,
+  stopped = false,
   onForce,
 }: {
   /** Whose checks these are, where Madison watches more than one ad account. */
   platform?: MadisonPlatform;
+  /** What keeps Madison from the numbers of this ad account. `isBack`: nothing does any more, and the next check says so. */
+  message?: { message: AccountMessage; title: string; text: string | null; action?: ReactNode; isBack?: boolean } | null;
   status: Status;
   generatedAt: string;
   /** The sweep this tab asked for and is still waiting on. */
   forcing: SweepKind | null;
+  /** The checks of each ad account in view are stopped. A start is for all of them, so with one that can run it is of use. */
+  stopped?: boolean;
   onForce: (kind: SweepKind) => void;
 }) {
   const [view, setView] = useState<HealthView>('schedule');
@@ -316,9 +326,14 @@ export function HealthCard({
         title={platform ? `Checks of ${MADISON_PLATFORM_LABELS[platform]}` : 'Checks'}
         shortTitle={platform && MADISON_PLATFORM_LABELS[platform]}
         logo={platform && <PlatformTile platform={MADISON_PLATFORM_ICONS[platform]} size="sm" />}
-        info="Schedule shows each check as a dot (grey ran, black did not run, an empty ring is not set up, light grey is waiting for its first run, or not used or not available on this ad account), then Madison's review of that run after the bar (an empty ring while it runs), and lets you start a run now. Status sums up the last runs; hover the checks figure for what did not run and why."
+        info="Schedule shows each check as a dot (grey ran, black did not run, an empty ring is not set up, light grey is waiting for its first run, stopped, or not used or not available on this ad account), then Madison's review of that run after the bar (an empty ring while it runs), and lets you start a run now. Status sums up the last runs, with what did not run and why."
         aside={<SubNav size="sm" items={HEALTH_VIEWS} value={view} onChange={setView} />}
       >
+        {message ? (
+          <Callout tone={message.isBack ? 'info' : 'warning'} className="mb-2" title={message.title} action={message.action} actionBelow>
+            {message.text}
+          </Callout>
+        ) : null}
         {notSetUp ? (
           <Callout
             tone="warning"
@@ -348,13 +363,14 @@ export function HealthCard({
                 generatedAt={generatedAt}
                 timeZone={timeZone}
                 forcing={forcing}
+                stopped={stopped}
                 onForce={onForce}
               />
             ))}
           </div>
         ) : (
           <div className="flex flex-1 flex-col justify-center">
-            <StatusOverview status={status} />
+            <StatusOverview status={status} told={message?.message ?? null} />
           </div>
         )}
       </Widget>

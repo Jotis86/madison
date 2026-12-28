@@ -1,8 +1,11 @@
 import { closedLabel } from './closed-label';
 import { formatDateTime } from '../format';
+import { MADISON_PLATFORM_LABELS, type MadisonPlatform } from '../config';
 import { whoIs } from '../owner-identity';
 import type { EventRow, HistoryItem, Problem } from '../types';
 import { checkErrorText } from '../stored-errors';
+import { changesMissed, CONNECTION_GONE, unreadOf } from './account-message';
+import { accountOfRow } from './map-rows';
 
 const SEVERITY_WORDS = { info: 'info', warn: 'warning', critical: 'critical' } as const;
 
@@ -39,9 +42,25 @@ function findingLine({ event, headline, timeZone }: { event: EventRow; headline:
   }
 }
 
-function runLine({ kind, status, error }: NonNullable<NonNullable<EventRow['details']>['run']>): Line {
+function runLine(run: NonNullable<NonNullable<EventRow['details']>['run']>, platform: MadisonPlatform, timeZone: string, at: Date): Line {
+  if (run.status === 'stopped') return { tone: 'warn', label: 'Checks stopped', text: CONNECTION_GONE };
+  if (run.status === 'started') {
+    const between: [string, string] = [run.since, at.toISOString()];
+    const [from, to] = between.map((iso) => formatDateTime({ iso, timeZone }));
+    return { tone: 'info', label: 'Checks started again', text: changesMissed(from, to), between };
+  }
+  const { kind, status, error, checked } = run;
+  const alerts = checked ? ' The alerts were checked.' : '';
+  if (status === 'parked' && kind === 'daily')
+    return {
+      tone: 'warn',
+      label: 'No daily report',
+      text: `Madison could not read the numbers of ${MADISON_PLATFORM_LABELS[platform]}.${alerts}`,
+    };
+  if (status === 'parked' && checked)
+    return { tone: 'warn', label: 'Check not complete', text: `The ${kind} check could not read ${unreadOf(kind)}.${alerts}` };
   if (status === 'parked')
-    return { tone: 'warn', label: 'Check skipped', text: `The ${kind} check could not read any data, so nothing was checked` };
+    return { tone: 'warn', label: 'Check skipped', text: `The ${kind} check could not read ${unreadOf(kind)}, so no alert was checked` };
   return { tone: 'critical', label: 'Check failed', text: `The ${kind} check failed`, ...(error ? { detail: checkErrorText(error) } : {}) };
 }
 
@@ -50,7 +69,11 @@ export function buildHistory({ problems, events, timeZone }: { problems: Problem
   return events.flatMap((event) => {
     const run = event.details?.run;
     const headline = headlines.get(event.findingId ?? '');
-    const line = run ? runLine(run) : headline ? findingLine({ event, headline, timeZone }) : null;
+    const line = run
+      ? runLine(run, accountOfRow(event.customerId).platform, timeZone, event.at)
+      : headline
+        ? findingLine({ event, headline, timeZone })
+        : null;
     return line ? [{ id: event.id, at: event.at.toISOString(), ...line }] : [];
   });
 }

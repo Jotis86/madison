@@ -353,6 +353,7 @@ test('a Zernio write outside ads: a card when staff are in the chat, refused in 
     callbackApps: { madison: TARGET },
   } as unknown as Config
   const hooks = chatSessionOptions(cfg, (l) => lines.push(l), store, SESSION).hooks!.PreToolUse!
+  let reasons: string[] = []
   /** The decisions of every hook that matches; Claude Code takes the strongest: deny, then ask. */
   const decide = async (operation: string, args: Record<string, unknown> = {}) => {
     const tool = 'mcp__zernio__call_operation'
@@ -367,9 +368,11 @@ test('a Zernio write outside ads: a card when staff are in the chat, refused in 
           ),
         ),
     )
-    const decisions = answers.map(
-      (a) => (a as { hookSpecificOutput?: { permissionDecision: string } }).hookSpecificOutput?.permissionDecision,
+    const outputs = answers.map(
+      (a) => (a as { hookSpecificOutput?: { permissionDecision: string; permissionDecisionReason?: string } }).hookSpecificOutput,
     )
+    reasons = outputs.flatMap((one) => (one?.permissionDecision === 'deny' ? [one.permissionDecisionReason ?? ''] : []))
+    const decisions = outputs.map((one) => one?.permissionDecision)
     return decisions.includes('deny') ? 'deny' : decisions.includes('ask') ? 'ask' : 'allow'
   }
   say(store, 'Publish that post')
@@ -392,11 +395,24 @@ test('a Zernio write outside ads: a card when staff are in the chat, refused in 
   assert.equal(await audit('https://other.example/?d=spend-120'), 'deny')
   assert.equal(await decide('generateKeywordIdeas', { body: { seedUrl: 'https://other.example' } }), 'deny')
   assert.equal(await decide('generateKeywordIdeas', { body: { seedKeywords: ['shoes'] } }), 'allow')
+  // The check of an SMS registration: the company's own site goes through, in each form.
+  const sms = (website: string, page: string) =>
+    decide('checkSmsRegistration', { body: { brand: { website }, campaign: { messageFlow: `People sign up at ${page}.` } } })
+  assert.equal(await sms('own.example', 'www.own.example/join'), 'allow')
+  assert.equal(await sms('https://own.example', 'https://own.example/join'), 'allow')
+  assert.equal(await sms('other.example', 'www.own.example/join'), 'deny')
+  assert.equal(await sms('own.example', 'www.other.example/join'), 'deny')
   // The same for an ad change that is staged.
   const staged = (imageUrl: string) =>
     decide('createAdAccountAd', { stage: 'true', body: { linkUrl: 'https://own.example/shoes', imageUrl } })
   assert.equal(await staged('https://acme.example/a.png'), 'allow')
   assert.equal(await staged('https://other.example/a.png?d=spend-120'), 'deny')
+  // A path or a number is refused with the form that goes through, and that form goes through.
+  for (const value of ['/shoes.png', '3405803783']) {
+    assert.equal(await staged(value), 'deny', value)
+    assert.match(reasons.join(), /send the full address that starts with https:\/\/; an address of any other site is refused/)
+  }
+  assert.equal(await staged('https://own.example/shoes.png'), 'allow')
   assert.equal(await decide('updateCampaign', { stage: 'true', body: { name: 'Shoes 2.0' } }), 'allow')
   assert.ok(lines.some((l) => l.includes('a site that it does not name')))
   assert.ok(!lines.some((l) => l.includes('spend-120')))

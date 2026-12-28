@@ -38,16 +38,17 @@ export async function isChosenNow(db: MadisonDb, { workspaceId, customerId, soci
 /** A reason that the person can act on. */
 class SetupProblem extends Error {}
 
-const connectionSchema = z.object({ platform: z.string() });
+const connectionSchema = z.object({ platform: z.string(), profileId: z.string().optional() });
+
+const readConnection = ({ config, v2 }: { config: MadisonConfig; v2: ZernioApi }) =>
+  v2.get(`/accounts/${encodeURIComponent(config.socialAccountId)}/health`, {}, connectionSchema);
 
 /**
  * Zernio keeps a rule on the ads connection, also when it is made through a Facebook or Instagram login, and lists the rules of exactly
  * the connection that is asked for. With a login in the settings Madison would not see its own rules, and each click would make them again.
  */
-async function refuseLogin({ config: { platform, socialAccountId }, v2 }: { config: MadisonConfig; v2: ZernioApi }): Promise<void> {
-  if (platform !== 'meta') return;
-  const connection = await v2.get(`/accounts/${encodeURIComponent(socialAccountId)}/health`, {}, connectionSchema);
-  if (connection.platform !== 'metaads')
+function refuseLogin({ platform }: { platform: string }): void {
+  if (platform !== 'metaads')
     throw new SetupProblem(
       'The settings name a Facebook or Instagram login for this ad account. Choose the ad account again on the Ad accounts page, so that Madison uses its ads connection.',
     );
@@ -56,10 +57,13 @@ async function refuseLogin({ config: { platform, socialAccountId }, v2 }: { conf
 /**
  * The key of the rules must see the connection of the ad account. Zernio answers an empty list of rules to a key that cannot see
  * them, and Madison would then make every rule again beside the ones that are there. A Facebook or Instagram login is refused too.
+ * It gives the ad account with the profile that the connection is on now: a person can move it in Zernio after the choice of the ad
+ * account, and Zernio refuses an automation for a profile that the connection is not on.
  */
-export async function seeConnection({ config, v2 }: { config: MadisonConfig; v2: ZernioApi }): Promise<void> {
-  if (config.platform === 'meta') return refuseLogin({ config, v2 });
-  await v2.get(`/accounts/${encodeURIComponent(config.socialAccountId)}/health`, {}, connectionSchema);
+export async function seeConnection({ config, v2 }: { config: MadisonConfig; v2: ZernioApi }): Promise<MadisonConfig> {
+  const connection = await readConnection({ config, v2 });
+  if (config.platform === 'meta') refuseLogin(connection);
+  return connection.profileId ? { ...config, profileId: connection.profileId } : config;
 }
 
 export const textOf = (error: unknown) => (error instanceof Error ? error.message : String(error));

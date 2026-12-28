@@ -59,10 +59,9 @@ function ModelRow({ keys }: { keys: CloudKeys }) {
 }
 
 function AdsRow({ connection, canChange }: { connection: AdsConnection; canChange: boolean }) {
-  const { platform, customerId, adAccountName, name, state, checking } = connection;
+  const { platform, customerId, adAccountName, name, checking } = connection;
   // The pill says the state, and the button beside it what to do.
-  const known = state === 'not_found' ? { ...adsText(connection), label: 'Not found' } : adsText(connection);
-  const text = checking ? ZERNIO_CHECKING : known;
+  const text = checking ? ZERNIO_CHECKING : adsText(connection);
   return (
     <ConnectionRow
       icon={<PlatformTile platform={MADISON_PLATFORM_ICONS[platform]} />}

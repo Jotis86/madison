@@ -37,7 +37,7 @@ import { ZERNIO_IDENTITY_SCOPES, ZERNIO_LOGIN_SCOPES } from '@madison/core/madis
 import { type CloudZernio, cloudZernio, joinTokenOf, ZERNIO_PROVIDER_ID } from './cloud-zernio';
 import type { CloudAuthConfig } from './config';
 import { isKnownBrowser } from './known-browser';
-import { sharedAuthOptions } from './madison-auth';
+import { keepLandings, sharedAuthOptions, SIGN_IN_START } from './madison-auth';
 import {
   ACCOUNT_NOT_LINKED,
   DISPOSABLE_EMAIL,
@@ -59,8 +59,6 @@ import type { EmailRule } from './staff';
 
 /** Who the person is, and nothing more: no Drive, no Gmail, no offline access. */
 const GOOGLE_SCOPES = ['openid', 'email', 'profile'];
-/** The one endpoint that starts a sign-in. Turnstile guards it, so no sign-in or sign-up starts without a human check. */
-const SIGN_IN_START = '/sign-in/social';
 /**
  * How long a started sign-in waits for the person to come back, in the browser and in the database: a person who makes an account at the
  * provider first confirms an email there. better-auth's own times are 5 and 10 minutes, and only the first is a setting.
@@ -260,6 +258,7 @@ const onlyThePagesSignIn = ({
     if (ctx.path !== SIGN_IN_START) return;
     const body = (ctx.body ?? {}) as Record<string, unknown>;
     if (Object.keys(body).some((field) => !SIGN_IN_FIELDS.has(field))) throw badStart();
+    keepLandings(body, ctx.context.baseURL);
     const { invite, join } = dataOfStart(body.additionalData);
     if (join) {
       if (!zernio || body.provider !== 'google') throw badStart();
@@ -486,6 +485,7 @@ export function createCloudAuth(
       captcha({
         provider: 'cloudflare-turnstile',
         secretKey: config.turnstileSecretKey,
+        // No sign-in or sign-up starts without a human check.
         endpoints: [SIGN_IN_START],
         // A token of this page's widget only: not one of another site's widget, nor of another action.
         expectedAction: TURNSTILE_ACTION,

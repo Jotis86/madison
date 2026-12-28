@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { toast } from '@/components/ui/sonner';
 import { ErrorMark } from '@/components/ui/marks';
+import { withUnseenShown } from '@/libs/unseen-signs';
 import { MADISON_QUERY_KEY } from '../paged-list';
 import { RULES_ON_KEY } from '../settings/cloud-keys-api';
 import { stopAutomaticRules } from './rules-api';
@@ -45,7 +46,7 @@ export const WhatIsLeft = ({ stopped, failed, unsure, error }: Left) => (
         {failed.map((name, index) => (
           // oxlint-disable-next-line react/no-array-index-key -- two rules can have the same name
           <span key={index} className="block">
-            {name}
+            {withUnseenShown(name)}
           </span>
         ))}
       </span>
@@ -75,8 +76,11 @@ export function useStop({ onStopped, refresh }: { onStopped?: (stopped: string[]
   return { stop, left, forget: () => setLeft(null) };
 }
 
-/** The one switch that pauses every rule that changes ads without asking. It stays on the page when the list cannot be read. */
-export function StopAutomatic({ refresh }: { refresh: () => Promise<unknown> }) {
+/**
+ * The one switch that pauses every rule that changes ads without asking. `needed`: there is one, or there can be one that Madison could not
+ * read. An open question stays without it: the list is read again after a stop, and rules can still be on.
+ */
+export function StopAutomatic({ needed, refresh }: { needed: boolean; refresh: () => Promise<unknown> }) {
   const [asking, setAsking] = useState(false);
   const { stop, left, forget } = useStop({
     refresh,
@@ -87,16 +91,18 @@ export function StopAutomatic({ refresh }: { refresh: () => Promise<unknown> }) 
   });
   return (
     <>
-      <Button
-        size="sm"
-        variant="outline"
-        onClick={() => {
-          forget();
-          setAsking(true);
-        }}
-      >
-        Stop all automatic rules
-      </Button>
+      {needed || asking ? (
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => {
+            forget();
+            setAsking(true);
+          }}
+        >
+          Stop all automatic rules
+        </Button>
+      ) : null}
       <ConfirmDialog
         open={asking}
         onOpenChange={(open) => {

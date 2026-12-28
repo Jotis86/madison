@@ -7,6 +7,7 @@ import type { SetupAnswer } from '@madison/core/madison';
 import { MADISON_QUERY_KEY } from '../paged-list';
 import { BrainStep } from './BrainStep';
 import { zipFolder } from '../brain/folder-zip';
+import { ViewerProvider } from '@/libs/auth/viewer';
 
 vi.mock('next/navigation', () => ({ usePathname: () => '/', useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }) }));
 
@@ -14,10 +15,13 @@ const SESSION = '652f1c2e9b1e8a0012345678';
 const fetchMock = vi.fn<typeof fetch>();
 let starter: boolean;
 let runStatus: string;
+const DIFF = '--- /dev/null\n+++ b/a.md\n@@ -0,0 +1,1 @@\n+Acme sells bikes';
 /** A Publish of the set on screen. */
 const SEEN_SET = { decision: 'approve', seen: { version: 'm1', files: {} } };
 /** The brain files the run staged, as the Brain step's route gives them. */
 let staged: { path: string; status: string; additions: number; deletions: number; diff: string }[];
+/** Whether the server has the changes of the files, or only their paths. */
+let diffs: boolean;
 let decisions: unknown[];
 /** The refusal of the next publish without `seen`: a file changed in the brain meanwhile. */
 let conflict: { version: string; files: object[] } | null;
@@ -51,10 +55,12 @@ const setup = (over: Partial<SetupAnswer> = {}): SetupAnswer => ({
 });
 /** The answer of the server with a website run that it keeps. */
 const withRun = () => setup({ story: { steps: [], current: 'brain', brainRun: SESSION } });
-const open = (answer = setup(), client = new QueryClient()) =>
+const open = (answer = setup(), client = new QueryClient(), userId = 'ana') =>
   render(
     <QueryClientProvider client={client}>
-      <BrainStep setup={answer} onBuild={onBuild} onPublished={onPublished} onModel={onModel} />
+      <ViewerProvider userId={userId}>
+        <BrainStep setup={answer} onBuild={onBuild} onPublished={onPublished} onModel={onModel} />
+      </ViewerProvider>
     </QueryClientProvider>,
   );
 /** The body of the step: the choice of Import or a website. */
@@ -64,6 +70,7 @@ beforeEach(() => {
   starter = true;
   runStatus = 'running';
   staged = [];
+  diffs = true;
   decisions = [];
   conflict = null;
   started = [];
@@ -91,7 +98,7 @@ beforeEach(() => {
       agains += 1;
       return again();
     }
-    if (url === `/api/setup/brain/${SESSION}`) return Response.json({ status: runStatus, staged, version: 'm1', end });
+    if (url === `/api/setup/brain/${SESSION}`) return Response.json({ status: runStatus, staged, version: 'm1', diffs, end });
     if (url === `/api/chat/sessions/${SESSION}/staged`) {
       const decision = JSON.parse(String(init?.body)) as { seen: { files: object } };
       decisions.push(decision);
@@ -160,7 +167,7 @@ describe('the Brain step of the set-up', () => {
 
   it('shows a file that changed in the brain meanwhile, and publishes over the version the person saw', async () => {
     runStatus = 'idle';
-    staged = [{ path: 'CLAUDE.md', status: 'modified', additions: 1, deletions: 1, diff: '' }];
+    staged = [{ path: 'CLAUDE.md', status: 'modified', additions: 1, deletions: 1, diff: DIFF }];
     const diff = '--- a/CLAUDE.md\n+++ b/CLAUDE.md\n@@ -1,1 +1,1 @@\n-theirs\n+mine';
     conflict = { version: 'm1', files: [{ ...staged[0], diff, now: 'e2', whole: true }] };
     open(withRun());
@@ -186,11 +193,98 @@ describe('the Brain step of the set-up', () => {
     expect(list.getByText('Acme sells bikes')).toBeTruthy();
   });
 
+  it('gives the file name a place of its own in the row, and reads the path in one piece', async () => {
+    runStatus = 'idle';
+    const row = (path: string) => ({ path, status: 'added', additions: 1, deletions: 0, diff: DIFF });
+    staged = ['CLAUDE.md', 'knowledge/business/company.md'].map(row);
+    open(withRun());
+    const list = within(await screen.findByRole('list', { name: 'Brain files to publish' }));
+    const parts = (path: string) =>
+      [...list.getByTitle(path).children].map((part) => [part.textContent, part.classList.contains('shrink-0')]);
+    expect(parts('knowledge/business/company.md')).toEqual([
+      ['knowledge/business', false],
+      ['/company.md', true],
+    ]);
+    expect(parts('CLAUDE.md')).toEqual([['CLAUDE.md', true]]);
+    expect(list.getByRole('button', { name: /^knowledge\/business\/company\.md ?Added/ })).toBeTruthy();
+  });
+
+  it('says in the closed row of a changed file that no line of it changed, and nothing of an empty file that is new or goes', async () => {
+    runStatus = 'idle';
+    const row = (path: string, status: string, diff: string) => ({ path, status, additions: 0, deletions: 0, diff });
+    staged = [
+      row('knowledge/end.md', 'modified', '--- a/x\n+++ b/x'),
+      row('knowledge/new.md', 'added', '--- /dev/null\n+++ b/x'),
+      row('knowledge/gone.md', 'deleted', '--- a/x\n+++ /dev/null'),
+      row('knowledge/mode.md', 'modified', 'diff --git a/x b/x\nold mode 100644\nnew mode 100755\n'),
+    ];
+    open(withRun());
+    const rows = within(await screen.findByRole('list', { name: 'Brain files to publish' })).getAllByRole('listitem');
+    expect(rows.map((one) => one.querySelector('p')?.textContent ?? null)).toEqual([
+      'The two differ only in the end of the last line, or in characters that do not show.',
+      null,
+      null,
+      null,
+    ]);
+  });
+
+  it('says in the closed row when the text of a file is not here, or not all of it', async () => {
+    runStatus = 'idle';
+    const row = (name: string, diff: string) => ({ path: `knowledge/${name}.md`, status: 'added', additions: 1, deletions: 0, diff });
+    const git = 'diff --git a/a.md b/a.md\nnew file mode 100644\n--- /dev/null\n+++ b/a.md\n@@ -0,0 +1 @@\n+x\n';
+    staged = [
+      row('whole', DIFF),
+      row('git', git),
+      row('empty', '--- /dev/null\n+++ b/a.md'),
+      row('cut', `${DIFF}\n… (truncated)`),
+      row('sign', `${DIFF}\n+… (truncated)`),
+      row('big', 'File knowledge/big.md added: too big to show a diff'),
+      row('binary', 'diff --git a/a.md b/a.md\nBinary files /dev/null and b/a.md differ\n'),
+      row('same', ''),
+    ];
+    open(withRun());
+    const rows = within(await screen.findByRole('list', { name: 'Brain files to publish' })).getAllByRole('listitem');
+    const first = 'Only the first part of the change is shown here.';
+    const none = 'This file is too big, or not text, so the change is not shown here.';
+    const same = 'Your version is the same as the file in the brain now.';
+    expect(rows.map((one) => [first, none, same].find((note) => one.textContent!.includes(note)) ?? null)).toEqual([
+      null,
+      null,
+      null,
+      first,
+      null,
+      none,
+      none,
+      same,
+    ]);
+  });
+
+  it('offers no Publish while only the paths of the files are here, and looks again on Retry', async () => {
+    runStatus = 'idle';
+    diffs = false;
+    staged = [{ path: 'CLAUDE.md', status: 'added', additions: 0, deletions: 0, diff: '' }];
+    open(withRun());
+    expect(await screen.findByText('The text of these files did not load.')).toBeTruthy();
+    expect(screen.getByText('Madison wrote 1 brain file.')).toBeTruthy();
+    expect(screen.getByRole('list', { name: 'Brain files to publish' }).textContent).toBe('CLAUDE.mdnew');
+    expect(screen.queryByRole('button', { name: /Publish/ })).toBeNull();
+    // The way on, the chat and a new start stay.
+    expect(onBuild).toHaveBeenLastCalledWith('files');
+    expect(screen.getByRole('link', { name: 'Open the chat' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Start over' })).toBeTruthy();
+    diffs = true;
+    staged = [{ path: 'CLAUDE.md', status: 'added', additions: 1, deletions: 0, diff: DIFF }];
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Publish to the brain' }));
+    expect(screen.queryByText('The text of these files did not load.')).toBeNull();
+    await vi.waitFor(() => expect(decisions).toEqual([SEEN_SET]));
+  });
+
   it('shows the files the run wrote, and publishes them here in one click: the step is then done', async () => {
     runStatus = 'idle';
     staged = [
-      { path: 'CLAUDE.md', status: 'modified', additions: 3, deletions: 1, diff: '' },
-      { path: 'knowledge/business/company.md', status: 'added', additions: 20, deletions: 0, diff: '' },
+      { path: 'CLAUDE.md', status: 'modified', additions: 3, deletions: 1, diff: DIFF },
+      { path: 'knowledge/business/company.md', status: 'added', additions: 20, deletions: 0, diff: DIFF },
     ];
     // What the Brain page read before, in the same visit.
     const client = new QueryClient();
@@ -206,7 +300,7 @@ describe('the Brain step of the set-up', () => {
       within(list)
         .getAllByRole('listitem')
         .map((item) => item.textContent),
-    ).toEqual(['CLAUDE.mdchanged', 'knowledge/business/company.mdnew']);
+    ).toEqual(['CLAUDE.mdModified+3 −1', 'knowledge/business/company.mdAdded+20 −0']);
     const reads = fetchMock.mock.calls.filter(([input]) => input === '/api/brain').length;
     fireEvent.click(screen.getByRole('button', { name: 'Publish to the brain' }));
     expect(onBuild).toHaveBeenLastCalledWith('files');
@@ -221,7 +315,7 @@ describe('the Brain step of the set-up', () => {
   it('a slow read of the brain after a publish ends the wait: the poll of the run does not start it again', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     runStatus = 'idle';
-    staged = [{ path: 'knowledge/a.md', status: 'added', additions: 1, deletions: 0, diff: '' }];
+    staged = [{ path: 'knowledge/a.md', status: 'added', additions: 1, deletions: 0, diff: DIFF }];
     open(withRun());
     const publish = await screen.findByRole('button', { name: 'Publish to the brain' });
     const usual = fetchMock.getMockImplementation()!;
@@ -240,7 +334,7 @@ describe('the Brain step of the set-up', () => {
 
   it('a publish with no answer is not called failed, and the page looks again', async () => {
     runStatus = 'idle';
-    staged = [{ path: 'knowledge/a.md', status: 'added', additions: 1, deletions: 0, diff: '' }];
+    staged = [{ path: 'knowledge/a.md', status: 'added', additions: 1, deletions: 0, diff: DIFF }];
     open(withRun());
     const publish = await screen.findByRole('button', { name: 'Publish to the brain' });
     const usual = fetchMock.getMockImplementation()!;
@@ -259,7 +353,7 @@ describe('the Brain step of the set-up', () => {
   it('does not offer to publish again when the server had no answer in time: the publish can still be done', async () => {
     const error = 'Madison did not answer. Check that she runs, and try again.';
     runStatus = 'idle';
-    staged = [{ path: 'knowledge/a.md', status: 'added', additions: 1, deletions: 0, diff: '' }];
+    staged = [{ path: 'knowledge/a.md', status: 'added', additions: 1, deletions: 0, diff: DIFF }];
     open(withRun());
     const publish = await screen.findByRole('button', { name: 'Publish to the brain' });
     const usual = fetchMock.getMockImplementation()!;
@@ -281,18 +375,18 @@ describe('the Brain step of the set-up', () => {
   it('says why a publish failed, keeps the files, and offers to publish them again', async () => {
     let refusal: object = { error: 'A brain file changed since Madison read it. Ask Madison to build it again.' };
     runStatus = 'idle';
-    staged = [{ path: 'knowledge/a.md', status: 'added', additions: 1, deletions: 0, diff: '' }];
+    staged = [{ path: 'knowledge/a.md', status: 'added', additions: 1, deletions: 0, diff: DIFF }];
     fetchMock.mockImplementation(async (input) => {
       const url = String(input);
       if (url === '/api/brain') return Response.json({ starter: true, nodes: [], edges: [] });
-      if (url === `/api/setup/brain/${SESSION}`) return Response.json({ status: 'idle', staged });
+      if (url === `/api/setup/brain/${SESSION}`) return Response.json({ status: 'idle', staged, diffs });
       return Response.json(refusal, { status: 409 });
     });
     open(withRun());
     fireEvent.click(await screen.findByRole('button', { name: 'Publish to the brain' }));
     expect(await screen.findByText('A brain file changed since Madison read it. Ask Madison to build it again.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Publish to the brain' })).toBeNull();
-    expect(screen.getByText('knowledge/a.md')).toBeTruthy();
+    expect(screen.getByTitle('knowledge/a.md')).toBeTruthy();
     refusal = { error: 'Only an owner can publish.' };
     fireEvent.click(screen.getByRole('button', { name: 'Publish again' }));
     expect(await screen.findByText('Only an owner can publish.')).toBeTruthy();
@@ -389,7 +483,7 @@ describe('the Brain step of the set-up', () => {
 
   it('a run that failed after it wrote files says it too, and the files can still be published', async () => {
     failedRun();
-    staged = [{ path: 'knowledge/a.md', status: 'added', additions: 1, deletions: 0, diff: '' }];
+    staged = [{ path: 'knowledge/a.md', status: 'added', additions: 1, deletions: 0, diff: DIFF }];
     open(withRun());
     expect(await screen.findByText('Madison could not finish your brain.')).toBeTruthy();
     expect(screen.getByText(REASON)).toBeTruthy();
@@ -441,6 +535,11 @@ describe('the Brain step of the set-up', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Start over' }));
     await step();
     expect(website()).toBe('danibikes.com');
+    cleanup();
+    // Another person signs in in this tab.
+    open(setup(), new QueryClient(), 'ben');
+    await step();
+    expect(website()).toBe('');
   });
 
   it('in the cloud asks for no key: the step before has it', async () => {

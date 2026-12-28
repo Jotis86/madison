@@ -13,32 +13,42 @@ const namesOf = (platforms: readonly MadisonPlatform[]) => platforms.map((platfo
 
 /**
  * What an empty list of problems means: nothing is wrong (`checked`), nothing on the platforms that are checked (`only`), or nothing yet.
- * `soFar`: the daily alerts of one of them were not judged yet, so nothing says that all is fine.
+ * `soFar`: nothing says that all is fine, because some alerts of one of them were not judged yet (`waits`), or it has no daily report.
  */
 export interface Empty {
   checked: boolean;
   only: string | null;
   soFar?: boolean;
+  waits?: boolean;
 }
 
 export function emptyOf({ status: { unwatched, firstCheck }, accounts }: Pick<FeedResponse, 'status' | 'accounts'>): Empty {
-  const waits = notChecked(accounts).length > 0;
-  const checked = unwatched?.checked ?? (waits ? accounts.flatMap((one) => (one.firstCheck === 'done' ? [one.platform] : [])) : []);
-  const soFar = accounts.some((one) => one.dailyWaits && one.firstCheck === 'done' && !unwatched?.platforms.includes(one.platform));
-  return { checked: firstCheck === 'done' && !unwatched && !waits, only: checked.length > 0 ? namesOf(checked) : null, soFar };
+  const some = notChecked(accounts).length > 0;
+  const read = accounts.filter((one) => one.firstCheck === 'done' && !one.notJudged).map(({ platform }) => platform);
+  const checked = unwatched ? unwatched.checked.filter((platform) => read.includes(platform)) : some ? read : [];
+  const done = accounts.filter((one) => one.firstCheck === 'done' && !unwatched?.platforms.includes(one.platform));
+  const waits = done.some(({ dailyWaits }) => dailyWaits);
+  return {
+    checked: firstCheck === 'done' && !unwatched && !some,
+    only: checked.length > 0 ? namesOf(checked) : null,
+    soFar: waits || done.some(({ message }) => message?.kind === 'no-report'),
+    waits,
+  };
 }
 
-/** The ad accounts that no check has read well yet: their empty lists say nothing. */
+/** The ad accounts that no check has read well, or whose last one read nothing: their empty lists say nothing. */
 const notChecked = (accounts: FeedResponse['accounts']) =>
-  accounts.filter(({ firstCheck }) => firstCheck !== 'done' && firstCheck !== 'off');
+  accounts.filter(({ firstCheck, notJudged }) => (firstCheck !== 'done' || notJudged) && firstCheck !== 'off');
 
 /** What to say about the ad accounts with no good check while another one has one; `next`: when the next check is. */
 export function notCheckedText({ accounts, next }: { accounts: FeedResponse['accounts']; next: string | null }): string | null {
-  const [one] = notChecked(accounts);
+  // The message of the ad account says why.
+  const [one] = notChecked(accounts).filter(({ message }) => !message);
   if (!one) return null;
   const name = MADISON_PLATFORM_LABELS[one.platform];
   if (one.firstCheck === 'running') return `The check of ${name} is running.`;
-  const text = one.firstCheck === 'failed' ? `The check of ${name} did not finish.` : `Madison has not checked ${name} yet.`;
+  const text =
+    one.firstCheck === 'failed' || one.notJudged ? `The check of ${name} did not finish.` : `Madison has not checked ${name} yet.`;
   return `${text} ${next ?? 'Run a check in Runs.'}`;
 }
 

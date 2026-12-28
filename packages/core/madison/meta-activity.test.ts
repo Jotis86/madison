@@ -14,7 +14,7 @@ const objects: MetaObjects = {
   adSetNames: new Map([['700', 'Audience A']]),
   campaignNames: new Map([
     ['500', 'Spring'],
-    ['501', 'Campaign B [QA test 2]'],
+    ['501', 'zz-test-2'],
   ]),
 };
 const row = (overrides: Partial<MetaActivityRow>): MetaActivityRow => ({
@@ -90,13 +90,30 @@ describe('metaChangeEvent', () => {
     );
   });
 
-  it.each([['zz-test-1 cbo'], ['zz-test - Ad Set'], ['Campaign B [QA test 2]']])('takes %s for a test', (object_name) => {
-    expect(event({ object_name, extra_data: '{}' }).change.activity?.automated).toBe(true);
+  /** A budget of a campaign with this name, changed by a person: whether it counts as a test, and who made it. */
+  const budgetOf = (object_name: string) => {
+    const { actor, change, severity } = event({
+      event_type: 'update_campaign_budget',
+      object_type: 'CAMPAIGN_GROUP',
+      object_id: '500',
+      object_name,
+      extra_data: '{}',
+    });
+    const automated = change.activity?.automated;
+    return { automated, severity, origin: changeOrigin({ actor, client: change.client, automated }) };
+  };
+
+  it.each([['zz-test'], ['zz-test-1 cbo'], ['zz-test - Ad Set'], ['ZZ-Test']])('takes %s for a test', (name) => {
+    expect(budgetOf(name)).toMatchObject({ automated: true, origin: 'automation' });
   });
 
-  it('does not mistake a name that holds the letters for a test', () => {
-    expect(event({ object_name: 'Qanat Tours // Spain', extra_data: '{}' }).change.activity?.automated).toBe(false);
-  });
+  it.each([['QA - Doha - Search'], ['Campaign B [QA test 2]'], ['Jazz-Festival'], ['Buzz - zz-1'], [' zz-1'], ['zz_1'], ['zz top']])(
+    'shows a change of %s and has it reviewed',
+    (name) => {
+      // The list leaves out the changes of `automation`, and the review reads those of `staff`.
+      expect(budgetOf(name)).toEqual({ automated: false, severity: 'warn', origin: 'staff' });
+    },
+  );
 
   it('takes an ad set under a test campaign for a test, whatever it is called', () => {
     expect(
@@ -154,6 +171,59 @@ describe('metaChangeEvent', () => {
         extra_data: '{"old_value":5000,"new_value":null,"currency":"EUR","type":"payment_amount"}',
       }).change.old,
     ).toEqual({ spendCap: '€50.00' });
+  });
+
+  const amount = (currency: string, value: number) => ({ type: 'payment_amount', currency, new_value: value });
+  const digits = (text: unknown) => String(text).replace(/[^0-9.]/g, '');
+
+  it.each(['CLP', 'COP', 'CRC', 'HUF', 'ISK', 'IDR', 'JPY', 'KRW', 'PYG', 'TWD', 'VND'])(
+    'reads an amount in %s in whole units',
+    (currency) => {
+      const { change } = event({
+        event_type: 'create_campaign_group',
+        object_type: 'CAMPAIGN_GROUP',
+        object_id: '500',
+        extra_data: JSON.stringify({ new_value: amount(currency, 5000), type: 'composite_data' }),
+      });
+      expect(Number(digits(change.new?.budget))).toBe(5000);
+    },
+  );
+
+  // KWD has three decimals, and Meta counts it in hundredths too.
+  it.each(['EUR', 'USD', 'BRL', 'INR', 'KWD'])('reads an amount in %s in hundredths', (currency) => {
+    const { change } = event({
+      event_type: 'create_campaign_group',
+      object_type: 'CAMPAIGN_GROUP',
+      object_id: '500',
+      extra_data: JSON.stringify({ new_value: amount(currency, 5000), type: 'composite_data' }),
+    });
+    expect(Number(digits(change.new?.budget))).toBe(50);
+  });
+
+  it('reads a budget, a spending limit and a bid in yen as Meta gives them', () => {
+    const budget = event({
+      event_type: 'update_ad_set_budget',
+      object_type: 'CAMPAIGN',
+      object_id: '700',
+      extra_data:
+        '{"old_value":{"type":"payment_amount","currency":"JPY","old_value":1000,"additional_value":""},"new_value":{"type":"payment_amount","currency":"JPY","new_value":5000,"additional_value":"Per day"},"type":"composite_data"}',
+    });
+    expect(describeChange(budget.change)).toEqual([{ label: 'budget', from: 'JP¥1,000', to: 'JP¥5,000 per day' }]);
+    const cap = event({
+      event_type: 'update_campaign_group_spend_cap',
+      object_type: 'CAMPAIGN_GROUP',
+      object_id: '500',
+      extra_data: '{"old_value":5000,"new_value":null,"currency":"JPY","type":"payment_amount"}',
+    });
+    expect(cap.change.old).toEqual({ spendCap: 'JP¥5,000' });
+    const bid = event({
+      event_type: 'update_ad_set_bid_strategy',
+      object_type: 'CAMPAIGN',
+      object_id: '700',
+      extra_data:
+        '{"old_value":null,"new_value":"COST_CAP","additional_value":{"old_value":null,"new_value":1000,"currency":"JPY","type":"payment_amount"},"type":"bid_type"}',
+    });
+    expect(bid.change.new).toEqual({ bidStrategy: 'COST_CAP', bidAmount: 'JP¥1,000' });
   });
 
   it('reads targeting line by line', () => {

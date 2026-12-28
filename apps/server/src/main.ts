@@ -30,6 +30,7 @@ import { type Config, envFilePath, loadEnvFile, readConfig, zernioKeyNote } from
 import { selfHosted } from './features.ts'
 import { childEnv } from './guard.ts'
 import { JobRunner } from './jobs.ts'
+import { log } from './log-line.ts'
 import { createLoginWatch, readClaudeCode, readSetup } from './login.ts'
 import { PROXY_PATH } from './mcp-proxy.ts'
 import { ModelChoiceWatch, type Provider, RUNTIME_PROVIDERS } from './model-choice.ts'
@@ -40,8 +41,6 @@ import { storedAnthropicKey, storedZernioKey } from './zernio-key.ts'
 import { Store } from './store.ts'
 import { ruleDraftWriter } from './rule-draft.ts'
 import { titleWriter } from './titles.ts'
-
-const log = (msg: string) => console.log(`${new Date().toISOString()} ${msg}`)
 
 loadEnvFile()
 let cfg: Config

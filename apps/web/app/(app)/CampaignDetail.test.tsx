@@ -1,13 +1,17 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { CampaignDetail as CampaignDetailData, Problem } from '@madison/core/madison';
-import { CampaignDetail } from './CampaignDetail';
-import { AdsDashboardProvider } from './platform';
+import { CampaignDetail, CampaignDetailPanel } from './CampaignDetail';
+import { AdsDashboardProvider, PlatformProvider, type PlatformView } from './platform';
 
 beforeEach(() => vi.stubEnv('TZ', 'Europe/Madrid'));
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
 
 const problem = (overrides: Partial<Problem> = {}): Problem => ({
   platform: 'google',
@@ -132,4 +136,51 @@ describe('CampaignDetail', () => {
 
     expect(screen.getByText('Campaign c1')).toBeTruthy();
   });
+});
+
+describe('CampaignDetailPanel', () => {
+  /** Opens a campaign and saves a note; gives the method and the address of each request, as the browser sends them. */
+  async function requests(campaignId: string, platform: PlatformView): Promise<string[]> {
+    const sent: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const { origin, pathname, search } = new URL(url, 'https://m.example');
+        expect(origin).toBe('https://m.example');
+        sent.push(`${init?.method ?? 'GET'} ${pathname}${search}`);
+        return Response.json(init?.method === 'PATCH' ? { notes: detail().notes } : detail({ campaignId }));
+      }),
+    );
+    const { unmount } = render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <PlatformProvider value={platform}>
+          <CampaignDetailPanel campaignId={campaignId} checks={[]} onOpenSignals={() => {}} />
+        </PlatformProvider>
+      </QueryClientProvider>,
+    );
+    await userEvent.type(await screen.findByRole('textbox'), 'Paused on purpose');
+    await userEvent.click(screen.getByRole('button', { name: /save/i }));
+    await waitFor(() => expect(sent.some((one) => one.startsWith('PATCH'))).toBe(true));
+    unmount();
+    return sent.slice(0, 2);
+  }
+
+  it('reads a campaign and saves its note at the address of its id, on Google and on Meta', async () => {
+    expect(await requests('21034567890', 'google')).toEqual([
+      'GET /api/campaigns/21034567890?platform=google',
+      'PATCH /api/campaigns/21034567890/note',
+    ]);
+    expect(await requests('1202', 'meta')).toEqual(['GET /api/campaigns/1202?platform=meta', 'PATCH /api/campaigns/1202/note']);
+    expect((await requests('21034567890', 'all'))[0]).toBe('GET /api/campaigns/21034567890');
+  });
+
+  it.each(['../feed', '1/../../brain/export', '1?platform=meta', '1#x', 'a b%2Fc'])(
+    'keeps an odd id one part of the address: %s',
+    async (id) => {
+      expect(await requests(id, 'google')).toEqual([
+        `GET /api/campaigns/${encodeURIComponent(id)}?platform=google`,
+        `PATCH /api/campaigns/${encodeURIComponent(id)}/note`,
+      ]);
+    },
+  );
 });

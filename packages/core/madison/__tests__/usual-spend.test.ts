@@ -49,7 +49,7 @@ describe('usualSpendOf', () => {
   });
 
   it('is not known when the network had more rows than one read takes', () => {
-    const economics = { daily: days(1, 30, 40), partial: true };
+    const economics = { daily: days(1, 30, 40), missing: { from: '2026-08-01', to: '2026-08-10' } };
     expect(usualSpendOf({ economics, inventory: [row('c1')], today: TODAY })).toBeNull();
   });
 

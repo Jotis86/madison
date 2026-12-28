@@ -157,6 +157,20 @@ describe('the Ad accounts page', () => {
     const shown = await row('Google Ads');
     expect((await shown.findByText('Monitored')).nextSibling?.textContent).toBe(monitored);
   });
+  it('leads on from a removed connection with Connect, and says that the checks are stopped, then that they start soon', async () => {
+    details = [detail({ stopped: true })];
+    setup = { zernio: 'connected', ads: [google({ state: 'not_found' }), ad('meta')] };
+    open();
+    const shown = await row('Google Ads');
+    expect(shown.getByText('Not connected')).toBeTruthy();
+    expect(shown.getByText('Madison no longer finds this connection in Zernio.')).toBeTruthy();
+    expect(await shown.findByText('Stopped')).toBeTruthy();
+    expect(buttons(shown)).toEqual(['Connect Google Ads', 'More for Google Ads']);
+    cleanup();
+    setup = { zernio: 'connected', ads: [google({ state: 'connected' }), ad('meta')] };
+    open();
+    expect(await (await row('Google Ads')).findByText('Starts soon')).toBeTruthy();
+  });
   it('keeps the last facts beside the error when a later read of them fails', async () => {
     const client = open();
     expect(await screen.findByText('Europe/Madrid')).toBeTruthy();

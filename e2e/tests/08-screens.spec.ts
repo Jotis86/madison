@@ -116,11 +116,12 @@ test('set-up: the first view, the picker, the ad account chosen, and each step o
 
 test('Monitoring of a new workspace, with no problem found so far', async () => {
   await page.goto('/');
-  // The first check, which the end of the set-up started, may still run.
+  // The first check, which the end of the set-up started, may still run. The fake Zernio has no runs of an alert, so the check of Google Ads
+  // reads none, and the page says so.
   await expect(
     page.getByRole('heading', {
       level: 1,
-      name: /^(No open problems( so far)?|Madison has not checked your ads yet|Your first check did not finish)$/,
+      name: /^(No open problems( on Meta Ads)?( so far)?|Madison has not checked your ads yet|Your first check did not finish)$/,
     }),
   ).toBeVisible({ timeout: 120_000 });
   await page.waitForLoadState('networkidle');
@@ -332,19 +333,20 @@ test('Monitoring with one problem, and with none', async () => {
   await shot(page, 'monitoring-signals-one-check', { whole: true });
 
   clearProblems();
+  // Without a check that judged the alerts, an empty list says nothing.
+  for (const customer of [CUSTOMER, META_CUSTOMER]) seedChecks('ran', customer);
   await page.goto('/');
-  await expect(
-    page.getByRole('heading', { level: 1, name: /^(No open problems( so far)?|Madison has not checked your ads yet)$/ }),
-  ).toBeVisible({
+  await expect(page.getByRole('heading', { level: 1, name: /^No open problems( on Meta Ads)?( so far)?$/ })).toBeVisible({
     timeout: 60_000,
   });
   await expect(page.getByRole('button', { name: SEVERITY_BUTTON })).toHaveCount(0);
   await page.waitForLoadState('networkidle');
   await shot(page, 'monitoring-no-problem');
   await page.getByRole('tab', { name: 'Signals' }).click();
-  await expect(page.getByText(/^No open problems( so far\.)?$/).last()).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText(/^No open problems( on Meta Ads)?( so far)?\.?$/).last()).toBeVisible({ timeout: 60_000 });
   await expect(chart).toHaveCount(0);
   await shot(page, 'monitoring-signals-none', { whole: true });
+  clearSeededChecks();
 });
 
 test('Monitoring, when the checks of one ad account did not run, and of both', async () => {
@@ -704,6 +706,119 @@ test("Brain > Map: the text of one of Madison's own files", async () => {
   });
   await shot(page, 'brain-text');
   await page.keyboard.press('Escape');
+});
+
+/** A made-up bike shop: 36 texts and 4 jobs, 5,000 pictures of which the page about gravel bikes uses 67, and a link to a picture that is gone. */
+function brainOfPictures() {
+  const node = (id: string, kind: string, title: string, group: string) => ({
+    id,
+    kind,
+    title,
+    description: '',
+    group,
+    ref: id,
+    bytes: 1800,
+    updated: '2026-12-20',
+    lastCommit: null,
+    openQuestions: [],
+    learnings: [],
+  });
+  const link = (from: string, to: string, broken = false) => ({ from, to, kind: 'mentions', broken });
+  const subjects = [
+    'Prices',
+    'Shops',
+    'Delivery',
+    'Returns',
+    'Service',
+    'Brand voice',
+    'Customers',
+    'Competitors',
+    'Season plan',
+    'Reviews',
+  ];
+  const bikes = ['Gravel bikes', 'City bikes', 'Cargo bikes', 'E-bikes', 'Road bikes', 'Kids bikes', 'Helmets', 'Lights', 'Locks', 'Bags'];
+  const skills = [
+    'Ad copy',
+    'Headlines',
+    'Weekly report',
+    'Budget check',
+    'Keyword ideas',
+    'Landing pages',
+    'Picture briefs',
+    'Offers',
+    'Tests',
+    'Audiences',
+  ];
+  const cores = ['Company', 'Guidelines', 'Approvals', 'Goals'];
+  const jobs = ['Daily brief', 'Weekly review', 'Hourly sweep review', 'Keyword audit'];
+  const slug = (title: string) => title.toLowerCase().replaceAll(' ', '-');
+  const picture = (i: number) => `assets/pictures/bike-${i}.svg`;
+  const gravel = 'knowledge/products/gravel-bikes.md';
+  return {
+    head: null,
+    alwaysLoaded: { bytes: 21_000, cap: 40_000 },
+    starter: false,
+    nodes: [
+      node('CLAUDE.md', 'core', 'Master prompt', 'Core'),
+      ...cores.map((title) => node(`knowledge/business/${slug(title)}.md`, 'core', title, 'Core')),
+      ...jobs.map((title) => node(`job/${slug(title)}`, 'job', title, 'Jobs')),
+      ...skills.map((title) => node(`skills/${slug(title)}/SKILL.md`, 'skill', title, 'Skills')),
+      ...subjects.map((title) => node(`knowledge/shop/${slug(title)}.md`, 'knowledge', title, 'Shop')),
+      ...bikes.map((title) => node(`knowledge/products/${slug(title)}.md`, 'product', title, 'Products')),
+      node('assets/brand/colors.md', 'asset', 'Colours', 'Brand'),
+      ...Array.from({ length: 5000 }, (_, i) => node(picture(i), 'asset', `Bike picture ${i + 1}`, 'Pictures')),
+    ],
+    edges: [
+      ...cores.map((title) => ({ ...link('CLAUDE.md', `knowledge/business/${slug(title)}.md`), kind: 'imports' })),
+      ...jobs.map((title, i) => ({ ...link(`job/${slug(title)}`, `skills/${slug(skills[i]!)}/SKILL.md`), kind: 'reads' })),
+      ...skills.map((title, i) => link(`skills/${slug(title)}/SKILL.md`, `knowledge/shop/${slug(subjects[i]!)}.md`)),
+      ...subjects.map((title, i) => link(`knowledge/shop/${slug(title)}.md`, `knowledge/products/${slug(bikes[i]!)}.md`)),
+      link('knowledge/shop/brand-voice.md', 'assets/brand/colors.md'),
+      ...Array.from({ length: 67 }, (_, i) => link(gravel, picture(i))),
+      link(gravel, 'assets/pictures/old-poster.svg', true),
+    ],
+  };
+}
+
+test('Brain > Map of a company with very many pictures: only its texts, and a picture opens in the panel of its text', async () => {
+  const bike =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 48" fill="none" stroke="#64748b" stroke-width="3"><circle cx="18" cy="32" r="12"/><circle cx="62" cy="32" r="12"/><path d="M18 32 30 14h22l10 18M30 14l12 18h-24M42 32l10-18"/></svg>';
+  await page.route(/\/api\/brain\?own=1$/, (route) => route.fulfill({ json: brainOfPictures() }));
+  await page.route(/\/api\/brain\/asset\?/, (route) => route.fulfill({ contentType: 'image/svg+xml', body: bike }));
+  await page.goto('/brain');
+  const files = page.locator('.react-flow__node');
+  await expect(files).toHaveCount(40, { timeout: 60_000 });
+  await expect(page.locator('.react-flow img')).toHaveCount(0);
+  await expect(page.getByText('36 files')).toBeVisible();
+  await shot(page, 'brain-pictures-map');
+
+  await files.getByText('Gravel bikes', { exact: true }).click();
+  const panel = page.getByRole('dialog');
+  await expect(panel.getByRole('button', { name: /old-poster\.svg.*Broken/ })).toBeVisible();
+  await expect(panel.getByRole('button', { name: /^Bike picture/ })).toHaveCount(9);
+  const more = panel.getByRole('button', { name: 'Show 58 more' });
+  await shot(page, 'brain-pictures-panel', { show: more });
+  await more.click();
+  await expect(panel.getByRole('button', { name: /^Bike picture/ })).toHaveCount(67);
+  await panel.getByRole('button', { name: 'Show less' }).click();
+
+  // The map has no picture to go to: it stays where it is, with the text marked that led there.
+  const place = () => page.locator('.react-flow__viewport').getAttribute('style');
+  const lit = () => files.evaluateAll((cards) => cards.map((card) => card.innerHTML).join());
+  const before = [await place(), await lit()];
+  await panel.getByRole('button', { name: /^Bike picture 5/ }).click();
+  await expect(panel.getByRole('img', { name: 'Bike picture 5' })).toBeVisible();
+  await page.waitForTimeout(1000);
+  expect([await place(), await lit()]).toEqual(before);
+  await shot(page, 'brain-pictures-picture');
+  await page.keyboard.press('Escape');
+  await expect(panel).toHaveCount(0);
+
+  await page.getByRole('tab', { name: 'Assets' }).click();
+  await expect(page.locator('button[title="assets/brand/colors.md"]')).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('button[title="assets/pictures/bike-0.svg"] img')).toBeVisible();
+  await shot(page, 'brain-pictures-assets');
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
 });
 
 test('Brain > Build my brain, and a finished run in the chat', async () => {

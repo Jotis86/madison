@@ -278,6 +278,8 @@ async function runMessage(
   const waiting = new Map<SweepKind, Date>();
   let daily: AccountSweepOutcome | undefined;
   let hourlyNumbers = false;
+  /** The connection of the ad account was removed in Zernio: no alert of it can be looked at or changed. */
+  let stopped = false;
   /** The message is the second try of the daily check of the hour `after`, and its day is not over. */
   const secondTry = async (after: string): Promise<SecondCheck | null> => {
     const note = await timed('start', () => runtime.withDb((db) => findSecondCheck(db, { workspaceId, customerId, kind: 'daily', since })));
@@ -358,6 +360,7 @@ async function runMessage(
       if (second) logger.info('Second try of a daily check', { ...context, reason: second.why, result: outcome?.status });
       if (kind === 'daily' && outcome?.sweepId) daily = outcome;
       if (outcome?.hourlyNumbers) hourlyNumbers = true;
+      stopped = outcome?.status === 'stopped';
     }
   } finally {
     clearTimeout(timer);
@@ -365,7 +368,7 @@ async function runMessage(
   // Madison's own rules on the account, when the try after its choice failed or was cut short: the hourly try that a self-hosted
   // scheduler runs as its own job (node.ts `rules`). Without them the account gets no rule suggestions. After the
   // sweeps of a message, so that a slow try never holds up the alerts; a failure is one line. Out of time, the next message tries.
-  if (counted && !stop.signal.aborted)
+  if (counted && !stopped && !stop.signal.aborted)
     await timed('rules', () =>
       runtime.withDb(async (db) => {
         const { config } = target;
@@ -382,7 +385,7 @@ async function runMessage(
     ).catch((error: unknown) => logger.warn("Madison's own rules were not tried again", { ...context, error: errorText(error) }));
   const { lateRules } = deps;
   // The daily check has a message of its own: the late rules go with the hourly one, once an hour.
-  if (counted && lateRules && body.kinds.includes('hourly') && !stop.signal.aborted)
+  if (counted && !stopped && lateRules && body.kinds.includes('hourly') && !stop.signal.aborted)
     await timed('rules', () =>
       runtime.withDb((db) =>
         settleLateRules({
@@ -401,7 +404,7 @@ async function runMessage(
     );
   // After the daily sweep, which read the spend: the usual daily spend, and the money limits of Madison's alerts that follow it.
   // Not before that sweep. With another kind left, the next delivery asks again for the alerts that could not move now.
-  if (body.kinds.includes('daily') && left !== 'daily' && !waiting.has('daily')) {
+  if (body.kinds.includes('daily') && !stopped && left !== 'daily' && !waiting.has('daily')) {
     const measured = daily?.usualSpend ?? null;
     const waitUntil = new Date(startedAt + MESSAGE_MS);
     const followed = await timed('rules', () =>

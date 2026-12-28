@@ -144,6 +144,25 @@ test('a link to another version, and words that are not for the public, are foun
     one(inNotes('- Fix 9.', `- Fix 9 (${word}).`), /does not go in public notes/);
 });
 
+test('the author of a public pull request on the list is named, in one form only', () => {
+  const pull = 'https://github.com/zernio-dev/madison/pull';
+  for (const text of [`Fix by @Jotis86 in ${pull}/4`, `One, by @Jotis86 in ${pull}/6, and two, by @Jotis86 in ${pull}/4.`])
+    assert.deepEqual(inNotes('- Fix 9.', `- ${text}`), [], text);
+  for (const text of [
+    '@Jotis86',
+    'by @Jotis86',
+    `@Jotis86 in ${pull}/4`,
+    `by @Jotis86 in ${pull}/5`,
+    `by @Jotis86 in ${pull}/44`,
+    `by @Jotis86 in ${pull}/4/files`,
+    `by @Jotis86 in https://github.com/other/madison/pull/4`,
+    `by @somebody in ${pull}/4`,
+    `by @Jotis86 in ${pull}/4, thanks @Jotis86`,
+    `by @Jotis86 in ${pull}/4 and by @somebody in ${pull}/6`,
+  ])
+    one(inNotes('- Fix 9.', `- Fix 9 ${text}`), /"@(?:Jotis86|somebody)" does not go in public notes/);
+});
+
 test('of zernio-dev, the notes name only the public repository and its images', () => {
   for (const name of ['other', 'madison-other', 'madison-web-other', 'madison2', 'madison.other', 'madison_other', 'other.git'])
     for (const text of [`zernio-dev/${name}`, `https://github.com/zernio-dev/${name}/pull/1`, `git@github.com:zernio-dev/${name}`])

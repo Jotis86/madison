@@ -3,22 +3,22 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { MadisonPlatform } from '@madison/core/madison/config';
-import type { AdAccountChoice, ConnectReturn, MissingAdAccounts, ZernioPage } from '@madison/core/madison/setup/connect-contract';
+import {
+  type AdAccountChoice,
+  type ConnectReturn,
+  isReadyToChoose,
+  type MissingAdAccounts,
+  type ZernioPage,
+} from '@madison/core/madison/setup/connect-contract';
 
 import { toast } from '@/components/ui/sonner';
 import { NoAnswerError } from '@/libs/timed-fetch';
 
 import { MADISON_PLATFORM_LABELS } from '../platform';
 
-import {
-  chooseAdAccount,
-  DoInZernioFirst,
-  forgetAdAccount,
-  listAdAccounts,
-  makeUsualAlerts,
-  startConnect,
-  ZernioChanged,
-} from './connect-api';
+import { chooseAdAccount, DoInZernioFirst, forgetAdAccount, makeUsualAlerts, startConnect, ZernioChanged } from './connect-api';
+import { followAdAccounts } from './follow-ad-accounts';
+import { forgetNewLogin, newLoginOf, notePicker } from './new-login';
 import { rememberLogin } from './started-login';
 
 /** What the person does or waits for on the row. */
@@ -30,8 +30,17 @@ export type ConnectStep =
   | { kind: 'remove' }
   /** Another ad account is picked, and takes the place of the one of now once the person confirms it. */
   | { kind: 'change'; to: AdAccountChoice }
-  /** The picker is open. `accounts` is null while Zernio is asked, and when that failed (`problem`). */
-  | { kind: 'accounts'; accounts: AdAccountChoice[] | null; problem: string | null; missing: MissingAdAccounts };
+  /**
+   * The picker is open. `accounts` is null while Zernio is asked, and when that failed (`problem`). `afterLogin`: it opened after a login
+   * that just ended, whose ad accounts can come later.
+   */
+  | {
+      kind: 'accounts';
+      accounts: AdAccountChoice[] | null;
+      problem: string | null;
+      missing: MissingAdAccounts;
+      afterLogin: boolean;
+    };
 
 /** A step that failed: why, and what Try again does. It stays on the row until the person does something. */
 export interface RowProblem {
@@ -96,6 +105,15 @@ export function useConnectAds({
   const label = MADISON_PLATFORM_LABELS[platform];
   /** The number of the last look at the list of ad accounts. */
   const looks = useRef(0);
+  // Closed, an account chosen, another login, or the row is gone: nothing looks any more.
+  const picks = step.kind === 'accounts';
+  useEffect(() => {
+    if (!picks) return undefined;
+    return () => {
+      looks.current += 1;
+      notePicker(platform, false);
+    };
+  }, [picks, platform]);
 
   /** Opens Zernio's login page in this tab. `again`: a new sign-in for the ad account that is chosen already. */
   const connect = async (again = false) => {
@@ -165,23 +183,52 @@ export function useConnectAds({
     }
   };
 
-  /** The picker opens at once, with its list loading; a failed read says so in the picker. */
-  const showAccounts = async () => {
+  const choose = (account: AdAccountChoice) =>
+    save(
+      async () => {
+        const saved = await chooseAdAccount(platform, account);
+        // Only now: after a save that failed, the other ad accounts of the login can still come.
+        forgetNewLogin(platform);
+        return saved;
+      },
+      `${label}: ${account.name ?? account.customerId} is chosen.`,
+    );
+
+  /**
+   * The picker opens at once, with its list loading; a failed read says so in the picker. After a login that just ended, the list is read
+   * again until its ad accounts are there. `same`: the ad account that is chosen with no
+   * question once the list has it.
+   */
+  const showAccounts = async (same?: () => string | null) => {
     // Only the last look counts: a slow answer of an earlier look, after the person cancelled and opened the picker again, is dropped.
     const look = ++looks.current;
+    const isOn = () => look === looks.current;
+    const login = newLoginOf(platform);
+    const afterLogin = login !== null;
     setProblem(null);
-    setStep({ kind: 'accounts', accounts: null, problem: null, missing: null });
+    setStep({ kind: 'accounts', accounts: null, problem: null, missing: null, afterLogin });
+    notePicker(platform, true);
     const show = (accounts: AdAccountChoice[] | null, failed: string | null, missing: MissingAdAccounts = null) => {
-      if (look === looks.current)
-        setStep((now) => (now.kind === 'accounts' ? { kind: 'accounts', accounts, problem: failed, missing } : now));
+      if (!isOn()) return;
+      const wanted = same?.() ?? null;
+      const found = accounts?.filter((one) => one.customerId === wanted && isReadyToChoose(one)) ?? [];
+      if (found.length > 0) {
+        looks.current++;
+        // The connection of the settings itself can be back: then nothing is left to choose.
+        if (found.some(({ inUse }) => inUse)) {
+          forgetNewLogin(platform);
+          setStep({ kind: 'idle' });
+        } else void choose(found[0]);
+        return;
+      }
+      setStep((now) => (now.kind === 'accounts' ? { kind: 'accounts', accounts, problem: failed, missing, afterLogin } : now));
     };
     try {
-      const { adAccounts, missing } = await listAdAccounts(platform);
-      show(adAccounts, null, missing);
+      await followAdAccounts({ platform, login, isOn, show: (accounts, missing) => show(accounts, null, missing) });
     } catch (error) {
       if (!(error instanceof DoInZernioFirst)) return show(null, reasonOf(error));
       // No list will come before the person did something elsewhere: the row says it, with the button to that page.
-      if (look !== looks.current) return;
+      if (!isOn()) return;
       setStep({ kind: 'idle' });
       setProblem({ text: error.message, retry: () => void showAccounts(), overWith: null, page: error.page });
     }
@@ -197,8 +244,7 @@ export function useConnectAds({
     },
     showAccounts,
     connect,
-    choose: (account: AdAccountChoice) =>
-      save(() => chooseAdAccount(platform, account), `${label}: ${account.name ?? account.customerId} is chosen.`),
+    choose,
     makeUsual: (account: Pick<AdAccountChoice, 'connectionId' | 'customerId'>) =>
       save(() => makeUsualAlerts(platform, account), `${label}: Madison makes the usual alerts now.`),
     askChange: (to: AdAccountChoice) => setStep({ kind: 'change', to }),

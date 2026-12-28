@@ -6,7 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { buildBrainMap } from './brain-graph';
 import { liveAssetFile } from './brain-assets';
 import { BrainSheet } from './BrainSheet';
-import { NOW, TEST_BRAIN } from './test-brain';
+import { imageBrain, NOW, TEST_BRAIN } from './test-brain';
 
 const map = buildBrainMap({ brain: TEST_BRAIN, now: NOW });
 
@@ -129,6 +129,62 @@ describe('BrainSheet', () => {
     await userEvent.click(sheet.getByRole('button', { name: 'Download' }));
     expect(clicked.mock.contexts[0]).toMatchObject({ download: 'old-logo.svg' });
     clicked.mockRestore();
+  });
+
+  it('shows the first 10 of a long list of links, with a button for the others, and closes the list for another file', async () => {
+    const many = buildBrainMap({ brain: imageBrain(), now: NOW });
+    const { rerender } = render(
+      <BrainSheet map={many} fileOf={liveAssetFile} selected="knowledge/n0.md" onSelect={vi.fn()} onAsk={vi.fn()} />,
+    );
+    const photos = () => screen.getAllByRole('button', { name: /^Photo/ });
+    expect(screen.getAllByRole('heading', { name: 'Links to (68)' })[0]).toBeTruthy();
+    // The link to the next text is the first one.
+    expect(photos()).toHaveLength(9);
+    await userEvent.click(screen.getByRole('button', { name: 'Show 58 more' }));
+    expect(photos()).toHaveLength(67);
+    await userEvent.click(screen.getByRole('button', { name: 'Show less' }));
+    expect(photos()).toHaveLength(9);
+    await userEvent.click(screen.getByRole('button', { name: 'Show 58 more' }));
+    for (const [selected, title] of [
+      ['knowledge/n5.md', 'Note 5'],
+      ['knowledge/n0.md', 'Note 0'],
+    ] as const) {
+      rerender(<BrainSheet map={many} fileOf={liveAssetFile} selected={selected} onSelect={vi.fn()} onAsk={vi.fn()} />);
+      await screen.findByRole('heading', { name: title });
+    }
+    expect(photos()).toHaveLength(9);
+  });
+
+  it('names a broken link first, also to an image, and the users of an image in the same way', () => {
+    const brain = imageBrain();
+    const used = Array.from({ length: 30 }, (_, i) => ({
+      from: `knowledge/n${i + 10}.md`,
+      to: 'assets/photos/photo-0.png',
+      kind: 'mentions' as const,
+      broken: false,
+    }));
+    const gone = { from: 'knowledge/n0.md', to: 'assets/photos/lost.png', kind: 'mentions' as const, broken: true };
+    const many = buildBrainMap({ brain: { ...brain, edges: [...brain.edges, ...used, gone] }, now: NOW });
+    show('knowledge/n0.md', many);
+    expect(within(screen.getAllByRole('list').at(-1)!).getAllByRole('button')[0]?.textContent).toMatch(/lost\.png.*Broken/);
+    cleanup();
+    show('assets/photos/photo-0.png', many);
+    expect(screen.getAllByRole('heading', { name: 'Used by (31)' })[0]).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Show 21 more' })).toBeTruthy();
+  });
+
+  it('says "Not known" only where a link can be missing, when only links to assets are left out', () => {
+    const nodes = TEST_BRAIN.nodes.map((node) => ({ ...node, openQuestions: [], learnings: [] }));
+    const cut = buildBrainMap({ brain: { ...TEST_BRAIN, nodes, edges: [], partial: true, textsLeftOut: false }, now: NOW });
+    show('knowledge/business/icp.md', cut);
+    // The links of the file: one can lead to an image.
+    expect(screen.getAllByText('Not known')).toHaveLength(1);
+    expect(screen.getAllByRole('heading', { name: 'Links to' })[0]).toBeTruthy();
+    expect(screen.getAllByRole('heading', { name: 'Linked from (0)' })[0]).toBeTruthy();
+    cleanup();
+    show('assets/brand/old-logo.svg', cut);
+    expect(screen.getAllByRole('heading', { name: 'Used by' })[0]).toBeTruthy();
+    expect(screen.getByText('Not known')).toBeTruthy();
   });
 
   it('says so when the image does not load', () => {

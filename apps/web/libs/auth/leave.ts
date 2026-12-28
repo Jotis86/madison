@@ -1,11 +1,12 @@
 import { forgetTyped } from '@/app/(app)/setup/brain-form';
+import { forgetNewLogin } from '@/app/(app)/setup/new-login';
 import { forgetStartedLogin } from '@/app/(app)/setup/started-login';
 import { forgetSupportChat } from '@/libs/support-chat/crisp';
 import { takeAskedPage } from '@/libs/setup/after-setup';
 import { clearSetupSkip } from '@/libs/setup/setup-skip';
 
 import { authClient } from './client';
-import { markEnding, takeDraft } from './signed-out';
+import { forgetDraft, markEnding } from './signed-out';
 
 /** A logout with no answer in this time failed: the person can press it again. */
 const SIGN_OUT_LIMIT_MS = 15_000;
@@ -20,12 +21,8 @@ export async function signOutHere(): Promise<void> {
   takeAskedPage();
   forgetTyped();
   forgetStartedLogin();
-  try {
-    // An unsent message is of this person: the next one who logs in here does not find it in the chat.
-    takeDraft();
-  } catch {
-    // No storage in this browser: nothing was kept there.
-  }
+  forgetNewLogin();
+  forgetDraft();
   markEnding(true);
   try {
     const answer = await authClient.signOut({ fetchOptions: { timeout: SIGN_OUT_LIMIT_MS } });

@@ -97,12 +97,27 @@ function only(sites: readonly string[]): string {
   return `It can open only the sites that it was given: ${sites.length > 0 ? sites.slice(0, SHOWN_SITES).join(', ') : NONE}${more}.`
 }
 
-/** Why a run does not open a page, for the model; null when it may. `sites`: what sitesOfRun says. */
-export function siteRefusal(sites: readonly string[] | null, host: string): string | null {
+/**
+ * Why a run does not open a page, for the model; null when it may. `sites`: what sitesOfRun says. `from`: after a redirect, the host that
+ * the run asked for, which is named in place of `host`: that one is the choice of another server, so it is in no text of Madison's.
+ */
+export function siteRefusal(sites: readonly string[] | null, host: string, from?: string): string | null {
   if (sites === null || sites.includes(site(host))) return null
-  return `This page of ${host} was left out. Nobody watches this scheduled routine. ${only(sites)} Go on with the rest. In your answer say in plain words which page was left out, and that staff can add its whole address (https://…) to the text of the routine.`
+  const [what, then] =
+    from === undefined
+      ? [`${host} was left out.`, 'can add its whole address (https://…)']
+      : [`${from} was left out: it leads to another site.`, 'can open it to see where it leads and add that whole address (https://…)']
+  return `This page of ${what} Nobody watches this scheduled routine. ${only(sites)} Go on with the rest. In your answer say in plain words which page was left out, and that staff ${then} to the text of the routine.`
 }
 
 /** The same for the person who reads the chat of the run. */
-export const siteLeftOut = (sites: readonly string[], host: string): string =>
-  `A page of ${host} was left out. This was a scheduled run of a routine. ${only(sites)} Add the whole address (https://…) to the text of the routine if it needs that page.`
+export function siteLeftOut(sites: readonly string[], host: string, from?: string): string {
+  const [what, then] =
+    from === undefined
+      ? [`${host} was left out.`, 'Add the whole address (https://…)']
+      : [
+          `${from} was left out: it leads to another site.`,
+          'Open the page yourself to see where it leads. Add that whole address (https://…)',
+        ]
+  return `A page of ${what} This was a scheduled run of a routine. ${only(sites)} ${then} to the text of the routine if it needs that page.`
+}

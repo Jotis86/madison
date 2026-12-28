@@ -29,7 +29,9 @@ The routes `/api/brain/files`, `/api/brain/file`, `/api/brain/export` and `/api/
 `/api/brain` (the Brain page's map, `store/map.ts`) and `/api/brain/asset` read the same store; self-hosted, they read
 madison-agentd's folder. The map reads at most 6 MB of the brain's Markdown per request (CLAUDE.md first); past that, a file
 counts by its size only, and the page says that some texts and links are left out. What one map says has a limit too (`SAID_BUDGET`, `MOST_LOOKS` and `MOST_BROKEN` in
-`store/map.ts`); a brain past it still opens, and the page says that some texts, links or learnings are left out. In the cloud,
+`store/map.ts`); a brain past it still opens. The texts, their links and their learnings go first, then the images and other files of `assets/`: only when
+`textsLeftOut` is true does the page say that some texts, links or learnings are left out. The page draws the Markdown files only, with
+the links between them (`textMapOf` in `brain-graph.ts`); the panel of a file and the tab Assets show the other files of `assets/`. In the cloud,
 Export needs a logged-in member, and Import also needs a request from a page of the app (the same Origin check as the set-up).
 
 ### Madison's own files on the Brain page

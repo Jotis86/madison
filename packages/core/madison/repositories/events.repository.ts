@@ -336,6 +336,23 @@ export async function findOldestChangeAt(
   return oldest?.at ?? null;
 }
 
+/** The checks of the ad account stopped because its connection was removed, or started again (`since`: from when its changes are not stored). */
+export async function recordStopOrStart(
+  db: MadisonDb,
+  { workspaceId, customerId, sweepId, since, at }: { workspaceId: string; customerId: string; sweepId: string; since?: string; at: Date },
+): Promise<void> {
+  await db.insert(madisonEvents).values({
+    workspaceId,
+    customerId,
+    type: 'run-failed',
+    at,
+    severity: since ? 'info' : 'warn',
+    actor: 'madison',
+    details: { run: since ? { status: 'started', since } : { status: 'stopped' } },
+    sweepId,
+  });
+}
+
 export async function recordRunFailure(
   db: MadisonDb,
   {
@@ -345,6 +362,7 @@ export async function recordRunFailure(
     kind,
     status,
     error,
+    checked = false,
     at,
   }: {
     workspaceId: string;
@@ -353,6 +371,8 @@ export async function recordRunFailure(
     kind: SweepKind;
     status: 'failed' | 'parked';
     error: string | null;
+    /** The alerts were checked, although the run read no data. */
+    checked?: boolean;
     at: Date;
   },
 ): Promise<void> {
@@ -363,7 +383,7 @@ export async function recordRunFailure(
     at,
     severity: status === 'failed' ? 'critical' : 'warn',
     actor: 'madison',
-    details: { run: { kind, status, error } },
+    details: { run: { kind, status, error, ...(checked && { checked }) } },
     sweepId,
   });
 }

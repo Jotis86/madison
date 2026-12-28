@@ -23,17 +23,15 @@ import { Clock, HelpCircle, Link2Off } from '@/components/ui/icons';
 import { cn } from '@/libs/design-system';
 import { StatusPill } from '@/components/ui/status-pill';
 import { Tag } from '../tone';
-import { AssetPreview } from './AssetPreview';
-import { mapPreview, type AssetFileOf } from './brain-assets';
 import { KIND_ORDER, layoutBrain, MISSING, nodeLayer, NODE_HEIGHT, NODE_WIDTH, type BrainMap, type MapNode } from './brain-graph';
 import { edgeLook, kindLook } from './brain-look';
 
-type BrainFlowNode = Node<{ node: MapNode; image: string | null; dimmed: boolean; selected: boolean }, 'brain'>;
+type BrainFlowNode = Node<{ node: MapNode; dimmed: boolean; selected: boolean }, 'brain'>;
 
 const HIDDEN_HANDLE = 'pointer-events-none opacity-0';
 
 function BrainNodeCard({ data }: NodeProps<BrainFlowNode>) {
-  const { node, image, dimmed, selected } = data;
+  const { node, dimmed, selected } = data;
   const look = kindLook(node.kind);
   const Icon = look.icon;
   const { flags } = node;
@@ -68,7 +66,6 @@ function BrainNodeCard({ data }: NodeProps<BrainFlowNode>) {
           className={HIDDEN_HANDLE}
         />
       ))}
-      {image ? <AssetPreview src={image} alt="" className="size-12 shrink-0 rounded-sm p-1" fallback={null} /> : null}
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <div className="flex min-w-0 items-center gap-1.5">
           <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
@@ -117,17 +114,7 @@ function handlesFor({ from, to }: { from: number; to: number }): { sourceHandle:
   return { sourceHandle: 'r-out', targetHandle: 'r-in' };
 }
 
-function useFlow({
-  map,
-  fileOf,
-  emphasis,
-  selected,
-}: {
-  map: BrainMap;
-  fileOf: AssetFileOf;
-  emphasis: Set<string> | null;
-  selected: string | null;
-}) {
+function useFlow({ map, emphasis, selected }: { map: BrainMap; emphasis: Set<string> | null; selected: string | null }) {
   const positions = useMemo(() => layoutBrain(map), [map]);
   const flow = useMemo(() => {
     const layers = new Map(map.nodes.map((node) => [node.id, nodeLayer(node)]));
@@ -137,7 +124,6 @@ function useFlow({
       position: positions.get(node.id) ?? { x: 0, y: 0 },
       data: {
         node,
-        image: mapPreview({ node, fileOf }),
         dimmed: emphasis !== null && !emphasis.has(node.id),
         selected: node.id === selected,
       },
@@ -162,7 +148,7 @@ function useFlow({
       };
     });
     return { nodes, edges };
-  }, [map, fileOf, positions, emphasis, selected]);
+  }, [map, positions, emphasis, selected]);
   return { ...flow, positions };
 }
 
@@ -227,21 +213,19 @@ function MapControls({ moved, held }: { moved: RefObject<boolean>; held: boolean
 /** The knowledge base as a map: a click on a node picks it, a click on the empty canvas lets it go. */
 export function BrainCanvas({
   map,
-  fileOf,
   emphasis,
   selected,
   focus,
   onSelect,
 }: {
   map: BrainMap;
-  fileOf: AssetFileOf;
   emphasis: Set<string> | null;
   selected: string | null;
   /** A node to bring into view; a new `seq` centres again on the same node. */
   focus: { id: string; seq: number } | null;
   onSelect: (id: string | null) => void;
 }) {
-  const { nodes, edges, positions } = useFlow({ map, fileOf, emphasis, selected });
+  const { nodes, edges, positions } = useFlow({ map, emphasis, selected });
   const { resolvedTheme } = useTheme();
   const onInit = useCentreOn({ focus, positions });
   const moved = useRef(false);

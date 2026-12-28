@@ -4,6 +4,7 @@ import { ZernioApiError } from '../../zernio-api/client';
 import { type MadisonConfig, type MadisonPlatform, refreshAccounts } from '../config';
 import { cloudMode } from '../install-mode';
 import { isCheckSaveHeld } from '../repositories/check-save.repository';
+import { findStop } from '../repositories/sweeps.repository';
 import { type LoginEnd, type LoginNote, readLoginNote, replaceLoginNote } from '../repositories/login-rules.repository';
 import { findOwnRuleIds, insertOwnRuleIds, isMissingTable, type RuleIds } from '../repositories/own-rules.repository';
 import {
@@ -245,7 +246,7 @@ async function makeRules({
   if (why) throw new RulesNotMade(why, why);
   const { api, v2 } = await step(async () => ownRulesApis(), whyNotRead);
   // Before any write: a key that cannot see the connection stops here, so an empty list of rules is never taken for "no rules".
-  await step(() => seeConnection({ config, v2 }), whyNotRead);
+  config = await step(() => seeConnection({ config, v2 }), whyNotRead);
   // An empty stored row counts as none.
   const own = await step(() => ownIdsOf({ db, config, api }), whyNotRead);
   const sync = async (rest: { confirmRewrite?: () => Promise<boolean>; onlyNew?: boolean } = {}) => {
@@ -257,7 +258,8 @@ async function makeRules({
     );
   };
   if (Object.keys(own).length > 0) {
-    const look = note && note.state !== 'done' ? await step(() => lookAtLogin({ db, config, api, own, note, finish }), whyNotRead) : null;
+    const look =
+      note && note.state !== 'done' ? await step(() => lookAtLogin({ db, config, api, v2, own, note, finish }), whyNotRead) : null;
     if (look?.do === 'ask') {
       await store({ state: 'asks', login: config.socialAccountId, before: beforeOf(note), at: new Date(), usual: look.usual });
       throw new RulesNotMade(look.problem, 'a person must say which alerts this login gets', true);
@@ -558,6 +560,8 @@ export async function retryMissingRules({
       // decides: it takes a try that stopped, or one that failed and waited. Such a try finishes a set left part made
       // (`finishesSet`); with no part-made set it finds the rules there, and the ad account is ready.
       // A look at a login that did not end is ended in both.
+      // With its connection removed, no rule can be read or made: the next check that finds the connection ends the stop.
+      if (await findStop(db, config)) continue;
       const note = await readLoginNote(db, config);
       // No try began on this login: the one after the choice stopped before it, or another run held the ad account.
       const isUnseen = isOfAnother(note, config);

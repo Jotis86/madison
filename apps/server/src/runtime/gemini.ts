@@ -309,6 +309,10 @@ export function madisonToolName(name: string, displayName?: string): string {
   return m ? `mcp__${m[1]}__${m[2]}` : name
 }
 
+/** What a chat shows where a turn ran while its key was replaced: the CLI holds the old key, so it ended with its turns. */
+const KEY_REPLACED =
+  'The Gemini API key was replaced while Madison worked on this, so this answer stopped. Send your message again to go on.'
+
 /** A refusal of the API key: the chat shows the sign-in card. */
 export function isGeminiLoginError(message: string): boolean {
   return /API_KEY_INVALID|API key not valid|API key is missing|API key expired|no Gemini API key|PERMISSION_DENIED|"code":\s*40[13]\b/i.test(
@@ -491,6 +495,7 @@ export class GeminiTurn {
       ok: error === null,
       text: error === null ? this.lastText : null,
       error,
+      ...(error === KEY_REPLACED ? { ownWords: true } : {}),
       numTurns: this.messages,
       durationMs: this.now() - this.startedAt,
       // Gemini reports tokens, not money.
@@ -563,6 +568,8 @@ export class GeminiHost {
 
   connection(): AcpConnection {
     const o = this.opts
+    // A key that was removed is for prepare: the session that asks says so.
+    if (o.apiKey()) this.keyChanged()
     const servers = this.servers()
     const model = this.model
     if (this.conn && !this.conn.closed) {
@@ -664,7 +671,7 @@ export class GeminiHost {
 
   /**
    * Before a session starts: the CLI is of the version Madison's settings are proved with (another one may have other
-   * tools or rules), and it has the current key. A key that changed goes to the running CLI with ACP's authenticate.
+   * tools or rules), and it has the current key. The first key goes to a CLI that runs without one with ACP's authenticate.
    */
   async prepare(conn: AcpConnection): Promise<void> {
     const info = (await conn.ready) as { agentInfo?: { version?: string } } | undefined
@@ -672,27 +679,19 @@ export class GeminiHost {
     if (version !== GEMINI_CLI_VERSION)
       throw new Error(`the Gemini CLI is ${version ?? 'of an unknown version'}; Madison runs only ${GEMINI_CLI_VERSION}`)
     this.refreshInstructions(conn)
-    const key = this.opts.apiKey()
-    // A key that was removed: the CLI keeps the old one in its memory, so it ends (forgetKey); this session does not start.
-    if (!key && this.key && conn === this.conn) {
+    // Again when the key was replaced while the CLI took it: no session has started with the earlier one.
+    for (let key = this.opts.apiKey(); key && key !== this.key && conn === this.conn; key = this.opts.apiKey()) {
+      await conn.request('authenticate', {
+        methodId: 'gemini-api-key',
+        _meta: { 'api-key': key, ...(this.opts.baseUrl ? { gateway: { baseUrl: this.opts.baseUrl } } : {}) },
+      })
+      if (conn === this.conn) this.key = key
+    }
+    // A key that was removed, also while the CLI took it (keyChanged saw no key then): the CLI must not keep it, so it ends.
+    if (!this.opts.apiKey() && this.key && conn === this.conn) {
       // After this session has said why it did not start: the end of the CLI would end it first.
       setImmediate(() => {
-        if (conn === this.conn) this.forgetKey()
-      })
-      throw new Error('there is no Gemini API key')
-    }
-    if (!key || key === this.key || conn !== this.conn) return
-    await conn.request('authenticate', {
-      methodId: 'gemini-api-key',
-      _meta: { 'api-key': key, ...(this.opts.baseUrl ? { gateway: { baseUrl: this.opts.baseUrl } } : {}) },
-    })
-    if (conn !== this.conn) return
-    this.key = key
-    // The key was removed while the CLI took it: the CLI must not keep it (forgetKey saw no key then). A key replaced
-    // meanwhile goes to the CLI before the next session, as any new key does.
-    if (!this.opts.apiKey()) {
-      setImmediate(() => {
-        if (conn === this.conn) this.forgetKey()
+        if (conn === this.conn) this.keyChanged()
       })
       throw new Error('there is no Gemini API key')
     }
@@ -730,11 +729,15 @@ export class GeminiHost {
     return this.servers().map((name) => ({ name, status: 'pending' }))
   }
 
-  /** The key was removed: the CLI, which holds it in memory, ends now with its sessions; the next one starts without it. */
-  forgetKey(): void {
-    if (this.key === null) return
-    this.opts.log('gemini: the key was removed: the CLI ends, and its chats with it')
-    this.close('the Gemini API key was removed')
+  /**
+   * The key was removed or replaced: the CLI, which holds the old one in memory, ends now with its sessions. Each chat goes on in the
+   * next CLI, at its next message.
+   */
+  keyChanged(): void {
+    const key = this.opts.apiKey()
+    if (this.key === null || key === this.key) return
+    this.opts.log(`gemini: the key was ${key ? 'replaced' : 'removed'}: the CLI ends, and its chats with it`)
+    this.close(key ? KEY_REPLACED : 'the Gemini API key was removed')
   }
 
   /** geminiProcess counts its session from its start to its end. */
@@ -826,7 +829,9 @@ export function geminiProcess(
       })
   }
   offExit = conn.onExit((reason) => {
-    if (turn) emit(turn.end({ error: reason }))
+    // A message that waits for the start of the session ends with the same reason.
+    const ended = turn ?? (queue.length > 0 ? new GeminiTurn(resumeId ? GEMINI_PREFIX + resumeId : null, () => null, nextId) : null)
+    if (ended) emit(ended.end({ error: reason }))
     turn = null
     finish()
   })

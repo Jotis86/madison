@@ -8,7 +8,7 @@ import { diagramOf, type DiagramSource } from '@madison/core/madison/user-rules/
 import { ToolCall } from '../chat/ToolCall';
 import { AccountsProvider, type WatchedAccount } from '../platform';
 import { RULE_TOOL } from '../chat/tool-names';
-import { listRules, OPTIONS_QUERY, RULES_KEY } from './rules-api';
+import { listRules, OPTIONS_QUERY, RULES_KEY, SUGGESTIONS_KEY } from './rules-api';
 
 const LEVEL = {
   level: 'campaign',
@@ -85,6 +85,7 @@ beforeEach(() => {
     readOnlyBecause: null,
     notReached: null,
     notShown: null,
+    stopNeeded: false,
     newRuleUrl: 'https://zernio.test/dashboard/automations/new?kind=ad_rule',
   };
   vi.stubGlobal(
@@ -162,7 +163,8 @@ describe('a rule that Madison proposes in the chat', () => {
   });
 
   it('opens the form filled in, and a person saves it: paused, and asking first', async () => {
-    show({ ...alert, change, active: true, approval: 'automatic' });
+    const { client } = show({ ...alert, change, active: true, approval: 'automatic' });
+    client.setQueryData(SUGGESTIONS_KEY, []);
     const form = await openForm();
     expect((form.getByRole('textbox', { name: /^Name/ }) as HTMLInputElement).value).toBe('Spend watch');
     // The smaller form: the larger parts are on the Rules page.
@@ -171,6 +173,8 @@ describe('a rule that Madison proposes in the chat', () => {
     expect(form.queryByTestId('rule-preview')).toBeNull();
     await userEvent.click(form.getByRole('button', { name: 'Create rule' }));
     await waitFor(() => expect(sent).toHaveLength(1));
+    // The Rules page then asks again what it can suggest.
+    await waitFor(() => expect(client.getQueryState(SUGGESTIONS_KEY)?.isInvalidated).toBe(true));
     expect(sent[0]).toMatchObject({
       path: '/api/rules',
       body: { active: false, draft: { customerId: 'g1', conditions: alert.conditions, change: { ...change, approval: 'ask' } } },
@@ -202,6 +206,27 @@ describe('a rule that Madison proposes in the chat', () => {
     expect(await screen.findByText('Spend > 500')).toBeTruthy();
     expect(screen.queryByText('Spend > 100')).toBeNull();
     expect(screen.getByText(/You saved this rule, turned on/)).toBeTruthy();
+  });
+
+  it('shows the signs in the name that nobody sees: as proposed, in a copy, and as saved', async () => {
+    const named = { ...alert, name: 'Spend\u202E watch' };
+    const shown = 'Spend[U+202E] watch';
+    const { unmount } = show(named);
+    expect(screen.getByText(`Proposed rule: ${shown}`)).toBeTruthy();
+    await userEvent.click((await openForm()).getByRole('button', { name: 'Create rule' }));
+    expect(await screen.findByText(`Saved rule: ${shown}`)).toBeTruthy();
+    unmount();
+    const draft = { ...named, times: [], filters: [], scope: NO_SCOPE, quietHours: null, match: 'all', confirmChecks: 1, change: null };
+    page.items = [ruleOf(draft as RuleDraft)];
+    show(named);
+    await userEvent.click(screen.getByRole('button', { name: 'Open in the form' }));
+    expect((await screen.findByRole('alert')).textContent).toContain(`already has a rule like this one: ${shown}.`);
+  });
+
+  it('shows the signs that nobody sees in the reason and in the filter', () => {
+    show({ ...alert, why: 'Spend dou\u200Bbled.\nLook at it.', campaignName: 'Bra\u202End' });
+    expect(screen.getByText(/^Spend dou\[U\+200B\]bled\.\s+Look at it\.$/)).toBeTruthy();
+    expect(screen.getByText(/name contains "Bra\[U\+202E\]nd"/)).toBeTruthy();
   });
 
   it('warns before a second copy of the rule, as after a reload of the chat', async () => {

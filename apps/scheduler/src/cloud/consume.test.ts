@@ -338,6 +338,13 @@ describe('consumeSweeps', () => {
       expect.objectContaining({ error: 'the table is locked' }),
     ]);
   });
+  it('leaves the alerts alone while the checks of the ad account are stopped', async () => {
+    h.sweep.mockResolvedValue([{ sweepId: 's1', status: 'stopped', counts: null, customerId: '111', platform: 'google' }]);
+    const lateRules = { setting: 'on', anotherWorkspaceHas: vi.fn() } as never;
+    expect(await consumeSweeps([message()], deps({ lateRules }))).toEqual(['done']);
+    expect(h.sweep).toHaveBeenCalledTimes(2);
+    for (const write of [h.retryRules, h.addRules, h.settleLate, h.followSpend]) expect(write).not.toHaveBeenCalled();
+  });
   it('follows the usual spend that the daily sweep read, in the workspace of the message, and never after another sweep', async () => {
     const ended = { sweepId: 's1', status: 'ok', counts: null, customerId: '111', platform: 'google' };
     h.sweep.mockImplementation(async ({ kind }: { kind: string }) => [kind === 'daily' ? { ...ended, usualSpend: 250 } : ended]);

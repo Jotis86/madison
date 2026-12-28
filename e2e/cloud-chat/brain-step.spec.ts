@@ -4,7 +4,7 @@ import { inTheApp } from '../lib/account-menu';
 import { fake, usual } from '../lib/fake';
 import { readOnBrainMap, storyStep } from '../lib/flow';
 import { fakeTurnstile, type Person } from '../lib/google';
-import { shot } from '../lib/ui';
+import { expectNoSideScroll, shot } from '../lib/ui';
 import { invite, openApp, setCaps, skipSetup, sql, walkToBrainStep, workspaceOf } from './people';
 
 // The Brain step of the set-up in the hosted Madison, "From a website", as its people meet it: a new owner walks to it, Madison reads the
@@ -124,8 +124,15 @@ test('a new owner builds the brain from the website: Madison reads the site, and
   await shot(page, 'brain-5-files');
   chat = (await step.getByRole('link', { name: 'Open the chat' }).getAttribute('href'))!;
   await expect(step.getByRole('status')).toHaveText('Madison wrote 2 brain files. Publish them to use them.');
-  await expect(stagedList(page).getByRole('listitem').filter({ hasText: COMPANY_FILE })).toContainText('new');
+  await expect(stagedList(page).getByRole('listitem').filter({ hasText: COMPANY_FILE })).toContainText('Added');
   await expect(stagedList(page)).toContainText('CLAUDE.md');
+  // The person reads what they publish: the text of a file opens in its row.
+  await expect(stagedList(page)).not.toContainText(ON_THE_SITE);
+  await stagedList(page)
+    .getByRole('button', { name: new RegExp(COMPANY_FILE) })
+    .click();
+  await expect(stagedList(page)).toContainText(ON_THE_SITE);
+  await shot(page, 'brain-5a-file-open');
   // One main button while files wait; leaving them is a second one that says so.
   await expect(step.getByRole('button', { name: 'Continue', exact: true })).toHaveCount(0);
   await expect(step.getByRole('button', { name: 'Continue without publishing' })).toBeVisible();
@@ -158,6 +165,112 @@ test('until the set-up is finished, the chat of the build is the one page of the
   await expect(brainStep(page)).toBeVisible({ timeout: 60_000 });
 });
 
+test('many files are closed rows that open, a row says when its text is not all here, and with no text there is no Publish', async ({
+  page,
+}) => {
+  const added = (path: string, lines: string[]) => ({
+    path,
+    status: 'added',
+    additions: lines.length,
+    deletions: 0,
+    diff: [`--- /dev/null`, `+++ b/${path}`, `@@ -0,0 +1,${lines.length} @@`, ...lines.map((line) => `+${line}`)].join('\n'),
+  });
+  const names = ['products-and-pricing', 'icp', 'goals-and-targets', 'competitors', 'positioning-and-messaging', 'brand-voice', 'facts'];
+  const company = added(COMPANY_FILE, [
+    '---',
+    'title: The company',
+    '---',
+    '',
+    '# The company',
+    '',
+    'Example Shop sells garden chairs, tables and lamps. It ships to all of Europe from one warehouse, in two to four days, and takes a chair back for thirty days.',
+    `https://shop.example/${'garden-chairs-'.repeat(20)}`,
+  ]);
+  const long = added('knowledge/products/garden-chair.md', ['# Garden chair', 'Oak, 49 EUR.']);
+  const files = [
+    {
+      path: 'CLAUDE.md',
+      status: 'modified',
+      additions: 1,
+      deletions: 1,
+      diff: '--- a/CLAUDE.md\n+++ b/CLAUDE.md\n@@ -3,1 +3,1 @@\n-Not filled in yet.\n+Example Shop, https://shop.example',
+    },
+    company,
+    ...names.map((name) => added(`knowledge/business/${name}.md`, [`# ${name}`, 'Open questions for staff'])),
+    {
+      path: 'knowledge/products/example-product.md',
+      status: 'deleted',
+      additions: 0,
+      deletions: 1,
+      diff: '--- a/x.md\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-# Example',
+    },
+    { ...long, additions: 900, diff: `${long.diff}\n… (truncated)` },
+    {
+      path: 'knowledge/products/price-list.md',
+      status: 'added',
+      additions: 0,
+      deletions: 0,
+      diff: 'File knowledge/products/price-list.md added: too big to show a diff',
+    },
+    added('assets/brand/colors.md', ['# Colours']),
+    added('assets/copy/taglines-and-headlines.md', ['# Lines']),
+  ];
+  let diffs = true;
+  await page.route(/\/api\/setup\/brain\/[0-9a-f]{24}$/, (route) =>
+    route.fulfill({
+      json: {
+        status: 'idle',
+        staged: diffs ? files : files.map((file) => ({ ...file, additions: 0, deletions: 0, diff: '' })),
+        version: 'made-up',
+        diffs,
+        end: null,
+      },
+    }),
+  );
+  await openApp(page, IRIS);
+  await page.goto('/setup');
+  const step = brainStep(page);
+  await expect(stagedList(page).getByRole('listitem')).toHaveCount(files.length, { timeout: 60_000 });
+  await expect(stagedList(page).getByRole('listitem').filter({ hasText: 'garden-chair.md' })).toContainText('Only the first part');
+  await expect(stagedList(page).getByRole('listitem').filter({ hasText: 'price-list.md' })).toContainText('too big, or not text');
+  await shot(page, 'brain-5c-many-files', { show: step.getByRole('button', { name: 'Publish to the brain' }) });
+  await shot(page, 'brain-5c-not-all-shown', { show: stagedList(page).getByRole('listitem').filter({ hasText: 'price-list.md' }) });
+  await stagedList(page)
+    .getByRole('button', { name: new RegExp(COMPANY_FILE) })
+    .click();
+  await expect(stagedList(page)).toContainText('takes a chair back for thirty days');
+  await expectNoSideScroll(page);
+  await shot(page, 'brain-5d-many-files-open', { show: step.getByRole('button', { name: 'Publish to the brain' }) });
+
+  diffs = false;
+  await page.reload();
+  await expect(step).toContainText('The text of these files did not load.', { timeout: 60_000 });
+  await expect(step.getByRole('button', { name: /^Publish/ })).toHaveCount(0);
+  await expect(step.getByRole('link', { name: 'Open the chat' })).toBeVisible();
+  await expect(step.getByRole('button', { name: 'Continue without publishing' })).toBeVisible();
+  await shot(page, 'brain-5e-no-text');
+  diffs = true;
+  await step.getByRole('button', { name: 'Retry' }).click();
+  await expect(step.getByRole('button', { name: 'Publish to the brain' })).toBeVisible();
+
+  // On a phone the other ways on are under the main button: the person scrolls to them, and goes on without publishing.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload();
+  await expect(stagedList(page).getByRole('listitem')).toHaveCount(files.length, { timeout: 60_000 });
+  const without = step.getByRole('button', { name: 'Continue without publishing' });
+  const back = step.getByRole('button', { name: 'Back' });
+  await expect(without).not.toBeInViewport();
+  await step.getByRole('heading', { name: 'Teach Madison your company' }).hover();
+  await page.mouse.wheel(0, 2_000);
+  for (const button of [without, back]) await expect(button).toBeInViewport({ ratio: 1 });
+  await shot(page, 'brain-5f-end-of-the-page', { only: 'mobile' });
+  await without.click();
+  await expect(storyStep(page, 3)).toBeVisible({ timeout: 60_000 });
+  // And the files still wait on the step before.
+  await storyStep(page, 3).getByRole('button', { name: 'Back' }).click();
+  await expect(stagedList(page).getByRole('listitem')).toHaveCount(files.length, { timeout: 60_000 });
+});
+
 test('a member sees the files in the chat, and the set-up stays the owner’s', async ({ browser, page }) => {
   // The rest of this file is about the app after the set-up, whose steps an owner can open again.
   skipSetup(IRIS);
@@ -185,6 +298,13 @@ test('a member sees the files in the chat, and the set-up stays the owner’s', 
   await expect(staged).toContainText(COMPANY_FILE, { timeout: 60_000 });
   await expect(staged.getByRole('button', { name: 'Publish', exact: true })).toBeEnabled({ timeout: 60_000 });
   await shot(member, 'brain-7-member-chat');
+  // On a phone they are in a drawer, in the same rows.
+  await member.setViewportSize({ width: 390, height: 844 });
+  await member.getByRole('region', { name: 'Waiting for approval' }).getByRole('button', { name: 'Review' }).click();
+  const drawer = member.getByRole('dialog', { name: 'Changes' });
+  await drawer.getByRole('tab', { name: /^Knowledge/ }).click();
+  await expect(drawer).toContainText(COMPANY_FILE);
+  await shot(member, 'brain-7b-member-chat-on-a-phone', { only: 'mobile' });
   // The server lets the member publish too: it answers 409, not 403, to a publish of another staged set than the one that waits, and
   // publishes nothing. So the files still wait for the owner, in the next check.
   const other = await postFrom(member, `/api/chat/sessions/${new URL(chat, member.url()).searchParams.get('conversation')}/staged`, {
@@ -198,7 +318,8 @@ test('a member sees the files in the chat, and the set-up stays the owner’s', 
 
 test('the owner publishes the files inside the step, the step is done, and the Brain page has them after a reload', async ({ page }) => {
   await openApp(page, IRIS);
-  await page.goto('/setup');
+  // The step was left without publishing before: its address opens it.
+  await page.goto('/setup?step=brain');
   const step = brainStep(page);
   await expect(stagedList(page)).toContainText(COMPANY_FILE, { timeout: 60_000 });
   const publish = await holdPost(page, /\/api\/chat\/sessions\/[^/]+\/staged$/);

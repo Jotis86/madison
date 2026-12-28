@@ -9,6 +9,8 @@ export interface AccountDetails {
   customerId: string;
   /** Off only where the settings turn the account off (`enabled: false`). */
   monitored: boolean;
+  /** Its checks are stopped, because its connection was removed in Zernio. */
+  stopped?: true;
   currency: string;
   timeZone: string;
   /** ISO time of the last check of any kind that ended well; null before the first one. */

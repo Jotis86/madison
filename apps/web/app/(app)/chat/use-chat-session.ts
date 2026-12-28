@@ -8,6 +8,7 @@ import { failedRequest } from '@/libs/failed-request';
 import { NoAnswerError, timedFetch } from '@/libs/timed-fetch';
 import { getJson } from '../paged-list';
 import { CHAT_API } from './chat-api';
+import type { ChatListener } from './live-lists';
 import { applyEvent, emptyTranscript, type Transcript } from './transcript';
 
 const HISTORY_PAGE = 500;
@@ -115,9 +116,11 @@ const rotatedAfter = (message: Event): number | null => {
 /**
  * History comes from Postgres, then the stream replays whatever the app has not stored yet and stays live.
  * Every reconnect resumes after the last stored seq applied, so a dropped connection loses nothing and repeats nothing.
+ * `listener`: gets the same events; it has to stay the same one, or the chat opens again.
  */
 export function useChatSession(
   sessionId: string | null,
+  listener?: ChatListener,
 ): Omit<State, 'sessionId'> & { assumeMode: (permissionMode: ChatSession['permissionMode']) => void; reload: () => void } {
   const [state, dispatch] = useReducer(reduce, INITIAL);
   const [reloads, setReloads] = useState(0);
@@ -137,6 +140,7 @@ export function useChatSession(
     const receive = (event: ChatEvent) => {
       if (event.seq !== null) lastSeq.current = Math.max(lastSeq.current, event.seq);
       dispatch({ type: 'event', event });
+      listener?.live(event);
     };
     const streamUrl = () => `${CHAT_API}/sessions/${sessionId}/stream?after=${lastSeq.current}`;
     const connect = () => {
@@ -215,6 +219,7 @@ export function useChatSession(
           if (closed) return;
           lastSeq.current = detail.events.reduce((max, event) => Math.max(max, event.seq ?? 0), 0);
           dispatch({ type: 'loaded', detail, clockAhead });
+          listener?.history(detail.events);
           connect();
         })
         .catch((error: Error) => {
@@ -235,7 +240,7 @@ export function useChatSession(
       window.removeEventListener('online', reload);
       source?.close();
     };
-  }, [sessionId, reloads, reload]);
+  }, [sessionId, reloads, reload, listener]);
 
   /** The mode the service just confirmed over HTTP, shown until its `mode.changed` event arrives on the stream. */
   const assumeMode = useCallback((permissionMode: ChatSession['permissionMode']) => dispatch({ type: 'mode', permissionMode }), []);

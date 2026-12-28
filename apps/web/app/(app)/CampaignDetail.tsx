@@ -162,7 +162,7 @@ async function patchNote({
   note: string | null;
 }): Promise<{ notes: CampaignNotes }> {
   const scope = platform === ALL_PLATFORMS ? {} : { platform };
-  const response = await timedFetch(`/api/campaigns/${campaignId}/note`, {
+  const response = await timedFetch(`/api/campaigns/${encodeURIComponent(campaignId)}/note`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ staffNote: note, ...scope }),
@@ -188,7 +188,7 @@ export function CampaignDetailPanel({
 }) {
   const queryClient = useQueryClient();
   const platform = usePlatform();
-  const url = `/api/campaigns/${campaignId}${platform === ALL_PLATFORMS ? '' : `?platform=${platform}`}`;
+  const url = `/api/campaigns/${encodeURIComponent(campaignId)}${platform === ALL_PLATFORMS ? '' : `?platform=${platform}`}`;
   const detail = useQuery({
     queryKey: [...CAMPAIGNS_KEY, campaignId, platform],
     queryFn: () => getJson<CampaignDetailData>(url),

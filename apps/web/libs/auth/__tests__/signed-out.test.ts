@@ -44,9 +44,30 @@ describe('a request from a tab whose session has ended', () => {
   it('keeps an unsent message for after the login, once', async () => {
     answer(401);
     await expect(getJson('/api/stream')).rejects.toThrow();
-    keepDraft('A long question');
-    expect(takeDraft()).toBe('A long question');
-    expect(takeDraft()).toBeNull();
+    keepDraft('A long question', 'ana');
+    expect(takeDraft('ana')).toBe('A long question');
+    expect(takeDraft('ana')).toBeNull();
+  });
+
+  it('gives an unsent message to the person who wrote it alone', async () => {
+    answer(401);
+    await expect(getJson('/api/stream')).rejects.toThrow();
+    for (const other of ['ben', '', null]) {
+      keepDraft('A long question', 'ana');
+      expect(takeDraft(other)).toBeNull();
+      // The text is gone then, also for its writer.
+      expect(takeDraft('ana')).toBeNull();
+    }
+    keepDraft('A long question', null);
+    expect(sessionStorage.length).toBe(0);
+  });
+
+  it('drops a message that was kept with no person', () => {
+    for (const older of ['A long question', '{"value":"A long question"}', 'null', '"x"']) {
+      sessionStorage.setItem('madison-draft', older);
+      expect(takeDraft('ana')).toBeNull();
+      expect(sessionStorage.length).toBe(0);
+    }
   });
 
   it('stays on the page for any other refusal', async () => {

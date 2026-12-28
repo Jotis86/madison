@@ -105,11 +105,11 @@ export function RuleApprovals({
               <div
                 key={approval.id}
                 role="group"
-                aria-label={approval.ruleName}
+                aria-label={withUnseenShown(approval.ruleName)}
                 className="flex flex-col gap-3 px-4 py-3 text-sm sm:flex-row sm:items-start sm:justify-between"
               >
                 <div className="min-w-0 space-y-1">
-                  <RuleName name={withUnseenShown(approval.ruleName)} platform={approval.platform} />
+                  <RuleName name={approval.ruleName} platform={approval.platform} />
                   <ul className="space-y-0.5 pl-7 text-muted-foreground">
                     {approval.changes.map((change) => (
                       <li key={change.id} className="wrap-anywhere">

@@ -44,7 +44,12 @@ export interface MadisonEventDetails {
   until?: string;
   reason?: string;
   change?: MadisonAccountChange;
-  run?: { kind: MadisonSweepKind; status: 'failed' | 'parked'; error: string | null };
+  /** `checked`: the run read no data itself, and Zernio's alerts were checked all the same. */
+  run?:
+    | { kind: MadisonSweepKind; status: 'failed' | 'parked'; error: string | null; checked?: true }
+    /** The checks of the ad account stopped, or started again: its changes since `since` were not read. */
+    | { status: 'stopped' }
+    | { status: 'started'; since: string };
 }
 
 export const madisonEvents = pgTable(

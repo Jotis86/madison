@@ -18,7 +18,7 @@ export const PARTS = {
     '06-old-volumes.spec.ts',
     '18-cloud-adopted-owner.spec.ts',
   ],
-  connections: ['07-connect-ads.spec.ts', '07-connections-ui.spec.ts'],
+  connections: ['07-connect-ads.spec.ts', '07-connection-gone.spec.ts', '07-connections-ui.spec.ts', '07-late-accounts.spec.ts'],
   // The set-up in the browser and in the terminal. This part builds the images itself (e2e.yml), because 08-install-in-browser.spec.ts
   // builds them again in a second folder, and that is fast only after a build on the same computer. So it has less to test.
   'set-up': [

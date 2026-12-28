@@ -16,7 +16,7 @@ const daysBetween = (from: string, to: string): number => (Date.parse(to) - Date
 const rounded = (amount: number): number => Number(amount.toPrecision(2));
 
 /**
- * Null when the numbers do not say it: too few days with spend, or a campaign or a page of rows that was not read, which would make the
+ * Null when the numbers do not say it: too few days with spend, or a campaign or days that were not read, which would make the
  * total too small.
  */
 export function usualSpendOf({
@@ -29,7 +29,7 @@ export function usualSpendOf({
   /** The account's date. */
   today: string;
 }): number | null {
-  if (economics.partial) return null;
+  if (economics.missing) return null;
   const read = new Set(economics.daily.map(({ campaignId }) => campaignId));
   if (inventory.some(({ platformCampaignId, spendInWindow }) => spendInWindow > 0 && !read.has(platformCampaignId))) return null;
   const from = shiftDate(today, -USUAL_SPEND_DAYS);

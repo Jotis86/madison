@@ -8,6 +8,7 @@ import { DataTable, type DataTableColumn } from '@/components/ui/DataTable';
 import { History } from '@/components/ui/icons';
 import { toast } from '@/components/ui/sonner';
 import { StatusPill } from '@/components/ui/status-pill';
+import { withUnseenShown } from '@/libs/unseen-signs';
 import { formatDateTime } from '@madison/core/madison/format';
 import type { RuleLogEntry } from '@madison/core/madison/user-rules/contract';
 import { browserTimeZone } from '../chat/chat-api';
@@ -71,7 +72,9 @@ export function RuleLog({
       cell: (entry) => (
         <div className="min-w-0 space-y-0.5">
           <RuleName name={entry.name} platform={entry.platform} />
-          <span className="block whitespace-normal pl-7 text-xs text-muted-foreground">{`${changeText(entry)}. Rule: ${entry.ruleName}`}</span>
+          <span className="block whitespace-normal pl-7 text-xs text-muted-foreground">
+            {withUnseenShown(`${changeText(entry)}. Rule: ${entry.ruleName}`)}
+          </span>
         </div>
       ),
     },
@@ -108,7 +111,7 @@ export function RuleLog({
           <Button
             size="sm"
             variant="outline"
-            aria-label={`Undo the change of ${entry.name}`}
+            aria-label={`Undo the change of ${withUnseenShown(entry.name)}`}
             onClick={() => {
               undo.reset();
               setUndoing(entry);
@@ -155,7 +158,9 @@ export function RuleLog({
         }}
         description={
           <>
-            {undoing ? `This changes your live ads now. ${undoText(undoing)} Zernio refuses it when someone changed it since.` : null}
+            {undoing
+              ? `This changes your live ads now. ${withUnseenShown(undoText(undoing))} Zernio refuses it when someone changed it since.`
+              : null}
             {undo.error ? (
               <span role="alert" className="mt-2 block text-foreground">
                 <ErrorMark />

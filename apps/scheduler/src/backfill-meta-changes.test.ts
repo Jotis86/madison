@@ -64,7 +64,7 @@ describe('backfillMetaChanges', () => {
         data: [row({ event_time: '2026-11-03T05:00:00+0000' }), row({ event_type: 'ad_account_billing_charge' })],
         paging: { after: 'p2' },
       })
-      .mockResolvedValueOnce({ data: [row({ object_name: 'Campaign B [QA test 2]' })] });
+      .mockResolvedValueOnce({ data: [row({ object_name: 'zz-test-2' })] });
     expect(await run()).toEqual({
       since: '2026-05-11',
       upTo: '2026-11-03T00:00:00.000Z',

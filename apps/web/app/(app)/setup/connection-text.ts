@@ -1,4 +1,5 @@
 import type { AdsConnection, SetupStatus, ZernioKeyStatus, ZernioState } from '@madison/core/madison';
+import { CONNECTION_GONE } from '@madison/core/madison/feed/account-message';
 import { ZERNIO_FOR_ALERTS } from '@madison/core/madison/setup/cloud-keys-contract';
 
 import type { PillVariant } from '@/components/ui/status-pill';
@@ -109,7 +110,11 @@ export function adsText({ platform, state, issues }: Pick<AdsConnection, 'platfo
     case 'reconnect':
       return { label: 'Connection ended', variant: 'danger', help: `Your ${MADISON_PLATFORM_LABELS[platform]} connection has ended.` };
     case 'not_found':
-      return { label: 'Choose again', variant: 'warning', help: 'Madison no longer reaches this ad account in Zernio.' };
+      return {
+        label: 'Not connected',
+        variant: 'danger',
+        help: `${CONNECTION_GONE}.`,
+      };
     case 'not_chosen':
       return { label: 'Not monitored', variant: 'warning', help: null };
     case 'missing':
@@ -122,7 +127,7 @@ export function adsText({ platform, state, issues }: Pick<AdsConnection, 'platfo
 }
 
 /** The platform has no login that works: its main button opens one. */
-export const needsLogin = (state: AdsConnection['state']): boolean => state === 'missing' || state === 'reconnect';
+export const needsLogin = (state: AdsConnection['state']): boolean => state === 'missing' || state === 'reconnect' || state === 'not_found';
 
 /** The Codex sign-in of a Codex install, for its row. `line`: what to do when it does not work; the badge says the rest. */
 export function codexText(model: Extract<NonNullable<SetupStatus['model']>, { runtime: 'codex' }>): StateText & { line: string | null } {

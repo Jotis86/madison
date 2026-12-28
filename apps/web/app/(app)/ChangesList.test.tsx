@@ -1,17 +1,25 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ChangeItem } from '@madison/core/madison';
 
 const nav = vi.hoisted(() => ({ push: vi.fn() }));
 vi.mock('next/navigation', () => ({ useRouter: () => nav }));
+vi.mock('@/components/ui/sonner', () => ({ toast: { error: vi.fn() } }));
+
+import { toast } from '@/components/ui/sonner';
 
 import { ChangeFilters, ChangesList, NO_CHANGE_FILTERS } from './ChangesList';
 import { AccountsProvider, PlatformProvider, type PlatformView } from './platform';
 
 beforeEach(() => vi.stubEnv('TZ', 'Europe/Madrid'));
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
 
 const change = (overrides: Partial<ChangeItem>): ChangeItem => ({
   platform: 'google',
@@ -58,12 +66,49 @@ describe('ChangesList', () => {
     expect(screen.getByText('Wed, 14 Oct 2026, 04:15 GMT-4')).toBeTruthy();
   });
 
-  it('downloads the days of the person who looks', () => {
-    vi.stubEnv('TZ', 'America/New_York');
-    render(<ChangeFilters value={NO_CHANGE_FILTERS} options={undefined} filters={{ days: '7' }} onChange={() => {}} onReset={() => {}} />);
-    const link = screen.getByRole('link', { name: 'Download CSV' }).getAttribute('href')!;
+  /** Presses "Download CSV"; gives the addresses that were asked for, and the name of each file that the browser got. */
+  async function download(answer: () => Response) {
+    const asked: string[] = [];
+    const files: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        asked.push(url);
+        return answer();
+      }),
+    );
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => 'blob:file', revokeObjectURL: () => {} }));
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      files.push(this.download);
+    });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ChangeFilters value={NO_CHANGE_FILTERS} options={undefined} filters={{ days: '7' }} onChange={() => {}} onReset={() => {}} />
+      </QueryClientProvider>,
+    );
+    const button = screen.getByRole('button', { name: 'Download CSV' });
+    await userEvent.click(button);
+    await waitFor(() => expect(button.hasAttribute('disabled')).toBe(false));
+    click.mockRestore();
+    return { asked, files };
+  }
 
-    expect(new URL(link, 'https://m.example').searchParams.get('timeZone')).toBe('America/New_York');
+  it('downloads the days of the person who looks, under the name that the file has', async () => {
+    vi.stubEnv('TZ', 'America/New_York');
+    const { asked, files } = await download(
+      () => new Response('a,b', { headers: { 'content-disposition': 'attachment; filename="madison-changes-2026-10-14.csv"' } }),
+    );
+    expect(asked).toHaveLength(1);
+    const { pathname, searchParams } = new URL(asked[0]!, 'https://m.example');
+    expect([pathname, searchParams.get('days'), searchParams.get('timeZone')]).toEqual(['/api/changes/export', '7', 'America/New_York']);
+    expect(files).toEqual(['madison-changes-2026-10-14.csv']);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('says why there is no file, and saves none', async () => {
+    const { files } = await download(() => Response.json({ error: 'Choose a shorter period.', code: 'range_too_large' }, { status: 400 }));
+    expect(vi.mocked(toast.error).mock.calls.map(([message]) => message)).toEqual(['Choose a shorter period.']);
+    expect(files).toEqual([]);
   });
 
   it('opens a change to its old and new values', async () => {

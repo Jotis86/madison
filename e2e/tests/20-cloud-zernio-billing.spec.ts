@@ -74,10 +74,14 @@ for (const [name, viewport] of [
     const before = await starts();
     if (name === 'desktop') await problem().getByRole('button', { name: 'Try again' }).click();
     else await connect();
-    await expect((await openedPicker(page)).getByRole('option', { name: /Example New Shop/ })).toBeVisible({ timeout: 60_000 });
+    const accounts = await openedPicker(page);
+    await expect(accounts.getByRole('option', { name: /Example New Shop/ })).toBeVisible({ timeout: 60_000 });
     expect(await starts()).toBe(before + 1);
     await expect(row().getByText(FREE)).toHaveCount(0);
     if (name === 'desktop') await shot(page, 'after-the-card');
+    // An open list opens again when the page is loaded again soon after a login. The next test starts with it closed.
+    await accounts.getByRole('button', { name: 'Close' }).click();
+    await expect(accounts).toHaveCount(0);
   });
 
 test('a card that Zernio wants to check first: its own reason, and not the card form again', async () => {

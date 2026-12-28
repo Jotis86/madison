@@ -1,7 +1,7 @@
 ---
 title: Zernio MCP
 description: The Zernio MCP server (API v2): how to call an operation, the ads reads, the GAQL query, ids, conventions, rate limits, and the writes (ads changes are staged for staff).
-updated: 2026-12-14
+updated: 2026-12-27
 ---
 
 # Zernio MCP (mcp.zernio.com/v2/mcp)
@@ -88,6 +88,8 @@ Keyword and negative inventory:
 ## Conventions and caveats
 
 - Money is in each ad account's native currency; nodes can mix currencies, read the `currency` field. Recommendation `details` and the search terms' `costMicros` are in micros.
+- The amounts in the Meta rows of `listAdAccountActivity`, in the fixed budgets of `listAdAccountHighDemandPeriods`, and in the budgets, bids and spending limits that you ask with `fields` from `getCampaign` or `getAdSet` on Meta are Meta's own: divide them by 100, except in CLP, COP, CRC, HUF, ISK, IDR, JPY, KRW, PYG, TWD and VND, where they are whole units already. `spend` in Meta insights is in normal units: do not divide it.
+- An amount in a write is in the ad account's currency, as people write it: `12.5` is 12.50. Never put `currency` in the body of a new ad, a boost or a messaging ad: the service refuses it.
 - Day buckets are the ad account's calendar days. Metrics sync every 15 minutes; only the last 7 days are refreshed. When `meta.backfillPending` is true, older days are still loading: read again later.
 - `conversions` can be fractional. `reach` is 0 on Google. Google returns `actions` as `{}`: use `allConversions`. `ctr` is a percentage. Soft-deleted ads stay in totals as `status: cancelled`.
 - An error is `{ error: { code, message, param, issues, accepted } }`: `issues` and `accepted` say what to fix.

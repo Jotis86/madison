@@ -7,6 +7,7 @@
 // With `own`, Madison's own files show under the workspace's, by the rule that lays them in the sandbox of a run (visibleDefaults).
 
 import { visibleDefaults } from '../../../../../apps/server/src/agent-paths.ts';
+import { isAssetFile } from '../asset-files';
 import type { Brain, BrainEdge, BrainNode } from '../contract';
 import { parseFrontmatter } from '../frontmatter';
 import type { BrainEntry } from './types';
@@ -34,7 +35,8 @@ const READ_BUDGET = 6 * 1024 * 1024;
 /**
  * What a map says beside the names of its files, in characters of its JSON: descriptions, open questions, links and learnings. A
  * link names two files, and a learning stands in each file that it names, so a map can be larger than its texts. Past it, the
- * others are left out, and the map says so (`partial`).
+ * others are left out, and the map says so (`partial`). The texts go first, with their links and learnings: only after them the
+ * descriptions of images and other assets, and the links to them. So a brain with very many images still has its texts.
  */
 const SAID_BUDGET = 4 * 1024 * 1024;
 /** What one of them costs beside its texts. */
@@ -237,18 +239,22 @@ export async function brainMapOf(
   const nodes = new Map<string, BrainNode>();
   /** The texts of each node, by the path of the file: a skill of Madison's own can have a file of the workspace in its folder. */
   const nodeTexts = new Map<string, string[]>();
+  /** The descriptions of the assets that are no texts, by id. */
+  const assetDescriptions = new Map<string, string>();
   const node = (n: Omit<BrainNode, 'lastCommit' | 'openQuestions' | 'learnings' | 'own'>, ofFiles: string[]) => {
     const isOwn = ofFiles.every((path) => shown.has(path));
     const said = ofFiles.filter((path) => path.endsWith('.md'));
     const description = short(n.description, LONGEST.description);
     const asks = said.find((path) => openQuestions(read(path)).length > 0);
     const questions = asks === undefined ? [] : openQuestions(read(asks));
+    const waits = isAssetFile(n.id) && !shown.has(n.id);
+    if (waits && description) assetDescriptions.set(n.id, description);
     nodes.set(n.id, {
       ...n,
       title: short(n.title, LONGEST.title),
       group: short(n.group, LONGEST.group),
       updated: n.updated && short(n.updated, LONGEST.updated),
-      description: description && (shown.has(n.id) || fits(description)) ? description : '',
+      description: !waits && description && (shown.has(n.id) || fits(description)) ? description : '',
       lastCommit: null,
       openQuestions: questions.filter((question) => (asks !== undefined && shown.has(asks)) || fits(question)),
       learnings: [],
@@ -372,13 +378,41 @@ export async function brainMapOf(
     }
   };
   if (nodes.has(MASTER)) for (const path of imports) link(MASTER, path, 'imports', shown.has(MASTER));
+  /** The links to assets, after all others. */
+  const toAssets: Array<{ from: string; to: string; own: boolean }> = [];
+  let assetsCut = false;
   for (const [id, said] of nodeTexts)
     for (const file of said)
       for (const path of mentions(read(file), skills)) {
         const own = shown.has(file);
+        if (isAssetFile(path)) {
+          if (own || toAssets.length < MOST_LOOKS) toAssets.push({ from: id, to: path, own });
+          else assetsCut = true;
+          continue;
+        }
         if (!own && !look()) break;
         if (nodes.has(path) || !byPath.has(path)) link(id, path, 'mentions', own);
       }
+
+  const learnings = parseLearnings(read(LEARNINGS));
+  const learn = (isWanted: (path: string) => boolean) => {
+    for (const { files: recordedIn, ...learning } of learnings)
+      for (const file of new Set(recordedIn.map(cloudPathOf))) {
+        const named = isWanted(file) ? nodes.get(file) : undefined;
+        if (named && fits(learning.who, learning.learning, learning.kind)) named.learnings.push(learning);
+      }
+  };
+  learn((path) => !isAssetFile(path));
+  // All that the page draws on its map is said now.
+  const textsLeftOut = partial;
+  partial ||= assetsCut;
+
+  learn(isAssetFile);
+  for (const [id, description] of assetDescriptions) if (fits(description)) nodes.get(id)!.description = description;
+  for (const { from, to, own } of toAssets) {
+    if (!own && !look()) continue;
+    if (nodes.has(to) || !byPath.has(to)) link(from, to, 'mentions', own);
+  }
 
   // The files that the map does not draw are named too (a README, a PDF in knowledge/, a script of a skill), and so are links
   // like `[prices](../prices.pdf)`. The page asks before a file is deleted.
@@ -399,12 +433,6 @@ export async function brainMapOf(
     }
   }
 
-  for (const { files: recordedIn, ...learning } of parseLearnings(read(LEARNINGS)))
-    for (const file of new Set(recordedIn.map(cloudPathOf))) {
-      const named = nodes.get(file);
-      if (named && fits(learning.who, learning.learning, learning.kind)) named.learnings.push(learning);
-    }
-
   const workspaceMaster = workspaceTexts.get(MASTER) ?? '';
   const company = /^## The company[ \t]*\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(workspaceMaster)?.[1] ?? '';
   const companyFile = workspaceTexts.get(COMPANY_FILE) ?? '';
@@ -424,5 +452,6 @@ export async function brainMapOf(
     fileLinks: [...fileLinks.values()],
     textsUnread: workspaceEntries.some(({ path }) => isMapText(path) && !workspaceTexts.has(path)),
     partial,
+    textsLeftOut,
   };
 }

@@ -16,6 +16,7 @@ const fetchMock = vi.fn<typeof fetch>();
 const data = {
   currency: 'EUR',
   timeZone: 'Europe/Madrid',
+  accounts: [],
   scopes: { campaigns: [], adGroups: [] },
   status: { checks: [] },
 } as unknown as FeedResponse;

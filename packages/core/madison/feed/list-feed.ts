@@ -1,7 +1,7 @@
 import { listAdSetNames } from '@madison/core/ads';
 import { getDb } from '@madison/core/db';
 import { activeCompanyConfig } from '../active-workspace';
-import { madisonAccountsOf, type MadisonConfig, type MadisonPlatform } from '../config';
+import { madisonAccountsOf, type MadisonConfig, type MadisonPlatform, RULE_CHECK_KIND } from '../config';
 import { listEventScopes } from '../repositories/events.repository';
 import { listFindingScopes } from '../repositories/findings.repository';
 import { findLatestSnapshot } from '../repositories/snapshots.repository';
@@ -9,14 +9,17 @@ import { findOwnRuleIds, findOwnRules, isMissingTable } from '../repositories/ow
 import { findRulesSetup } from '../repositories/rules-setup.repository';
 import { cloudMode } from '../install-mode';
 import { orderKey, readFirstOrders, readSweepOrders, sweepTurn } from '../repositories/sweep-orders';
-import { findFirstGoodSweeps, findLatestSweepsPerKind, hasJudgedDaily } from '../repositories/sweeps.repository';
+import { findDailyGap, findFirstGoodSweeps, findLatestSweepsPerKind, findStop, hasJudgedDaily } from '../repositories/sweeps.repository';
 import { checkOf, madisonRules, makesNow } from '../rules/definitions';
-import { SWEEP_KINDS } from '../schedule';
+import { missingDaysOf } from '../missing-days';
+import { accountClock, SWEEP_KINDS } from '../schedule';
 import { secondCheckStands } from '../second-check';
 import { checksToAdd, withReasonsOfNow } from '../setup/left-out-rules';
 import { nextRunsNow, waitingSince } from '../setup/next-runs';
 import { HOURLY_WAITS_MS, isOnTheWay } from '../setup/stuck-setup';
+import { AD_ACCOUNT_NOT_ACTIVE, TOO_MUCH_DATA } from '../stored-errors';
 import type { CheckStatus, FeedSweep, JobsStatus, SourceFailure, SweepKind, SweepReviewJob, SweepRow } from '../types';
+import { type AccountMessage, CHECKS_STOPPED, firstMessage } from './account-message';
 import { describeChecks, describeFailedSources } from './describe-checks';
 import { describeScopes, type FeedScopes } from './describe-scopes';
 import { readJobsStatus, readLastSweepReviews } from './list-jobs';
@@ -77,10 +80,17 @@ export interface FeedResponse {
     firstCheck: FirstCheck | 'off';
     /** The kinds of check that run, or wait for their turn, on this one. */
     running: SweepKind[];
-    /** Its daily alerts are made, and no daily check has judged one of them yet: with no problem found, that is only so far. */
+    /**
+     * Its daily alerts are made, and no daily check has judged one of them yet, or its hourly ones wait for the first check after a stop: with
+     * no problem found, that is only so far.
+     */
     dailyWaits?: true;
     /** How many of its checks did not run on their last run. Absent: none, or its checks are switched off. */
     checksNotRun?: number;
+    /** What keeps Madison from its numbers: one at a time. */
+    message?: AccountMessage;
+    /** Its last hourly or daily check judged no alert, so an empty list of problems says nothing. */
+    notJudged?: true;
   }>;
   timeZone: string;
   currency: string;
@@ -257,6 +267,73 @@ async function waitsForDaily({
   return madisonRules(account).some((rule) => made.has(checkOf(rule)) && daily.some(({ key }) => key === rule.checkKey));
 }
 
+/** For each check of an ad account whose connection was removed. */
+const STOPPED_CHECK = { state: 'not-run', reason: CHECKS_STOPPED } as const;
+
+const hasError = (sweep: SweepRow | undefined, error: string): boolean =>
+  Object.values(sweep?.summary?.sources ?? {}).some((source) => source.error === error);
+
+/** The last hourly or daily check of the ad account. */
+const newestOf = ({ hourly, daily }: Partial<Record<SweepKind, SweepRow>>): SweepRow | undefined =>
+  hourly && daily ? (hourly.startedAt > daily.startedAt ? hourly : daily) : (hourly ?? daily);
+
+/** What to tell of the ad account's numbers. `nextAt`: when its next daily check comes, the second try of a day too. */
+async function messageOf({
+  db,
+  account,
+  finished,
+  stopped,
+  nextAt,
+  now,
+}: {
+  db: ReturnType<typeof getDb>;
+  account: MadisonConfig;
+  /** The checks are stopped, and this is when the next one looks for the connection. */
+  stopped: { nextAt: string | null } | null;
+  finished: Partial<Record<SweepKind, SweepRow>>;
+  nextAt: string | null;
+  now: Date;
+}): Promise<AccountMessage | null> {
+  if (!account.enabled) return null;
+  if (stopped) return { kind: 'stopped', ...stopped };
+  const { daily } = finished;
+  const noReport = async (): Promise<AccountMessage | null> => {
+    if (daily?.status !== 'parked' && daily?.status !== 'failed') return null;
+    const { lastGood, since } = await findDailyGap(db, account);
+    const dayOf = (at: Date) => accountClock({ now: at, timeZone: account.timeZone }).date;
+    // One that a person started after the good one of the same day: the report of that day is there.
+    if (lastGood && dayOf(lastGood) === dayOf(now)) return null;
+    return {
+      kind: 'no-report',
+      since: (since ?? daily.startedAt).toISOString(),
+      nextAt,
+      tooMuch: hasError(daily, TOO_MUCH_DATA),
+    };
+  };
+  const missing = missingDaysOf(daily ?? null);
+  return firstMessage([
+    hasError(newestOf(finished), AD_ACCOUNT_NOT_ACTIVE) ? { kind: 'not-active' } : null,
+    await noReport(),
+    missing && { kind: 'missing-days', missing },
+  ]);
+}
+
+/**
+ * The alerts of an ad account were not looked at in the last round of a kind. Only the checks of Madison's own alerts say so: the others can
+ * run in each round, also when no alert was read. An alert that is new, or not for this ad account, is no fault of a round that ended well.
+ */
+const hasUnjudged = ({ checks, finished }: { checks: CheckStatus[]; finished: Partial<Record<SweepKind, SweepRow>> }): boolean =>
+  (['hourly', 'daily'] as const).some((kind) => {
+    const run = finished[kind];
+    // After a stop the alerts wait for the next check of the kind: no check failed (`dailyWaits`).
+    if (!run || run.summary?.stopped) return false;
+    // The large ad account whose daily numbers are too much has its alerts judged, and a message of its own. An hour has neither.
+    if (kind === 'hourly' && run.status === 'parked') return true;
+    const alerts = checks.filter((check) => check.kind === kind && check.key in RULE_CHECK_KIND);
+    if (alerts.some(({ state }) => state === 'ok')) return false;
+    return run.status !== 'ok' || hasError(run, AD_ACCOUNT_NOT_ACTIVE) || alerts.some(({ state }) => state === 'skipped');
+  });
+
 async function readAccount({
   db,
   workspaceId,
@@ -277,7 +354,8 @@ async function readAccount({
   now: Date;
 }) {
   const { customerId } = account;
-  const [findingScopes, eventScopes, sweepsPerKind, snapshot, jobs, reviews] = await Promise.all([
+  const [stop, findingScopes, eventScopes, sweepsPerKind, snapshot, jobs, reviews] = await Promise.all([
+    findStop(db, { workspaceId, customerId }),
     listFindingScopes(db, { workspaceId, customerId }),
     listEventScopes(db, { workspaceId, customerId }),
     findLatestSweepsPerKind(db, { workspaceId, customerId }),
@@ -303,9 +381,11 @@ async function readAccount({
         {
           last: last ? toFeedSweep(last) : null,
           // The planned checks leave out an ad account that is switched off. `waitingSince`: one that still waits for its turn.
-          nextAt: account.enabled
-            ? (kind !== 'hourly' && waitingSince(kind, { last: last?.startedAt ?? null, now })) || nextRuns[kind]
-            : null,
+          // Nor are the checks of one that is stopped: each round only looks whether its connection is back.
+          nextAt:
+            account.enabled && !stop
+              ? (kind !== 'hourly' && waitingSince(kind, { last: last?.startedAt ?? null, now })) || nextRuns[kind]
+              : null,
           running: sweepTurn({ last, order: orders[orderKey(kind, customerId)], now }).state === 'busy',
           lastJob: reviews[kind],
         },
@@ -313,38 +393,58 @@ async function readAccount({
     }),
   ) as FeedResponse['status']['kinds'];
   const busy = Object.values(kinds).some(({ running }) => running);
-  const ended = Object.values(sweepsPerKind.finished);
+  // A stop is no check that ended.
+  const ended = Object.values(sweepsPerKind.finished).filter((sweep) => !sweep?.summary?.stopped);
   // The first good check can end between the two reads.
   const checked = checkedBefore || ended.some((sweep) => sweep?.status === 'ok');
   const { hourly } = sweepsPerKind.finished;
   const hourlyNow = hourly && (await withReasonsOfNow(db, account, hourly));
   const second = sweepsPerKind.finished.daily?.summary?.second;
+  // As the cron sends it (scheduler cloud/dispatch.ts): not on an account that is off, or when the daily checks are.
+  const triesAgain = Boolean(second && account.enabled && nextRuns.daily && secondCheckStands(second, { now, timeZone: account.timeZone }));
   const described = describeChecks({
     latestFinished: { ...sweepsPerKind.finished, ...(hourlyNow && { hourly: hourlyNow }) },
     config: account,
-    // As the cron sends it (scheduler cloud/dispatch.ts): not on an account that is off, or when the daily checks are.
-    triesAgain: Boolean(second && account.enabled && nextRuns.daily && secondCheckStands(second, { now, timeZone: account.timeZone })),
+    triesAgain,
   });
   const { finished } = sweepsPerKind;
   const found = await withGoneAlerts({ db, account, checks: described, finished });
   const row = found.some(({ state }) => state === 'not-set-up') ? await readRulesSetup(db, { workspaceId, customerId }) : null;
-  const unwatched = await unwatchedOf({ db, workspaceId, account, checks: found, finished, row, now });
-  const checks = await withNewAlerts({ db, account, checks: found, finished, row, now });
+  const unwatched = stop ? null : await unwatchedOf({ db, workspaceId, account, checks: found, finished, row, now });
+  const read = await withNewAlerts({ db, account, checks: found, finished, row, now });
+  // Of the kinds that ran last before the stop, nothing is checked now either.
+  const checks = stop ? read.map((check) => (check.state === 'not-used' ? check : { ...check, ...STOPPED_CHECK })) : read;
   // No daily check comes for an ad account that is switched off, or while the schedule of the daily checks is off.
-  const planned = account.enabled && nextRuns.daily !== null;
-  const dailyWaits = planned && (await waitsForDaily({ db, account, checks, hasEnded: finished.daily !== undefined }));
+  const planned = account.enabled && nextRuns.daily !== null && !stop;
+  // After a stop the daily check can be the first one: then the hourly alerts wait too.
+  const hourlyWaits = Boolean(finished.hourly?.summary?.stopped);
+  const dailyWaits =
+    account.enabled &&
+    !stop &&
+    (hourlyWaits || (planned && (await waitsForDaily({ db, account, checks, hasEnded: finished.daily !== undefined }))));
   const { platform } = account;
+  const nextDaily = triesAgain && second ? second.hour : kinds.daily.nextAt;
+  const stopped = stop && { nextAt: nextRuns.hourly };
+  const message = await messageOf({ db, account, finished, stopped, nextAt: nextDaily, now });
   const status: FeedResponse['status'] = {
     campaignsWatched: snapshot ? snapshot.payload.campaigns.filter((campaign) => campaign.status === 'ENABLED').length : null,
     checks,
-    failedSources: describeFailedSources(sweepsPerKind.finished),
+    failedSources: stop ? [] : describeFailedSources(sweepsPerKind.finished),
     firstCheck: checked ? 'done' : busy ? 'running' : ended.length > 0 ? 'failed' : 'none',
     hadResults,
     unwatched: unwatched && { ...unwatched, platforms: [platform], checked: [] },
     kinds,
     jobs,
   };
-  return { status, scopeRows, campaignNames, adSetNames, dailyWaits };
+  return {
+    status,
+    scopeRows,
+    campaignNames,
+    adSetNames,
+    dailyWaits,
+    message,
+    notJudged: account.enabled && (stop !== null || hasUnjudged({ checks, finished })),
+  };
 }
 
 /** Two ad accounts that a person chose in the set-up have their first checks in the same hour. */
@@ -441,6 +541,8 @@ export async function listFeed({
       running: SWEEP_KINDS.filter((kind) => reads[index].status.kinds[kind].running),
       ...(reads[index].dailyWaits ? { dailyWaits: true } : {}),
       ...(notRun[index] > 0 ? { checksNotRun: notRun[index] } : {}),
+      ...(reads[index].message ? { message: reads[index].message } : {}),
+      ...(reads[index].notJudged ? { notJudged: true } : {}),
     })),
     timeZone: first.timeZone,
     currency: first.currency,

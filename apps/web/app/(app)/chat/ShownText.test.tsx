@@ -2,6 +2,7 @@
 import { cleanup, render } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { partsOf } from '@/libs/unseen-signs';
 import { ShownText } from './ShownText';
 import { StagedFileRow } from './StagedFiles';
 import { ArgumentList } from './ToolCall';
@@ -17,6 +18,12 @@ describe('ShownText', () => {
     ['Hebrew with a mark of direction', 'מחיר\u200E (USD)'],
     ['Persian with a non-joiner', 'می\u200Cخواهم'],
     ['Hindi with a joiner', 'क्\u200Dष'],
+    ['Persian with a non-joiner after a digit', '\u06F5\u200Cام'],
+    ['Persian with a non-joiner and a mark of direction', 'می\u200C\u200Fخواهم'],
+    ['Arabic with an Arabic mark of direction', 'السعر 10$\u061C فقط'],
+    ['Hindi with a non-joiner after a digit', '\u0967\u200Cला'],
+    ['Mongolian with a form sign and a vowel separator', 'ᠭ\u180Bᠠ ᠬᠠᠷ\u180Eᠠ ᠨ\u180F'],
+    ['Mongolian with a form sign before a separator and a joiner', 'ᠨ\u180B\u180Eᠠ ᠠ\u180B\u200Dᠠ \u200Aᠠ\u200D'],
     ['Thai with places for a line break', 'สวัสดี\u200Bครับ'],
     ['a Japanese name with its own form', '葛\u{E0100}城'],
     ['tabs, line breaks and no-break spaces', '\ta\n\u00A0b\u202Fc'],
@@ -35,6 +42,10 @@ describe('ShownText', () => {
     ['a row of variation signs after an emoji', '❤\uFE0F\uFE0F\uFE01', '❤\uFE0FU+FE0F U+FE01'],
     ['a mark of direction in English', 'ab\u200Fc', 'abU+200Fc'],
     ['a row of marks of direction in Hebrew', 'מחיר\u200E\u200F\u200E (USD)', 'מחיר\u200EU+200F U+200E (USD)'],
+    ['a non-joiner after an Arabic mark of direction', 'سعر\u061C\u200C\u200C', 'سعر\u061CU+200C U+200C'],
+    ['a joiner after a Mongolian separator', 'ᠷ\u180E\u200Dᠠ', 'ᠷ\u180EU+200Dᠠ'],
+    ['a row of Mongolian form signs', 'ᠭ\u180B\u180C\u180D\u180Fᠠ', 'ᠭ\u180BU+180C U+180D U+180Fᠠ'],
+    ['a row of Mongolian separators', 'ᠷ\u180E\u180E\u180Bᠠ', 'ᠷ\u180EU+180E U+180Bᠠ'],
     ['a line return in a line', 'a\rb', 'aU+000Db'],
     ['a soft hyphen', 'a\u00ADb', 'aU+00ADb'],
   ])('gives the code of %s', (_, text, expected) => {
@@ -45,6 +56,18 @@ describe('ShownText', () => {
     const start = performance.now();
     expect(shown(`${'\u200F'.repeat(20_000)}א`).startsWith('\u200FU+200F')).toBe(true);
     expect(performance.now() - start).toBeLessThan(2_000);
+  });
+
+  it('gives a code in each row of four signs that do not show, after a letter of any script', () => {
+    const signs = [...'\u061C\u200B\u200C\u200D\u200E\u200F\u180B\u180C\u180E\u180F\uFE0E\uFE0F'];
+    const rowsOf = (length: number): string[] =>
+      length === 0 ? [''] : rowsOf(length - 1).flatMap((row) => signs.map((sign) => row + sign));
+    const rows = rowsOf(4);
+    expect(rows).toHaveLength(12 ** 4);
+    const unmarked = ['a', 'س', '\u06F5', 'क', 'ᠠ', 'ក', 'ท', '👩'].flatMap((letter) =>
+      rows.filter((row) => partsOf({ text: `س ${letter}${row}` }).length === 1).map((row) => letter + escape(row)),
+    );
+    expect(unmarked).toEqual([]);
   });
 
   it('knows a byte order mark only at the start of a file', () => {

@@ -28,8 +28,8 @@ type Extra = Record<string, unknown>;
 
 /** Zernio's own Meta app: Meta names it "Social Media Connector" on what the product does in the account. */
 const ZERNIO_APP_ID = '712341431446535';
-/** Test campaigns are named `zz-...` or carry `QA`: `zz-test-1 cbo`, `Campaign B [QA test 2]`. */
-const QA_NAME = /^zz[-_]|\bqa\b/i;
+/** The name of a test starts with `zz-`: `zz-test-1 cbo`. */
+const TEST_NAME = /^zz-/i;
 /** Meta's legacy object names: a campaign group is a campaign, a "campaign" an ad set, an "ad group" an ad. */
 const RESOURCE_TYPES: Record<string, string> = { CAMPAIGN_GROUP: 'CAMPAIGN', CAMPAIGN: 'AD_SET', ADGROUP: 'AD', ACCOUNT: 'ACCOUNT' };
 /**
@@ -79,14 +79,18 @@ const operationOf = (eventType: string) =>
 const isPayment = (value: unknown): value is Extra =>
   typeof value === 'object' && value !== null && (value as Extra).type === 'payment_amount';
 
-/** Meta states money in the currency's minor unit: `{ old_value: 200, currency: 'EUR', additional_value: 'Per day' }` is 2 EUR a day. */
+/** The currencies that Meta counts in whole units: https://developers.facebook.com/docs/marketing-api/currencies. The list of ISO 4217 is another one. */
+const WHOLE_UNIT_CURRENCIES: ReadonlySet<unknown> = new Set(['CLP', 'COP', 'CRC', 'HUF', 'ISK', 'IDR', 'JPY', 'KRW', 'PYG', 'TWD', 'VND']);
+
+/** Meta states money in hundredths: `{ old_value: 200, currency: 'EUR', additional_value: 'Per day' }` is 2 EUR a day. In WHOLE_UNIT_CURRENCIES, 200 is 200. */
 function money(value: Extra): string | null {
   const amount = value.new_value ?? value.old_value;
   if (typeof amount !== 'number') return null;
+  const units = WHOLE_UNIT_CURRENCIES.has(value.currency) ? amount : amount / 100;
   const text =
     typeof value.currency === 'string'
-      ? new Intl.NumberFormat('en-GB', { style: 'currency', currency: value.currency }).format(amount / 100)
-      : (amount / 100).toFixed(2);
+      ? new Intl.NumberFormat('en-GB', { style: 'currency', currency: value.currency }).format(units)
+      : units.toFixed(2);
   return typeof value.additional_value === 'string' && value.additional_value ? `${text} ${value.additional_value.toLowerCase()}` : text;
 }
 
@@ -168,7 +172,7 @@ export function metaObjectsNamedBy(rows: MetaActivityRow[]): { adIds: string[]; 
  */
 function isAutomated({ row, names }: { row: MetaActivityRow; names: Array<string | null> }): boolean {
   if (isAudienceEvent(row.event_type) && (row.application_id === ZERNIO_APP_ID || row.actor_id === '0')) return true;
-  return names.some((name) => name !== null && QA_NAME.test(name));
+  return names.some((name) => name !== null && TEST_NAME.test(name));
 }
 
 const EXTRA_KEPT_CHARS = 20_000;

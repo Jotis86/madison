@@ -8,6 +8,7 @@ import { DismissLock } from '@/components/ui/dismiss-lock';
 import { DrawerBody, DrawerFooter, DrawerShell } from '@/components/ui/drawer-shell';
 import { toast } from '@/components/ui/sonner';
 import { useHasMore } from '@/components/ui/use-has-more';
+import { withUnseenShown } from '@/libs/unseen-signs';
 import { cn } from '@/libs/utils/cn';
 import type { RuleReview, UserRule } from '@madison/core/madison/user-rules/contract';
 import { MADISON_QUERY_KEY } from '../paged-list';
@@ -16,8 +17,10 @@ import { DraftConditions } from './DraftConditions';
 import { reviewRule, turnOnReviewed } from './rules-api';
 import { changeSentence, changeText, confirmSentence, limitsSentence, ruleSubject, scheduleLabel } from './rule-words';
 
-const listOf = (names: string[], total: number) =>
-  total > names.length ? `${names.join(', ')} and ${total - names.length} more` : names.join(', ');
+const listOf = (names: string[], total: number) => {
+  const shown = names.map(withUnseenShown).join(', ');
+  return total > names.length ? `${shown} and ${total - names.length} more` : shown;
+};
 
 function Review({ review: { rule, now, past } }: { review: RuleReview }) {
   const { draft } = rule;
@@ -34,7 +37,7 @@ function Review({ review: { rule, now, past } }: { review: RuleReview }) {
       )}
       <section>
         <h3 className="font-medium">What it changes</h3>
-        <p>{`${name}. ${ruleSubject(draft)}. ${scheduleLabel(draft)}.${confirmSentence(draft)}`}</p>
+        <p>{withUnseenShown(`${name}. ${ruleSubject(draft)}. ${scheduleLabel(draft)}.${confirmSentence(draft)}`)}</p>
         <DraftConditions draft={draft} />
         <p>
           {changeSentence(draft.change.step, currency)}. {limitsSentence(draft.change)}.
@@ -68,7 +71,9 @@ function Review({ review: { rule, now, past } }: { review: RuleReview }) {
         </p>
         <ul className="list-disc pl-5">
           {past.changes.map(({ date, name, type, from, to }, index) => (
-            <li key={index}>{`${date}, ${name}: ${changeText({ type, from, to, money: true, currency: past.currency })}`}</li>
+            <li
+              key={index}
+            >{`${date}, ${withUnseenShown(name)}: ${changeText({ type, from, to, money: true, currency: past.currency })}`}</li>
           ))}
         </ul>
         {past.total > 0 && /_(bid|target)$/.test(draft.change.step.type) ? (
@@ -207,7 +212,7 @@ export function ReviewDialog({ rule, refresh, onClose }: { rule: UserRule; refre
         focusText();
       }}
       size="lg"
-      title={`Turn on "${rule.name}"?`}
+      title={`Turn on "${withUnseenShown(rule.name)}"?`}
       description={<span className="sr-only">Look at what the rule would change. Nothing has changed yet.</span>}
     >
       <DismissLock locked={turnOn.isPending} />

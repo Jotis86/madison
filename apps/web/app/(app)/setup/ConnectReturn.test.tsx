@@ -571,7 +571,17 @@ describe('back without an answer of the login page', () => {
     expect(looks()).toEqual([`/api/setup/connect?state=${STATE}&last=1`]);
   });
 
-  it.each(['not_chosen', 'connected', 'no_access', 'not_found'] as const)(
+  it('a login that was not finished is told on an ad account that Madison no longer finds: it still needs one', async () => {
+    current = { ...setup, ads: [{ ...ad('google'), state: 'not_found', customerId: '123' }, ad('meta')] };
+    logins = [() => login('pending')];
+    rememberLogin({ state: STATE, platform: 'google', again: false });
+    comeBackTo('');
+    open();
+    expect(await (await row('Google Ads')).findByText('The Google Ads login was not finished.')).toBeTruthy();
+    expect((await row('Google Ads')).getByRole('button', { name: /^Try again/ })).toBeTruthy();
+  });
+
+  it.each(['not_chosen', 'connected', 'no_access'] as const)(
     'a person with a connected account of the platform (%s) reads nothing of a login that was not finished',
     async (state) => {
       current = { ...setup, ads: [{ ...ad('google'), state, customerId: state === 'not_chosen' ? null : '123' }, ad('meta')] };

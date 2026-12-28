@@ -271,7 +271,9 @@ describe('report sweeps', () => {
       '"madison_sweeps"."status" = $3 and "madison_sweeps"."report" is not null and "madison_sweeps"."started_at" >= $4',
     );
     expect(sqlOf()).toContain('order by "madison_sweeps"."started_at" desc, "madison_sweeps"."id" desc limit $5');
-    expect(sqlOf()).not.toContain('"summary"');
+    // Never the whole summary.
+    expect(sqlOf()).toContain(`"summary" -> 'sources' -> 'campaign-economics' -> 'missing'`);
+    expect(sqlOf()).not.toMatch(/"summary"(?! ->)/);
     expect(statements[0].values).toEqual(['w', '1234567890', 'ok', since.toISOString(), 5]);
   });
   it('lists them all with no date', async () => {

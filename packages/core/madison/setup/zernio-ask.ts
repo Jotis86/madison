@@ -9,7 +9,7 @@ import { activeWorkspaceId } from '../active-workspace';
 import { cloudMode } from '../install-mode';
 import { workspaceContext } from '../workspace-context';
 import { readZernioLogin } from '../zernio-login/login';
-import type { ZernioPage } from './connect-contract';
+import { BUSY_WAIT_S, ZERNIO_IS_BUSY, type ZernioPage } from './connect-contract';
 import { needsZernio } from './zernio-billing';
 
 /**
@@ -183,6 +183,7 @@ async function relayed(error: unknown, { late, mayHaveChanged }: Said): Promise<
       code: ErrorCodes.TEMPORARILY_UNAVAILABLE,
       status: 503,
       message: `Zernio is busy. ${tryAgainText(retryAfterSeconds)}`,
+      details: { reason: ZERNIO_IS_BUSY, waitSeconds: retryAfterSeconds ?? BUSY_WAIT_S },
     });
   if (status && status >= 400 && status < 500) {
     const needs = needsZernio(error.details);

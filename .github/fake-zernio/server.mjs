@@ -84,6 +84,8 @@ function write({ method, pathname, text }) {
  *   connectLogin 'connected' (the first value) | 'same' | 'denied' | { code, message }, a failure with that code: how the fake's sign-in page (`/__login/<id>`, opened by the person's browser) ends. A
  *                connected one adds a new connection with one ad account, and sends the browser back to the `redirectUrl` that Madison gave. 'same':
  *                the person took the login of a connection that ended, and it works again.
+ *   newAdAccounts [{ afterMs, adAccounts }]: the ad accounts of a new connection of `connectLogin`, in parts, as Zernio gets them from the ad
+ *                platform: each part is in the list so long after Madison first asks for it. [] is none, ever. Not set: one, at once.
  *   nextConnects [{ delayMs?, status?, code?, message?, details? }]: the next answers of `POST /v2/connections`, each used once. One with a
  *                `status` is a refusal in the error shape of v2; one without only waits `delayMs` and then opens the login. Not set: none.
  *   noProfile    true: `GET /v2/profiles` lists none, as for a Zernio account that has no profile yet, and `POST /v2/profiles` makes the one
@@ -114,6 +116,7 @@ const FIRST = () => ({
   refuseNextWrite: null,
   refuseRuleCreates: 0,
   connectLogin: 'connected',
+  newAdAccounts: null,
   nextConnects: [],
   noProfile: false,
   login: null,
@@ -192,7 +195,18 @@ const connectionsNow = () =>
     needsReconnect,
     issues: needsReconnect ? ['Login ended'] : [],
   })) ?? CONNECTIONS;
+/** The `newAdAccounts` of a new connection, by its id. */
+const lateParts = new Map();
+/** When Madison first asked for the ad accounts of a new connection (`newAdAccounts`), by its id. */
+const firstAsked = new Map();
+/** The parts of `newAdAccounts` that are there now. */
+function comeSince(connectionId, parts) {
+  if (!firstAsked.has(connectionId)) firstAsked.set(connectionId, Date.now());
+  const waited = Date.now() - firstAsked.get(connectionId);
+  return parts.filter(({ afterMs }) => waited >= afterMs).flatMap(({ adAccounts }) => adAccounts);
+}
 const adAccountsOf = (connectionId) =>
+  (lateParts.has(connectionId) ? comeSince(connectionId, lateParts.get(connectionId)) : undefined) ??
   scenario.adAccounts?.[connectionId] ??
   (scenario.adAccounts
     ? []
@@ -322,6 +336,7 @@ function finishLogin(id) {
           : { id: 'act_5550099', name: 'Example New Meta Shop', businessName: 'Example Co', currency: 'USD', timezone: 'America/New_York' },
       ],
     };
+    if (scenario.newAdAccounts) lateParts.set(accountId, scenario.newAdAccounts);
     login.status = 'connected';
     login.accountId = accountId;
     back.searchParams.set('connected', login.platform);
@@ -727,6 +742,8 @@ const control = (method, pathname, text) => {
     requests.length = 0;
     connects.length = 0;
     logins.clear();
+    lateParts.clear();
+    firstAsked.clear();
     adChanges.clear();
     resetOAuth();
     return [200, {}];

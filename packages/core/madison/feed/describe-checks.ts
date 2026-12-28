@@ -1,7 +1,9 @@
 import type { MadisonConfig } from '../config';
 import { CHECK_SOURCES, CHECKS_BY_KIND, usesCheck } from '../detectors';
 import type { CheckKey, CheckStatus, RuleSkipReason, SourceFailure, SourceKey, SweepKind, SweepRow } from '../types';
-import { checkErrorText, OUT_OF_TIME, TOO_MANY_CAMPAIGNS } from '../stored-errors';
+import { missingDaysOf, missingDaysText } from '../missing-days';
+import { unreadOf } from './account-message';
+import { AD_ACCOUNT_NOT_ACTIVE, checkErrorText, OUT_OF_TIME, TOO_MANY_CAMPAIGNS, TOO_MUCH_DATA } from '../stored-errors';
 
 const CHECK_LABELS: Record<CheckKey, string> = {
   'spend-pace': 'Spend pace',
@@ -40,11 +42,21 @@ function wasRead({ source, sweep }: { source: SourceKey; sweep: SweepRow }): boo
   return status === 'ok' || status === 'cached';
 }
 
+/** Why something is missing, in words. `notActive`: because the ad account is not active at Google. */
+type Why = { reason: string; notActive?: true };
+
+const whyUnread = ({ source, sweep }: { source: SourceKey; sweep: SweepRow }): Why => ({
+  reason: unreadReason({ source, sweep }),
+  ...(sweep.summary?.sources[source]?.error === AD_ACCOUNT_NOT_ACTIVE && { notActive: true }),
+});
+
 function unreadReason({ source, sweep }: { source: SourceKey; sweep: SweepRow }): string {
   const error = sweep.summary?.sources[source]?.error ?? '';
   if (error === OUT_OF_TIME) return `Could not read ${SOURCE_LABELS[source]}: the last ${sweep.kind} check did not finish in time.`;
   if (error === TOO_MANY_CAMPAIGNS)
     return `Could not read ${SOURCE_LABELS[source]}: this ad account has too many campaigns to read in one ${sweep.kind} check.`;
+  if (error === AD_ACCOUNT_NOT_ACTIVE) return `Could not read ${SOURCE_LABELS[source]}: this ad account is not active at Google.`;
+  if (error === TOO_MUCH_DATA) return `Could not read ${SOURCE_LABELS[source]}: Meta has too much data to send at once.`;
   return `Could not read ${SOURCE_LABELS[source]}${/rate limit/i.test(error) ? ' (rate limit)' : ''}.`;
 }
 
@@ -58,6 +70,8 @@ const RULE_SKIP_REASONS: Record<RuleSkipReason, string> = {
   'first-run': 'This alert is new. Its first run is still to come.',
   'run-failed': "Its ad rule's last run failed.",
   'run-stale': 'Its ad rule has not run when it was due.',
+  'nothing-judged': 'Its ad rule found no campaign to check.',
+  'account-not-active': 'This ad account is not active at Google.',
 };
 
 const GAP_STATES: Partial<Record<RuleSkipReason, CheckStatus['state']>> = {
@@ -76,18 +90,25 @@ function gapOf({ check, sweep }: { check: CheckKey; sweep: SweepRow }): Pick<Che
   return state ? { state, reason: RULE_SKIP_REASONS[reason] } : null;
 }
 
-function skipReason({ check, sweep, triesAgain }: { check: CheckKey; sweep: SweepRow; triesAgain: boolean }): string {
-  if (sweep.status === 'failed') return `The last ${sweep.kind} run failed${sweep.error ? `: ${checkErrorText(sweep.error)}` : '.'}`;
+/** These say more than that the run read nothing. */
+const SAID_FIRST: ReadonlySet<RuleSkipReason> = new Set(['run-failed', 'run-stale', 'nothing-judged', 'account-not-active']);
+
+function whySkipped({ check, sweep, triesAgain }: { check: CheckKey; sweep: SweepRow; triesAgain: boolean }): Why {
+  if (sweep.status === 'failed')
+    return { reason: `The last ${sweep.kind} run failed${sweep.error ? `: ${checkErrorText(sweep.error)}` : '.'}` };
+  const ruleReason = sweep.summary?.skipReasons?.[check];
+  if (ruleReason && SAID_FIRST.has(ruleReason))
+    return { reason: RULE_SKIP_REASONS[ruleReason], ...(ruleReason === 'account-not-active' && { notActive: true }) };
   if (sweep.status === 'parked') {
     const outOfTime = Object.values(sweep.summary?.sources ?? {}).some(({ error }) => error === OUT_OF_TIME);
-    if (outOfTime) return `The last ${sweep.kind} check did not finish in time.`;
-    if (triesAgain && sweep.summary?.second) return `The last ${sweep.kind} check could not read any data. Madison tries once more today.`;
-    return `The last ${sweep.kind} run could not read any data.`;
+    if (outOfTime) return { reason: `The last ${sweep.kind} check did not finish in time.` };
+    if (triesAgain && sweep.summary?.second)
+      return { reason: `The last ${sweep.kind} check could not read ${unreadOf(sweep.kind)}. Madison tries once more today.` };
+    return { reason: `The last ${sweep.kind} run could not read ${unreadOf(sweep.kind)}.` };
   }
   const failed = CHECK_SOURCES[check].find((source) => sweep.summary?.sources[source] !== undefined && !wasRead({ source, sweep }));
-  if (failed) return unreadReason({ source: failed, sweep });
-  const ruleReason = sweep.summary?.skipReasons?.[check];
-  return ruleReason ? RULE_SKIP_REASONS[ruleReason] : 'Skipped on the last run.';
+  if (failed) return whyUnread({ source: failed, sweep });
+  return { reason: ruleReason ? RULE_SKIP_REASONS[ruleReason] : 'Skipped on the last run.' };
 }
 
 function statusOf({
@@ -106,10 +127,12 @@ function statusOf({
     return { ...base, state: 'not-run', reason: `Waiting for the first ${kind} run.`, lastRunAt: null };
   }
   const lastRunAt = (sweep.finishedAt ?? sweep.startedAt).toISOString();
+  // Its connection is there again: the next check of this kind is the first one.
+  if (sweep.summary?.stopped) return { ...base, state: 'not-run', reason: `Waits for the next ${kind} check.`, lastRunAt: null };
   if (sweep.summary?.checks[check] === 'ran') return { ...base, state: 'ok', reason: null, lastRunAt };
   const gap = gapOf({ check, sweep });
   if (gap) return { ...base, ...gap, lastRunAt };
-  return { ...base, state: 'skipped', reason: skipReason({ check, sweep, triesAgain }), lastRunAt };
+  return { ...base, state: 'skipped', ...whySkipped({ check, sweep, triesAgain }), lastRunAt };
 }
 
 /**
@@ -135,14 +158,20 @@ export function describeChecks({
   );
 }
 
-/** Every source the latest finished run of each kind tried and could not read, including those no check depends on alone. A status automation that is not there is no failed read: its check says that it is not set up. */
+/** Every source the latest finished run of each kind tried and could not read, or not all of, including those no check depends on alone. A status automation that is not there is no failed read: its check says that it is not set up. */
 export function describeFailedSources(latestFinished: Partial<Record<SweepKind, SweepRow>>): SourceFailure[] {
-  return Object.values(latestFinished).flatMap((sweep) =>
-    (Object.keys(sweep.summary?.sources ?? {}) as SourceKey[])
-      .filter(
-        (source) =>
-          source in SOURCE_LABELS && !wasRead({ source, sweep }) && !(source === 'status-events' && gapOf({ check: 'status-flip', sweep })),
-      )
-      .map((source) => ({ kind: sweep.kind, source, reason: unreadReason({ source, sweep }) })),
-  );
+  return Object.values(latestFinished).flatMap((sweep) => {
+    const missing = missingDaysOf(sweep);
+    return [
+      ...(Object.keys(sweep.summary?.sources ?? {}) as SourceKey[])
+        .filter(
+          (source) =>
+            source in SOURCE_LABELS &&
+            !wasRead({ source, sweep }) &&
+            !(source === 'status-events' && gapOf({ check: 'status-flip', sweep })),
+        )
+        .map((source) => ({ kind: sweep.kind, source, ...whyUnread({ source, sweep }) })),
+      ...(missing ? [{ kind: sweep.kind, source: 'campaign-economics' as const, reason: missingDaysText(missing) }] : []),
+    ];
+  });
 }

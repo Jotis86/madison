@@ -1,4 +1,5 @@
 import dagre from 'dagre';
+import { isAssetFile } from '@madison/core/madison/brain/asset-files';
 import type { Brain, BrainEdge, BrainNode } from '@madison/core/madison/brain/contract';
 
 const STALE_AFTER_DAYS = 30;
@@ -6,8 +7,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /** The share of the always-loaded cap past which the meter turns amber. */
 const NEAR_CAP = 0.9;
 
-/** Left to right: what runs, what it uses, what every session loads, what it knows, then the files it points at. */
-export const KIND_ORDER = ['job', 'skill', 'core', 'knowledge', 'product', 'asset'] as const;
+/** Left to right: what runs, what it uses, what every session loads, then what it knows. */
+export const KIND_ORDER = ['job', 'skill', 'core', 'knowledge', 'product'] as const;
 export type KnownKind = (typeof KIND_ORDER)[number];
 /** A link's target that does not exist: drawn as its own node so the broken link has somewhere to point. */
 export const MISSING = 'missing';
@@ -31,6 +32,8 @@ export interface BrainMap {
   edges: BrainEdge[];
   /** Some texts or links are not on the map: where it has none, there can be one. */
   leftOut: boolean;
+  /** Of `leftOut`: also some of the texts and the links between them, and not only of the assets. */
+  textsLeftOut: boolean;
 }
 
 const NO_FLAGS: NodeFlags = { stale: false, orphan: false, openQuestions: 0, brokenLinks: 0 };
@@ -71,7 +74,10 @@ function missingNode({ path, kind }: { path: string; kind: string }): MapNode {
   };
 }
 
-/** The brain with every node's flags, plus a node for each missing link target. */
+/** Something is not in the answer: a text, or a link to an asset. */
+const isLeftOut = (brain: Brain) => Boolean(brain.partial || brain.textsUnread);
+
+/** The whole brain, the assets too, with every node's flags, plus a node for each missing link target. */
 export function buildBrainMap({ brain, now }: { brain: Brain; now: Date }): BrainMap {
   const known = new Set(brain.nodes.map((node) => node.id));
   const incoming = new Map<string, number>();
@@ -80,25 +86,37 @@ export function buildBrainMap({ brain, now }: { brain: Brain; now: Date }): Brai
     incoming.set(edge.to, (incoming.get(edge.to) ?? 0) + 1);
     if (edge.broken) broken.set(edge.from, (broken.get(edge.from) ?? 0) + 1);
   }
-  const leftOut = Boolean(brain.partial || brain.textsUnread);
+  const leftOut = isLeftOut(brain);
+  const textsLeftOut = Boolean((brain.textsLeftOut ?? brain.partial) || brain.textsUnread);
   const nodes: MapNode[] = brain.nodes.map((node) => ({
     ...node,
+    // A Markdown file of the assets folder is a text that Madison knows.
+    kind: node.kind === 'asset' && !isAssetFile(node.id) ? 'knowledge' : node.kind,
     flags: {
       // Madison's own files are not the company's to bring up to date or to link.
       stale: !node.own && isStale({ node, now }),
       // With links left out, no link is known to be missing.
-      orphan: !node.own && !leftOut && canBeOrphan(node.kind) && !incoming.has(node.id),
+      orphan: !node.own && !(isAssetFile(node.id) ? leftOut : textsLeftOut) && canBeOrphan(node.kind) && !incoming.has(node.id),
       openQuestions: node.openQuestions.length,
       brokenLinks: broken.get(node.id) ?? 0,
     },
   }));
   const missing = [...new Set(brain.edges.filter((edge) => !known.has(edge.to)).map((edge) => edge.to))];
-  return { nodes: [...nodes, ...missing.map((path) => missingNode({ path, kind: MISSING }))], edges: brain.edges, leftOut };
+  return { nodes: [...nodes, ...missing.map((path) => missingNode({ path, kind: MISSING }))], edges: brain.edges, leftOut, textsLeftOut };
+}
+
+/** What the map draws: the texts and the links between them. A company can have thousands of images, and the panel of a file lists its own. */
+export function textMapOf(map: BrainMap): BrainMap {
+  return {
+    ...map,
+    leftOut: map.textsLeftOut,
+    nodes: map.nodes.filter((node) => !isAssetFile(node.id)),
+    edges: map.edges.filter((edge) => !isAssetFile(edge.from) && !isAssetFile(edge.to)),
+  };
 }
 
 /** The layer a missing target would sit in, guessed from its path, so its dashed link reads in the right direction. */
 function missingLayer(path: string): number {
-  if (path.startsWith('assets/')) return layerOf('asset');
   if (path.startsWith('knowledge/products/')) return layerOf('product');
   if (path.startsWith('.claude/skills/')) return layerOf('skill');
   return layerOf('knowledge');
@@ -109,6 +127,8 @@ export const nodeLayer = (node: Pick<BrainNode, 'id' | 'kind'>) => (node.kind ==
 export interface BrainStats {
   /** As of the map: a count of zero can be more. */
   leftOut: boolean;
+  /** The same for the broken links: one to an asset can be left out when the texts are all there. */
+  brokenLeftOut: boolean;
   files: number;
   links: number;
   alwaysLoaded: { bytes: number; cap: number; nearCap: boolean };
@@ -118,13 +138,15 @@ export interface BrainStats {
   stale: number;
 }
 
+/** The figures of the text map. A broken link counts also when it leads to an asset: its file is marked. */
 export function brainStats({ brain, map }: { brain: Brain; map: BrainMap }): BrainStats {
   const real = map.nodes.filter((node) => node.kind !== MISSING);
   const { bytes, cap } = brain.alwaysLoaded;
   return {
     leftOut: map.leftOut,
+    brokenLeftOut: isLeftOut(brain),
     files: real.filter((node) => node.kind !== 'job').length,
-    links: brain.edges.length,
+    links: map.edges.length,
     alwaysLoaded: { bytes, cap, nearCap: cap > 0 && bytes / cap > NEAR_CAP },
     broken: brain.edges.filter((edge) => edge.broken).length,
     openQuestions: real.reduce((sum, node) => sum + node.flags.openQuestions, 0),

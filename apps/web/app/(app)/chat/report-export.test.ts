@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
+import { cleanup, render } from '@testing-library/react';
+import { createElement } from 'react';
+import { defaultRehypePlugins, Streamdown } from 'streamdown';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ChartSpec, ReportContent } from '@madison/core/madison/chart-spec';
+import { DEMO_CHAT_EVENTS } from '../demo-fixtures';
 import { copyRichText, reportHtml, reportMarkdown } from './report-export';
 
 const chart: ChartSpec = {
@@ -60,6 +64,178 @@ describe('reportMarkdown', () => {
   });
   it('leaves out a summary the report does not have', () => {
     expect(reportMarkdown({ title: 'Audit', blocks: [{ type: 'markdown', text: 'Done' }] })).toBe('# Audit\n\nDone\n');
+  });
+});
+
+/** What a program that shows markdown with its HTML loads for a text. */
+function loadsOf(text: string): string[] {
+  render(
+    createElement(Streamdown, {
+      mode: 'static',
+      rehypePlugins: [defaultRehypePlugins.raw!],
+      components: { img: ({ node: _node, ...rest }) => createElement('img', rest) },
+      children: text,
+    }),
+  );
+  const found = [
+    // React puts a link in the head of the page.
+    ...document.querySelectorAll(
+      'link[href], link[imagesrcset], img[src], img[srcset], image, picture, source, video, audio, feImage, iframe, object, embed, style, input[type=image], [style*="background"], [background]',
+    ),
+  ];
+  const names = found.map((node) => node.tagName.toLowerCase());
+  cleanup();
+  for (const node of document.querySelectorAll('link')) node.remove();
+  return names;
+}
+const FILE = 'https://files.example/x.png';
+const textReport = (text: string): ReportContent => ({ title: 'Audit', blocks: [{ type: 'markdown', text }] });
+
+describe('a picture in the markdown of a report', () => {
+  it('leaves a normal report as it is: links, tables, lists, code and charts', () => {
+    const texts = [
+      'Spend rose! [The page](https://shop.example/a) has 3 < 4 images. See <https://shop.example> and <a href="https://shop.example">it</a>.',
+      '12 `<img>` tags have no alt text, and the <video> tag plays by itself.<br>`utm_source=<source>`',
+      'It reads rows![0] of the sheet, and Sale![1] too.\n\nSee [the page](https://shop.example/a) and a note[^1].\n\n[^1]: A note.',
+      '| Name | Cost |\n| --- | ---: |\n| Brand \\| EU | €3 |\n\n1. One\n   - [x] Two\n\n> A quote with **bold**, _this_ and `code`.',
+      '```rust\nlet a = vec![1, 2];\nif !["a"].is_empty() && a <b {}\n```',
+      'See [Docs][d] and [Docs].\n\n[Docs]: https://docs.example\n[d]: https://docs.example/d',
+      'Add to the page:\n\n```html\n<link rel="canonical" href="https://shop.example/a">\n<link rel="alternate" hreflang="de" href="https://shop.example/de">\n<img alt="Blue shoe">\n```\n\nand `<video controls>` too. See <a href="https://shop.example/b">it</a>.',
+      '```html\n<script src="https://tag.example/t.js"></script>\n```',
+    ];
+    for (const text of texts) expect(reportMarkdown(textReport(text))).toBe(`# Audit\n\n${text}\n`);
+    const demo = DEMO_CHAT_EVENTS.find(({ type }) => type === 'session.report')!.payload as unknown as ReportContent;
+    const written = demo.blocks.flatMap((block) => (block.type === 'markdown' ? [block.text.trim()] : []));
+    expect(written.length).toBeGreaterThan(0);
+    for (const text of written) expect(reportMarkdown(demo)).toContain(text);
+    expect(reportMarkdown(demo)).not.toMatch(/&lt;|!\\\[/);
+  });
+
+  it.each([
+    `See ![chart](${FILE})`,
+    `See ![a [b] c](${FILE})`,
+    `See ![a [b [c [d]]] e](${FILE})`,
+    `See ![a \`]\` b](${FILE})`,
+    `See ![a\nb](${FILE})`,
+    `See ![a][p]\n\n[p]: ${FILE}`,
+    `See ![p]\n\n> - [p]: ${FILE}`,
+    `![![a](${FILE})](${FILE})`,
+    `See \\\\![chart](${FILE})`,
+    `See <img src="${FILE}">`,
+    `<div>\n<IMG\nsrc=${FILE}>\n</div>`,
+    `<div>\n<img/src=${FILE}>\n</div>`,
+    `<div>\n<img alt=">" src="${FILE}">\n</div>`,
+    `See <picture ><source srcset="${FILE}"></picture>`,
+    `See <video poster="${FILE}"></video>`,
+    `<svg><image href="${FILE}"/></svg>`,
+    `See <input type="image" src="${FILE}">`,
+    `<b title=">" style="background:url(${FILE})">x</b>`,
+    `<pre\n\nstyle="background:url(${FILE})">x</pre>`,
+    `${'<b style="background:url(x)">x</b> '.repeat(9)}<img src="${FILE}"> <img src="${FILE}">`,
+    `<svg><feImage href="${FILE}"/></svg>`,
+    `<image srcset="${FILE} 2x">`,
+    `<svg><image width="9"><set attributeName="href" to="${FILE}"/></image></svg>`,
+    `<link rel="stylesheet" href="${FILE}">`,
+    `<link rel="preload" as="image" href="${FILE}">`,
+    `<link rel="canonical stylesheet" href="${FILE}">`,
+    `<link rel="preload" as="image" imagesrcset="${FILE} 2x">`,
+    `<audio src="${FILE}"></audio>`,
+    `See ![^p]\n\n[^p]: ${FILE}\n\n![p]\n\n[p]: ${FILE}`,
+    `See <b style="background:url(${FILE})">x</b>`,
+    `<table background="${FILE}"><tr><td>x</td></tr></table>`,
+    `<style>\nb { background: url(${FILE}) }\n</style>`,
+    `See <iframe src="${FILE}"></iframe>`,
+  ])('is plain text in the copy: %s', (text) => {
+    expect(loadsOf(text).length, 'the parser of this test draws it').toBeGreaterThan(0);
+    const chartOf = (parts: Partial<ChartSpec>): ReportContent => ({
+      title: 'Audit',
+      blocks: [{ type: 'chart', chart: { ...chart, ...parts } }],
+    });
+    for (const copy of [
+      textReport(text),
+      { ...textReport('Done'), title: text },
+      { ...textReport('Done'), summary: text },
+      chartOf({ title: text }),
+      chartOf({ subtitle: text }),
+      chartOf({ source: text }),
+      chartOf({ data: [{ campaign: text, spend: 1, clicks: 2 }] }),
+      chartOf({ series: [{ key: 'spend', label: text }] }),
+    ])
+      expect(loadsOf(reportMarkdown(copy as ReportContent))).toEqual([]);
+  });
+
+  it('is plain text also for a program that knows no footnotes', () => {
+    for (const mark of ['![^p]', '![ ^p]', '![\t^p]', '![\n^p]'])
+      expect(reportMarkdown(textReport(`See ${mark}\n\n[^p]: ${FILE}`))).toBe(
+        `# Audit\n\nSee ${mark.replace('[', '\\[')}\n\n[^p]: ${FILE}\n`,
+      );
+    const normal = 'See rows![0], Sale![ 1] and Wow! [^1]\n\n[^1]: A note.';
+    expect(reportMarkdown(textReport(normal))).toBe(`# Audit\n\n${normal}\n`);
+  });
+
+  it('is found also when its parts are in two blocks', () => {
+    const report: ReportContent = {
+      title: 'See ![p]',
+      blocks: [
+        { type: 'markdown', text: 'Done' },
+        { type: 'markdown', text: `[p]: ${FILE}` },
+      ],
+    };
+    expect(loadsOf(`# See ![p]\n\nDone\n\n[p]: ${FILE}`)).toEqual(['img']);
+    expect(loadsOf(reportMarkdown(report))).toEqual([]);
+  });
+
+  it.each([1, 2, 3])('is in no copy of many made-up texts, part %i', (part) => {
+    const PARTS = [
+      '![',
+      '!',
+      '[',
+      ']',
+      '](',
+      `(${FILE})`,
+      `](${FILE})`,
+      '][p]',
+      '[p]',
+      '\\',
+      '`',
+      'a',
+      ' ',
+      '\n',
+      '\n\n',
+      '> ',
+      `[p]: ${FILE}`,
+      '<img ',
+      '<image ',
+      '<link ',
+      'rel="stylesheet" ',
+      `srcset="${FILE} 2x"`,
+      `href="${FILE}"`,
+      `src="${FILE}"`,
+      '>',
+      '<b ',
+      '"',
+      '&',
+      '*',
+      '|',
+    ];
+    let seed = part * 1_000_003;
+    const next = () => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const pick = (from: string[]) => from[Math.floor(next() * from.length)]!;
+    const some = () => Array.from({ length: Math.floor(next() * 7) }, () => pick(PARTS)).join('');
+    const ENDS = [`](${FILE})`, `][p]\n\n[p]: ${FILE}`, `]\n\n[p]: ${FILE}`, ` src="${FILE}">`, ''];
+    const texts = new Set<string>();
+    while (texts.size < 500) texts.add(`${some()}${pick(['![', '![p', '<img ', ''])}${some()}${pick(ENDS)}${some()}`);
+    let raw = 0;
+    for (const text of texts) {
+      if (loadsOf(`# Audit\n\n${text.trim()}\n`).length > 0) raw += 1;
+      expect(loadsOf(reportMarkdown(textReport(text))), JSON.stringify(text)).toEqual([]);
+    }
+    expect(raw).toBeGreaterThan(70);
   });
 });
 

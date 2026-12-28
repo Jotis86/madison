@@ -24,7 +24,16 @@ import { MADISON_QUERY_KEY } from '../paged-list';
 import { AssetsView } from './AssetsView';
 import { demoAssetFile, liveAssetFile } from './brain-assets';
 import { fetchCompanyTree, FilesView, NoCompanyFolderError } from './FilesView';
-import { brainStats, buildBrainMap, emphasised, filterByKind, type BrainStats, type Highlight, type KnownKind } from './brain-graph';
+import {
+  brainStats,
+  buildBrainMap,
+  emphasised,
+  filterByKind,
+  textMapOf,
+  type BrainStats,
+  type Highlight,
+  type KnownKind,
+} from './brain-graph';
 import { formatBytes, KIND_OPTIONS } from './brain-look';
 import { BrainSheet } from './BrainSheet';
 import { BrainTransfer } from './BrainTransfer';
@@ -135,7 +144,7 @@ function Toolbar({
       {HIGHLIGHTS.map(({ value, label, icon: Icon, count, none }) => {
         const on = highlights.includes(value);
         const empty = count(stats) === 0;
-        const unsure = empty && stats.leftOut;
+        const unsure = empty && (value === 'broken' ? stats.brokenLeftOut : stats.leftOut);
         return (
           <DisabledReason key={value} reason={empty && !on ? (unsure ? 'The map does not show everything' : none) : null}>
             <Button
@@ -159,7 +168,7 @@ function Toolbar({
   );
 }
 
-/** Madison's knowledge base as a map (jobs, skills, what every session loads, what she knows and the assets, with what needs a person), and its assets as a grid of previews. */
+/** Madison's knowledge base as a map of its texts (jobs, skills, what every session loads and what it knows, with what needs a person), and its assets as a grid of previews. */
 /** `cloud`: the brain is the workspace's R2 store, not madison-agentd's folder (a hosted Madison). It has a limit, and the Storage view. */
 export function BrainView({
   demo = false,
@@ -200,19 +209,32 @@ export function BrainView({
   const [highlights, setHighlights] = useState<Highlight[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [focus, setFocus] = useState<{ id: string; seq: number } | null>(null);
-  const jumpTo = (id: string | null) => {
-    setSelected(id);
-    if (id) setFocus((last) => ({ id, seq: (last?.seq ?? 0) + 1 }));
-  };
+  /** The file that the map marks: the one in the panel, or for an asset, which the map does not have, the one that led to it. */
+  const [marked, setMarked] = useState<string | null>(null);
   const askMadison = useAskMadison();
 
   const full = useMemo(() => (brain.data ? buildBrainMap({ brain: brain.data, now: new Date() }) : null), [brain.data]);
-  const stats = useMemo(() => (brain.data && full ? brainStats({ brain: brain.data, map: full }) : null), [brain.data, full]);
-  const shown = useMemo(() => (full ? filterByKind({ map: full, kinds }) : null), [full, kinds]);
+  const texts = useMemo(() => (full ? textMapOf(full) : null), [full]);
+  const stats = useMemo(() => (brain.data && texts ? brainStats({ brain: brain.data, map: texts }) : null), [brain.data, texts]);
+  const shown = useMemo(() => (texts ? filterByKind({ map: texts, kinds }) : null), [texts, kinds]);
+  // One that the filter hides marks nothing: else the whole map is grey.
+  const onMap = marked !== null && shown?.nodes.some((node) => node.id === marked) ? marked : null;
   const emphasis = useMemo(
-    () => (shown ? emphasised({ map: shown, selected, term: search, highlights }) : null),
-    [shown, selected, search, highlights],
+    () => (shown ? emphasised({ map: shown, selected: onMap, term: search, highlights }) : null),
+    [shown, onMap, search, highlights],
   );
+  const isText = (id: string | null) => texts?.nodes.some((node) => node.id === id) === true;
+  const pick = (id: string | null) => {
+    setSelected(id);
+    setMarked(isText(id) ? id : null);
+  };
+  /** From the panel: a link to an asset leaves the map as it is. */
+  const jumpTo = (id: string | null) => {
+    if (id === null) return pick(null);
+    if (!isText(id)) return setSelected(id);
+    pick(id);
+    setFocus((last) => ({ id, seq: (last?.seq ?? 0) + 1 }));
+  };
 
   return (
     <main className="flex flex-col gap-(--size-page-gutter) text-foreground">
@@ -220,7 +242,7 @@ export function BrainView({
       {files.error && !(files.error instanceof NoCompanyFolderError) && !brain.error ? (
         <RetryCallout onRetry={() => void files.refetch()}>The files of the brain did not load.</RetryCallout>
       ) : null}
-      {full?.leftOut ? (
+      {texts?.leftOut ? (
         <NoticeBar tone="warning" title="This brain has more than the map can show.">
           Some texts, links or learnings are left out.
         </NoticeBar>
@@ -260,7 +282,7 @@ export function BrainView({
       {stats && full && shown ? (
         <>
           {view === 'assets' ? (
-            <AssetsView map={full} fileOf={fileOf} selected={selected} onSelect={setSelected} />
+            <AssetsView map={full} fileOf={fileOf} selected={selected} onSelect={pick} />
           ) : view === 'map' ? (
             <div className="flex h-[calc(100dvh-9.5rem)] min-h-96 flex-col overflow-hidden rounded-lg border border-border bg-card">
               <Toolbar
@@ -273,7 +295,7 @@ export function BrainView({
                 stats={stats}
               />
               <div className="min-h-0 flex-1">
-                <BrainCanvas map={shown} fileOf={fileOf} emphasis={emphasis} selected={selected} focus={focus} onSelect={setSelected} />
+                <BrainCanvas map={shown} emphasis={emphasis} selected={onMap} focus={focus} onSelect={pick} />
               </div>
             </div>
           ) : null}

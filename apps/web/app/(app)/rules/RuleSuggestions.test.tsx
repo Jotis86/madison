@@ -125,6 +125,13 @@ describe('RuleSuggestions', () => {
     expect(within(list).getByRole('button', { name: 'Accept all' })).toBeTruthy();
   });
 
+  it('shows the signs in the name of a suggestion that nobody sees', async () => {
+    page = { ...page, items: [{ ...CPA, name: 'High\u202E cost' }] };
+    show();
+    const row = await screen.findByRole('listitem', { name: 'High[U+202E] cost' });
+    expect(within(row).getByText('High[U+202E] cost')).toBeTruthy();
+  });
+
   it('groups the suggestions by ad account, titled with its name, or its platform and id when Zernio gives none', async () => {
     const meta = {
       ...suggestion('spend-spike', 'Spend spike', 'Alerts on a jump.'),

@@ -16,6 +16,7 @@ import { StatusPill, type PillVariant } from '@/components/ui/status-pill';
 import { SubNav, type SubNavItem } from '@/components/ui/sub-nav';
 import { WarningText } from '@/components/ui/marks';
 import type { AdChangeParent } from '@madison/core/ads/zernio-reads';
+import { ownValue } from '@/libs/utils/own-value';
 import { getHierarchyLabel } from '@/libs/ads/config';
 import { PlatformTile, adNetworkKey } from '@/libs/platform-icons';
 import { EmptyState, MADISON_QUERY_KEY } from '../paged-list';
@@ -136,7 +137,7 @@ const STATUS_LABELS: Record<string, string> = {
 };
 
 /** "Pending_review" reads as code: a stored word shows as words. */
-export const statusLabel = (key: string) => STATUS_LABELS[key] ?? capitalize(key.replace(/_/g, ' '));
+export const statusLabel = (key: string) => ownValue(STATUS_LABELS, key) ?? capitalize(key.replace(/_/g, ' '));
 
 /** "Active · Campaign": the object's state on the network now, then what kind of object it is. */
 function ObjectMeta({ status, word, id }: { status: string | null; word: string; id: string | null }) {

@@ -63,3 +63,24 @@ export const TEST_BRAIN: Brain = {
     { from: 'knowledge/business/icp.md', to: 'assets/copy/ads-in-use.md', kind: 'mentions', broken: true },
   ],
 };
+
+/** A made-up company with very many images: 60 texts in a ring, 5,000 images of which the first text uses 67, a broken link to an image and one to a text. */
+export function imageBrain(): Brain {
+  const text = (i: number) => `knowledge/n${i}.md`;
+  const image = (i: number) => `assets/photos/photo-${i}.png`;
+  const link = (from: string, to: string, broken = false) => ({ from, to, kind: 'mentions' as const, broken });
+  return {
+    ...TEST_BRAIN,
+    nodes: [
+      ...Array.from({ length: 60 }, (_, i) => brainNode({ id: text(i), kind: 'knowledge', title: `Note ${i}`, updated: '2026-11-10' })),
+      ...Array.from({ length: 5000 }, (_, i) => brainNode({ id: image(i), kind: 'asset', title: `Photo ${i}` })),
+    ],
+    edges: [
+      ...Array.from({ length: 59 }, (_, i) => link(text(i), text(i + 1))),
+      link(text(59), text(0)),
+      ...Array.from({ length: 67 }, (_, i) => link(text(0), image(i))),
+      link(text(1), 'assets/photos/gone.png', true),
+      link(text(2), 'knowledge/gone.md', true),
+    ],
+  };
+}

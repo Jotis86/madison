@@ -1,6 +1,6 @@
 import { betterAuth, type BetterAuthOptions, type BetterAuthPlugin } from 'better-auth';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
-import { APIError } from 'better-auth/api';
+import { APIError, createAuthMiddleware } from 'better-auth/api';
 import { nextCookies } from 'better-auth/next-js';
 import { genericOAuth } from 'better-auth/plugins/generic-oauth';
 import { and, eq, inArray, lt, notInArray, or, type SQL } from 'drizzle-orm';
@@ -8,6 +8,8 @@ import { and, eq, inArray, lt, notInArray, or, type SQL } from 'drizzle-orm';
 import { type Database, madisonAuthAccounts, madisonAuthSessions, madisonAuthUsers, madisonAuthVerifications } from '@madison/core/db';
 import { logger } from '@madison/core/logger';
 import { errorForLog } from '@madison/errors';
+
+import { landingAddress } from '@/libs/addresses';
 
 import type { ZernioAuthConfig } from './config';
 import { EMAIL_NOT_VERIFIED, NOT_STAFF } from './sign-in-errors';
@@ -115,6 +117,14 @@ function registeredCallback() {
 /** Zernio's id of the person: the `sub` claim. Empty when it is missing, and better-auth then stops the sign-in. */
 const zernioSubject = (profile: Record<string, unknown>) => (typeof profile.sub === 'string' ? profile.sub : '');
 
+/** The one endpoint that starts a sign-in. */
+export const SIGN_IN_START = '/sign-in/social';
+const LANDINGS = ['callbackURL', 'newUserCallbackURL', 'errorCallbackURL'];
+/** The addresses in the body of a start, before better-auth keeps them: each is a page of the app (`landingAddress`). `own`: Madison's address. */
+export function keepLandings(body: Record<string, unknown>, own: string): void {
+  for (const name of LANDINGS) if (body[name]) body[name] = landingAddress(body[name], own);
+}
+
 /**
  * What both sign-ins share: the tables, the sessions and the allow list.
  *
@@ -144,6 +154,8 @@ export function sharedAuthOptions({ secret, db, allowed }: { secret: string; db:
     account: { encryptOAuthTokens: true },
     // `throw`: an error that is no refusal goes to the route (app/api/auth), which logs it masked. Else better-auth's router prints it raw.
     onAPIError: { errorURL: '/', throw: true },
+    // Madison sends no mail that leads to it: the mark of an address comes from the sign-in.
+    disabledPaths: ['/verify-email'],
     // better-auth logs an error as it is: the values of a failed query are an email or a session's token.
     logger: {
       log: (level: 'debug' | 'info' | 'warn' | 'error', message: string, ...details: unknown[]) =>
@@ -180,6 +192,12 @@ export function createMadisonAuth(config: ZernioAuthConfig, db: Database) {
   return betterAuth({
     ...sharedAuthOptions({ secret: config.secret, db, allowed: zernioSignInRule() }),
     baseURL: config.baseUrl,
+    hooks: {
+      before: createAuthMiddleware(async (ctx) => {
+        // Also of a start that adds an account to a person.
+        if (ctx.body) keepLandings(ctx.body, ctx.context.baseURL);
+      }),
+    },
     plugins: [
       genericOAuth({
         config: [

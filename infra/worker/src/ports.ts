@@ -152,8 +152,8 @@ export type HookHost = {
   modelUsed(tokens: number, reserved?: Reservation): Promise<void>;
   /** web_fetch (web-mcp.ts): checks and counts one fetch of the chat run that holds `token`. None: refused. */
   webFetch?(token: string): Promise<WebVerdict>;
-  /** Why the run that holds `token` does not open pages of the first of `hosts` that it may not (a scheduled run: routine-sites.ts); null when it may open all. */
-  siteRefusal(token: string, hosts: string | readonly string[]): Promise<string | null>;
+  /** Why the run that holds `token` does not open pages of the first of `hosts` that it may not (a scheduled run: routine-sites.ts); null when it may open all. `from`: after a redirect, the host that was asked for. */
+  siteRefusal(token: string, hosts: string | readonly string[], from?: string): Promise<string | null>;
   /** Publishes a checked report in the chat of the run that holds `token`. None: refused. */
   publishReport?(token: string, report: Report): Promise<ReportVerdict>;
   /** Runs a routine, alert or chat tool for the person of the run that holds `token`; a write waits on its card first. None: refused. */

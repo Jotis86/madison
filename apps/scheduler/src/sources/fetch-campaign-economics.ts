@@ -4,6 +4,7 @@ import { TOO_MANY_CAMPAIGNS } from '@madison/core/madison/stored-errors';
 import { ZernioApiError } from '@madison/core/zernio-api/client';
 import { economicsRange } from './fetch-campaign-inventory';
 import { OutOfTimeError } from '../time-limit';
+import { NoResultsError } from './passing-reason';
 import type { Source, SourceContext } from './types';
 
 const analyticsSchema = z.object({
@@ -50,7 +51,8 @@ export const fetchCampaignEconomics: Source<'campaign-economics'> = {
     const inventory = soFar['campaign-inventory'];
     if (!inventory) throw new Error('campaign inventory unavailable');
     const daily: CampaignDayEconomics[] = [];
-    let failures = 0;
+    const failures: unknown[] = [];
+    let read = 0;
     for (const [index, campaign] of inventory.entries()) {
       if (index > 0) await context.sleep(CALL_SPACING_MS);
       // The waits that are left alone say if all campaigns fit. When they do not, the time goes to the sources after this one.
@@ -64,7 +66,7 @@ export const fetchCampaignEconomics: Source<'campaign-economics'> = {
       } catch (error) {
         // A part of the campaigns would look like a fall in spend: with no time left, none counts.
         if (context.stop?.aborted) throw new OutOfTimeError();
-        failures += 1;
+        failures.push(error);
         context.logger.warn('Campaign analytics failed, campaign left out of this sweep', {
           campaignId,
           error: error instanceof Error ? error.message : String(error),
@@ -75,6 +77,7 @@ export const fetchCampaignEconomics: Source<'campaign-economics'> = {
         context.logger.info('Campaign analytics backfill pending, campaign left out of this sweep', { campaignId });
         continue;
       }
+      read += 1;
       const campaignName = result.campaign.name ?? campaign.name;
       for (const day of result.analytics.daily) {
         daily.push({
@@ -88,7 +91,8 @@ export const fetchCampaignEconomics: Source<'campaign-economics'> = {
         });
       }
     }
-    if (inventory.length > 0 && failures === inventory.length) throw new Error(`every campaign analytics call failed (${failures})`);
+    // Results that are still on their way are no failure, but they do not make up for the ones that failed.
+    if (read === 0 && failures.length > 0) throw new NoResultsError(failures);
     return { daily };
   },
 };

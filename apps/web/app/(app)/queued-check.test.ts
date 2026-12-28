@@ -60,6 +60,14 @@ it('ends with the last platform, and looks only at those that got an order', asy
   expect(new Set(asked)).toEqual(new Set(['meta']));
 });
 
+it('leaves out an ad account whose checks are stopped: the page says so, and it is no failure', async () => {
+  const stopped = { ...ended(META_END), status: 'skipped' };
+  looks = { google: [STARTED, ended(GOOGLE_END, 2)], meta: [STARTED, stopped] };
+  expect(await wait(['google', 'meta'])).toEqual({ endedAt: GOOGLE_END, opened: 2 });
+  looks = { meta: [STARTED, stopped] };
+  expect(await wait(['meta'])).toBeNull();
+});
+
 it('answers at the first look with a check that ended before the press', async () => {
   looks = { google: [OLD] };
   const end = endOfChecks('hourly', { google: OLD.startedAt }, { cloud });
@@ -75,7 +83,7 @@ it('names the platform whose run failed, and refuses nothing when one still wait
   );
   looks = { google: [STARTED, { ...ended(GOOGLE_END), status: 'parked' }] };
   expect(await wait(['google'])).toMatch(
-    /^The hourly check of Google Ads got no data from Zernio\. The next one starts by itself at \d\d:07\.$/,
+    /^The hourly check of Google Ads could not read the campaigns\. The next one starts by itself at \d\d:07\.$/,
   );
   looks = { google: [ended(GOOGLE_END)], meta: [OLD] };
   expect(await wait(['google', 'meta'])).toBeNull();
@@ -118,6 +126,6 @@ it('says of a check that ended badly before the press that it ran already, and w
   expect((await press(parked)).details?.reason).toBeUndefined();
   cloud = false;
   const again = await press(parked);
-  expect(again.message).toMatch(/ran already at \d\d:21 and got no data from Zernio\.$/);
+  expect(again.message).toMatch(/ran already at \d\d:21 and could not read the campaigns\.$/);
   expect(again.details?.reason).toBe('again');
 });

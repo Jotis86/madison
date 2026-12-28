@@ -130,8 +130,8 @@ export interface AgentBackend {
 
 /** A chat that builds the brain, as the set-up's Brain step shows it. */
 /** `end`: its last words, which say why a build that is over has no file, or did not finish. */
-/** `version`: of the staged set, for the decision. */
-export type BrainRun = { status: string; staged: StagedBrainFile[]; version?: string | null; end: RunEnd | null };
+/** `version`: of the staged set, for the decision. `diffs`: whether `staged` has the diffs of that set, or only its paths. */
+export type BrainRun = { status: string; staged: StagedBrainFile[]; version?: string | null; diffs: boolean; end: RunEnd | null };
 
 /** The most stored events a self-hosted Brain step reads to find what its chat staged. */
 const BRAIN_RUN_PAGES = 20;
@@ -173,7 +173,7 @@ async function selfHostedBrainRun(workspaceId: string, sessionId: string): Promi
     // A stored event always has its number; a page that moved nothing on ends the read too.
     if (detail.events.length < BRAIN_RUN_PAGE || after === from) break;
   }
-  return status === null ? null : { status, staged, version, end: runEndOf(words) };
+  return status === null ? null : { status, staged, version, diffs: true, end: runEndOf(words) };
 }
 
 /** An approve that does not say what the person saw. */
@@ -696,9 +696,15 @@ function cloudBackend(object: WorkspaceChatObject, workspaceId: string): AgentBa
     },
     brainRun: async ({ sessionId }) => {
       const answer = await inTime("reading the Brain step's chat", () => object.brainRun(workspaceId, sessionId));
-      // A workspace Worker from before `last` says nothing.
+      // A workspace Worker from before `last` or `diffs` says nothing of them.
       return answer.ok
-        ? { status: answer.status, staged: answer.staged, version: answer.version ?? null, end: runEndOf(answer.last ?? []) }
+        ? {
+            status: answer.status,
+            staged: answer.staged,
+            version: answer.version ?? null,
+            diffs: answer.diffs === true,
+            end: runEndOf(answer.last ?? []),
+          }
         : null;
     },
   };

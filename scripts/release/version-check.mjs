@@ -22,6 +22,9 @@ const PLACES = [
 ];
 const MAX_HIGHLIGHTS = 7;
 const MAX_PICTURE = 400 * 1024;
+// The public pull requests whose author the notes may name, each as "<login> <number>". Only in the words of CREDIT.
+const CREDITS = new Set(['Jotis86 4', 'Jotis86 6']);
+const CREDIT = /\bby @([\w-]+) in https:\/\/github\.com\/zernio-dev\/madison\/pull\/(\d+)(?![\w/#?-])/g;
 
 /** The problems of the notes of `version`: none when they have the form of docs/releases/template.md. */
 export function notesProblems(root, version) {
@@ -87,7 +90,8 @@ export function notesProblems(root, version) {
   // Of zernio-dev, public notes name the public repository and its two images only.
   for (const [word] of text.matchAll(/\bzernio-dev\/(?!madison(?:-web|-agent)?(?![\w-]|\.(?!git\b)\w))[\w.-]+/g))
     bad(`"${word}" does not go in public notes`);
-  for (const [word] of text.matchAll(/\bZERNIO-\d+|\bCVE-\d+-\d+|(?<![\w/])@(?!zernio\/madison\b)[\w-]+|<!--/g))
+  const plain = text.replace(CREDIT, (words, login, number) => (CREDITS.has(`${login} ${number}`) ? '' : words));
+  for (const [word] of plain.matchAll(/\bZERNIO-\d+|\bCVE-\d+-\d+|(?<![\w/])@(?!zernio\/madison\b)[\w-]+|<!--/g))
     bad(`"${word}" does not go in public notes`);
   return problems;
 }

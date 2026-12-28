@@ -14,7 +14,8 @@ import {
 } from '@/components/ui/icons';
 import { Lightbulb } from '@/components/shell/madison-icons';
 import type { ReportEntry, ReportItem } from '@madison/core/madison';
-import { formatDate, formatDay, formatMoney, formatNumber, sentenceEnum } from '@madison/core/madison/format';
+import { dayRange, formatDate, formatDay, formatMoney, formatNumber, sentenceEnum } from '@madison/core/madison/format';
+import { missingDaysText } from '@madison/core/madison/missing-days';
 import { shiftDate } from '@madison/core/madison/schedule';
 import { reportDateOf } from '@madison/core/madison/report-figures';
 import { Markdown } from './Markdown';
@@ -121,16 +122,6 @@ function ReportHeader({
 
 /** Named after the ad account's day on which it was built, the day the date filter goes by for a report; its figures end days earlier, once conversions settle. */
 const reportTitle = ({ entry, timeZone }: { entry: ReportEntry; timeZone: string }) => formatDate({ iso: entry.builtAt, timeZone });
-
-const DAY_MONTH = new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'short' });
-
-/** `7 to 13 Dec`, or `29 Nov to 5 Dec` across a month end. */
-export function dayRange(first: string, last: string): string {
-  const [from, to] = [first, last].map((day) => DAY_MONTH.formatToParts(new Date(`${day}T00:00:00Z`)));
-  const part = (parts: Intl.DateTimeFormatPart[], type: 'day' | 'month') => parts.find((p) => p.type === type)?.value ?? '';
-  const sameMonth = part(from, 'month') === part(to, 'month');
-  return `${part(from, 'day')}${sameMonth ? '' : ` ${part(from, 'month')}`} to ${part(to, 'day')} ${part(to, 'month')}`;
-}
 
 /** The week of figures a report reads, daily and weekly alike: seven days ending on its date. */
 function coveredDays(report: ReportEntry['report']): string {
@@ -321,6 +312,9 @@ export function ReportCard({
   return (
     <article ref={card} className="scroll-mt-20 overflow-hidden rounded-lg border border-border bg-card">
       <ReportHeader entry={entry} currency={currency} timeZone={timeZone} open onToggle={() => setOpen(false)} />
+      {entry.missing ? (
+        <p className={`${PAD} border-t border-border py-3 text-sm text-foreground`}>{missingDaysText(entry.missing)}</p>
+      ) : null}
       <div className={revealMotion}>
         {item ? (
           <MadisonRead item={item} campaign={campaign} numbers={numbers} />

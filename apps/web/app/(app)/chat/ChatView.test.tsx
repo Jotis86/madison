@@ -23,7 +23,7 @@ vi.mock('./MadisonChat', () => ({
 
 const show = (query: string) => {
   search.current = query;
-  render(<ChatView userId="user-1" />);
+  render(<ChatView userId="user-1" userEmail="staff@example.com" />);
 };
 
 afterEach(() => {
@@ -34,9 +34,9 @@ afterEach(() => {
 describe('ChatView', () => {
   it('tells the chat that it is the one of the set-up', () => {
     search.current = '';
-    const { rerender } = render(<ChatView userId="user-1" />);
+    const { rerender } = render(<ChatView userId="user-1" userEmail="staff@example.com" />);
     expect(screen.queryByText('of the set-up')).toBeNull();
-    rerender(<ChatView userId="user-1" ofSetup />);
+    rerender(<ChatView userId="user-1" userEmail="staff@example.com" ofSetup />);
     expect(screen.getByText('of the set-up')).toBeTruthy();
   });
 

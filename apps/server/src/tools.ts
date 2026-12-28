@@ -49,7 +49,7 @@ export function madisonTools(ctx?: ChatToolContext): SdkMcpToolDefinition<any>[]
       ? [
           publishReportTool(ctx),
           proposeRuleTool(),
-          webFetchTool(ctx.sessionId, ctx.actions?.log, (host) => siteRefusalOf(ctx.store, ctx.sessionId, host)),
+          webFetchTool(ctx.sessionId, ctx.actions?.log, (host, from) => siteRefusalOf(ctx.store, ctx.sessionId, host, from)),
         ]
       : []),
     codebaseTool(),

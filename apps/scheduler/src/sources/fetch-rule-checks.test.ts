@@ -122,7 +122,13 @@ describe('fetchRuleChecks', () => {
         ruleId: 'r-zero',
         madeAt: '2026-11-01T00:00:00.000Z',
         asMade: false,
-        lastRun: { ranAt: '2026-11-12T10:00:00.000Z', outcome: 'no_match', today: '2026-11-12', hourlyThrough: '2026-11-12T08:00:00.000Z' },
+        lastRun: {
+          ranAt: '2026-11-12T10:00:00.000Z',
+          outcome: 'no_match',
+          today: '2026-11-12',
+          hourlyThrough: '2026-11-12T08:00:00.000Z',
+          judged: 4,
+        },
         openAlerts: [
           {
             campaignId: 'c1',
@@ -272,7 +278,14 @@ describe('fetchRuleChecks', () => {
         madeAt: '2026-11-01T00:00:00.000Z',
         asMade: false,
         openAlerts: [],
-        lastRun: { ranAt: '2026-11-12T10:00:00.000Z', outcome: 'triggered', today: '2026-11-12', hourlyThrough: null, matchedTotal: 230 },
+        lastRun: {
+          ranAt: '2026-11-12T10:00:00.000Z',
+          outcome: 'triggered',
+          today: '2026-11-12',
+          hourlyThrough: null,
+          judged: 4,
+          matchedTotal: 230,
+        },
         matches: [
           {
             id: 'g1~k1',

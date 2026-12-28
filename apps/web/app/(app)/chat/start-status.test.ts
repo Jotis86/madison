@@ -27,6 +27,10 @@ describe('startStatusOf', () => {
     expect(start({ platform, type: 'ad_set_create', level: 'ad_group' })).toBe('Paused');
   });
 
+  it.each(['__proto__', 'constructor', 'toString'])('says no start status for a write with the name %s', (name) => {
+    expect(startStatusOf({ ...DEMO_AD_CHANGES.searchAd, diff: [], ...request(name) })).toBeNull();
+  });
+
   it('an ad that its network always makes paused', () => {
     expect(start({ platform: 'tradedesk' })).toBe('Paused');
     for (const diff of [

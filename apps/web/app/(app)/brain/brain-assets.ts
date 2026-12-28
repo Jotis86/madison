@@ -29,15 +29,6 @@ export const liveAssetFile: AssetFileOf = (node) => {
 export const demoAssetFile: AssetFileOf = (node) =>
   isAsset(node) && assetType(node.id)?.image ? { url: `/demo-brain/${node.id}`, image: true } : null;
 
-/** The map draws every image at once, as 48 px: a larger file keeps its icon there. The grid loads only what is on screen. */
-const MAP_PREVIEW_MAX_BYTES = 500_000;
-
-/** The image the map draws in a node, or null. */
-export function mapPreview({ node, fileOf }: { node: MapNode; fileOf: AssetFileOf }): string | null {
-  const file = fileOf(node);
-  return file?.image && node.bytes <= MAP_PREVIEW_MAX_BYTES ? file.url : null;
-}
-
 /** The assets that match the search, by the folder they are in, folders and titles in order. */
 export function assetFolders({ map, term }: { map: BrainMap; term: string }): Array<{ folder: string; nodes: MapNode[] }> {
   const folders = new Map<string, MapNode[]>();

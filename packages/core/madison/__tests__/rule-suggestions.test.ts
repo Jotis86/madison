@@ -157,6 +157,13 @@ describe('the limits', () => {
     expect(accountNumbersOf([])).toBeNull();
   });
 
+  it('counts only over the weeks that the ad platform sent', () => {
+    const week = (spend: number) => ({ spend, impressions: 1000, clicks: 70, conversions: 7, cpa: null, ctr: null });
+    const of = (windows: object) => accountNumbersOf([{ ...BUSY[0]!, windows } as unknown as ScorecardRow]);
+    expect(of({ w0: week(70), w1: week(140) })).toMatchObject({ from: '2026-12-05', spend: 210, clicks: 140, campaignDailySpend: 15 });
+    expect(of({ w0: week(70) })).toMatchObject({ from: '2026-12-12', to: '2026-12-18', spend: 70, campaignDailySpend: 10 });
+  });
+
   it('fit the account and say which numbers and days they come from', () => {
     const numbers = accountNumbersOf(BUSY);
     const cpa = suggestionOf({ rule: STARTER_RULES.find(({ key }) => key === 'cpa-high')!, account: google, numbers })!;

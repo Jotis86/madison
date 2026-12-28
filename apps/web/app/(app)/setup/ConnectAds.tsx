@@ -41,7 +41,8 @@ import { useZernioWay } from './zernio-way';
  * - no login of this platform in Zernio: one main button, "Connect" (the logo and the name of the platform are beside it);
  * - a login, and no ad account chosen: one main button, "Choose ad account", and a small link to connect another login;
  * - an ad account chosen: it is shown (name, id, its state) and a small menu has Change, Connect another account and Remove.
- * A login that ended has "Reconnect" as its one main button, and a chosen account that the key no longer reaches has "Choose ad account".
+ * A login that ended has "Reconnect" as its one main button. A chosen account whose connection is not in Zernio any more has "Connect": after
+ * the login the same ad account is chosen by itself, and "Choose ad account" is in the menu.
  * When another connection in Zernio reaches the chosen account, "Switch connection" takes the place of both.
  * `from` is the page that Zernio sends the person back to. `canChoose` is false while the Zernio key does not work: the row then has no buttons.
  * Every wait and every failure of the row stays on the row: the login that opens, how it ended (`login`), a save.
@@ -116,9 +117,9 @@ export function ConnectAds({
   const takeOver = () => {
     if (told?.platform === platform || told?.platform === null) clearReturned();
   };
-  const showAccounts = () => {
+  const showAccounts = (same?: () => string | null) => {
     takeOver();
-    void ads.showAccounts();
+    void ads.showAccounts(same);
   };
   const connect = (again = false) => {
     takeOver();
@@ -131,11 +132,15 @@ export function ConnectAds({
   // The login worked: the choice of the ad account opens by itself. A new sign-in for an account that is chosen already does not come here.
   const connected = returned?.kind === 'connected' && canChoose ? returned : null;
   const openAccounts = useRef(showAccounts);
+  // The account of a connection that was removed comes back with the new login: the person has chosen it already.
+  const accountGone = useRef<string | null>(null);
   useEffect(() => {
     openAccounts.current = showAccounts;
+    accountGone.current = state === 'not_found' ? customerId : null;
   });
   useEffect(() => {
-    if (connected) openAccounts.current();
+    // Read when the list is there: the page can still be loading the state of the row now.
+    if (connected) openAccounts.current(() => accountGone.current);
   }, [connected]);
 
   // A failure on the row is over when the platform's state shows it: the login was finished in another tab, or a save with no answer
@@ -159,13 +164,7 @@ export function ConnectAds({
     waits || returned?.kind === 'connected' || (onPage && state === 'reconnect' && !other) ? { ...stateText, help: null } : stateText;
   // "Not connected", "Not monitored" and "Connection ended" say only what the main button beside them says: no pill then. The Ad accounts
   // page is read for the states, so there only a platform with no login has none.
-  const pill = checking
-    ? false
-    : other
-      ? true
-      : onPage
-        ? state !== 'missing'
-        : !(state === 'reconnect' || state === 'missing' || state === 'not_chosen');
+  const pill = checking ? false : other ? true : onPage ? state !== 'missing' : !(needsLogin(state) || state === 'not_chosen');
   const name = connection.adAccountName ?? connection.name;
   const detail = connection.adAccountName
     ? [customerId, connection.name === connection.adAccountName ? null : connection.name].filter(Boolean).join(' · ')
@@ -176,10 +175,11 @@ export function ConnectAds({
   const opensLogin = needsLogin(state) && !other;
   let main: { text: string; label?: string; icon: ReactNode; run: () => void } | null = null;
   if (other) main = { text: 'Switch connection', label: `Switch connection of ${label}`, icon: <Repeat />, run: () => void choose(other) };
-  else if (state === 'missing') main = { text: 'Connect', label: `Connect ${label}`, icon: <Plug />, run: () => connect() };
+  else if (state === 'missing' || state === 'not_found')
+    main = { text: 'Connect', label: `Connect ${label}`, icon: <Plug />, run: () => connect() };
   else if (state === 'reconnect')
     main = { text: 'Reconnect', label: `Reconnect ${label}`, icon: <RefreshCw />, run: () => connect(chosen) };
-  else if (!chosen || state === 'not_found') main = { text: 'Choose ad account', icon: <Search />, run: showAccounts };
+  else if (!chosen) main = { text: 'Choose ad account', icon: <Search />, run: () => showAccounts() };
 
   // A login that did not work: the button that started it says Try again, and the notice under it has no second one.
   let retry: (() => void) | null = null;
@@ -194,14 +194,16 @@ export function ConnectAds({
 
   // What the small menu holds: the other things that a person can do with this row.
   const menu: { text: string; icon: ReactNode; run: () => void }[] = [];
-  const change = chosen && (state !== 'not_found' || other) ? { text: 'Change ad account', icon: <Repeat />, run: showAccounts } : null;
+  const change =
+    chosen && (state !== 'not_found' || other) ? { text: 'Change ad account', icon: <Repeat />, run: () => showAccounts() } : null;
   // Beside Reconnect it stays in the menu: a row has one button that leads on.
   const changeButton = onPage && !main ? change : null;
   if (change && !changeButton) menu.push(change);
   if (other && state === 'reconnect') menu.push({ text: 'Reconnect', icon: <RefreshCw />, run: () => connect(true) });
   const linked = state === 'not_chosen' || (state === 'unknown' && !chosen);
-  if (state === 'connected' || state === 'no_access' || state === 'unknown' || state === 'not_found' || (onPage && linked))
+  if (state === 'connected' || state === 'no_access' || state === 'unknown' || (onPage && linked))
     menu.push({ text: 'Connect another account', icon: <Plus />, run: () => connect() });
+  if (state === 'not_found' && !other) menu.push({ text: 'Choose ad account', icon: <Search />, run: () => showAccounts() });
   const remove = chosen && canRemove ? { text: 'Remove', icon: <Trash2 />, run: askRemove } : null;
 
   // With a login and nothing chosen, "Connect another account" is a small link under the text and not a second button. The Ad accounts
@@ -331,12 +333,13 @@ export function ConnectAds({
           accounts={picking.accounts}
           problem={picking.problem}
           missing={picking.missing}
+          afterLogin={picking.afterLogin}
           platformLabel={label}
           currentId={customerId}
           onPick={(account) => (customerId === null || account.customerId === customerId ? void choose(account) : askChange(account))}
           onCancel={cancel}
           onConnect={() => connect()}
-          onReload={showAccounts}
+          onReload={() => showAccounts()}
         />
       ) : null}
       {step.kind === 'change' ? (

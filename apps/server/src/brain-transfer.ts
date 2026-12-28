@@ -29,6 +29,7 @@ import {
 } from 'node:fs'
 import { dirname, join, sep } from 'node:path'
 import { promisify } from 'node:util'
+import { isListedName } from '@madison/chat-tools'
 import { isMap, parseDocument } from 'yaml'
 import { SAFE_GIT } from './agent-workspaces.ts'
 import { gitReason, workspaceOf, type Exclusive } from './company-accounts.ts'
@@ -89,7 +90,15 @@ export type ImportResult = {
   settingsChanged: boolean
 }
 
-const isHidden = (name: string) => name.startsWith('.')
+/** Signs that some file systems (HFS+) leave out of a name when they look for it: the list that git has for its own check. */
+const LEFT_OUT_SIGNS = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g
+/** The short names that NTFS gives to git's own files (`GIT~1`), with what it drops after a name: dots, spaces, a `:stream`. */
+const SHORT_GIT_NAME = /^git(?:mod|att|ign)?~\d+[ .]*(?::.*)?$/i
+/** A hidden name, also when only another file system reads it as one. */
+const isHidden = (name: string) => {
+  const read = name.replace(LEFT_OUT_SIGNS, '')
+  return read === '' || read.startsWith('.') || SHORT_GIT_NAME.test(read)
+}
 /** A path the brain does not have: a hidden part, or the folder that a Mac adds to a zip. */
 const outOfBrain = (path: string) => path.split('/').some(isHidden) || path === '__MACOSX' || path.startsWith('__MACOSX/')
 /** A file of settings that can hold a secret, even with a name that is not hidden (`production.env`). */
@@ -112,6 +121,16 @@ function kindOf(full: string): Found | null {
   const kind = stats.isSymbolicLink() ? 'link' : stats.isDirectory() ? 'folder' : stats.isFile() ? 'file' : 'other'
   return { kind, size: stats.size, modified: stats.mtime }
 }
+
+/** Which folder is at `full` now, as text; null when none is. */
+function folderId(full: string): string | null {
+  const stats = lstatSync(full, { throwIfNoEntry: false, bigint: true })
+  return stats?.isDirectory() ? `${stats.dev}:${stats.ino}` : null
+}
+
+/** Why a path of the zip is refused when the file system finds something here that has another name. */
+const otherName = (path: string, kind: 'file' | 'folder') =>
+  `${path} in the zip names a ${kind} here that has other letters (case), is hidden from the brain, or is too deep`
 
 /**
  * The open file is the one at `full`, a path under the real `root` with no link on the way (the scan saw none): on Linux by the
@@ -234,8 +253,12 @@ export class BrainTransfer {
   private exclusive: Exclusive
   private local: boolean
   private limits: ZipLimits
+  private namesIn: (folder: string) => string[]
 
-  /** `local`: the folder has no remote, so the commit on its own `main` is all. Else the import is pushed to its origin. */
+  /**
+   * `local`: the folder has no remote, so the commit on its own `main` is all. Else the import is pushed to its origin.
+   * `namesIn`: the names in a folder, as the file system lists them.
+   */
   constructor(
     dir: string,
     log: (msg: string) => void,
@@ -244,7 +267,8 @@ export class BrainTransfer {
       exclusive,
       local = false,
       limits = ZIP_LIMITS,
-    }: { exec?: GitExec; exclusive: Exclusive; local?: boolean; limits?: ZipLimits },
+      namesIn = (folder) => readdirSync(folder),
+    }: { exec?: GitExec; exclusive: Exclusive; local?: boolean; limits?: ZipLimits; namesIn?: (folder: string) => string[] },
   ) {
     this.dir = dir
     this.exec = exec
@@ -252,6 +276,7 @@ export class BrainTransfer {
     this.exclusive = exclusive
     this.local = local
     this.limits = limits
+    this.namesIn = namesIn
   }
 
   /** The real path of the folder: every path below is joined to it, and a link on the way is refused. */
@@ -414,7 +439,23 @@ export class BrainTransfer {
     }
   }
 
-  private async plan(zip: Buffer, git: Git): Promise<{ plan: ImportPlan; take: Map<string, ZipFile>; root: string }> {
+  /**
+   * The folder `parts` of the brain has this name here too, by the listing of the folder above it (`isListedName`).
+   * `known`: the folders that passed.
+   */
+  private checkFolderName(root: string, parts: string[], known: Map<string, string>): void {
+    const path = parts.join('/')
+    const id = folderId(join(root, ...parts))
+    if (id !== null && known.get(path) === id) return
+    if (id === null || !isListedName(parts.at(-1)!, this.namesIn(join(root, ...parts.slice(0, -1)))))
+      throw new TransferError(otherName(path, 'folder'))
+    known.set(path, id)
+  }
+
+  private async plan(
+    zip: Buffer,
+    git: Git,
+  ): Promise<{ plan: ImportPlan; take: Map<string, ZipFile>; root: string; known: Map<string, string> }> {
     const root = this.root()
     await this.checkFolder(git)
     const settingsHere = kindOf(join(root, SETTINGS))
@@ -436,18 +477,23 @@ export class BrainTransfer {
       entry,
       path: top && entry.path.startsWith(top) ? entry.path.slice(top.length) : entry.path,
     }))
-    // A folder on the way that is a link here is refused before git looks (git refuses a path beyond a link).
+    // A folder on the way that is a link here, or has another name here, is refused before git looks (git refuses a path
+    // beyond a link).
+    const known = new Map<string, string>()
     for (const { path } of candidates) {
       if (outOfBrain(path) || ignored(path)) continue
       const parts = path.split('/')
-      for (let depth = 1; depth < parts.length; depth += 1)
-        if (kindOf(join(root, ...parts.slice(0, depth)))?.kind === 'link')
+      for (let depth = 1; depth < parts.length; depth += 1) {
+        const kind = kindOf(join(root, ...parts.slice(0, depth)))?.kind
+        if (kind === 'link')
           throw new TransferError(
             `the folder ${parts.slice(0, depth).join('/')} of the brain is a link here, so the import cannot write in it`,
             {
               state: true,
             },
           )
+        if (kind === 'folder') this.checkFolderName(root, parts.slice(0, depth), known)
+      }
     }
     // What git ignores here, also for a path that is not there yet: the import never adds what git would not keep.
     const ignoredToo = await this.ignoredPaths(
@@ -465,10 +511,7 @@ export class BrainTransfer {
       if (kind === 'other') throw new TransferError(`${path} is a special file here, which the import does not replace`, { state: true })
       // On a folder that ignores letter case (a Mac, Windows), `Madison.yaml` is `madison.yaml`: a name that is not a file of
       // the scan but finds something here is refused, or the import would write over a file that it calls new.
-      if (!here.has(path) && kind)
-        throw new TransferError(
-          `${path} in the zip names a file here that has other letters (case), is hidden from the brain, or is too deep`,
-        )
+      if (!here.has(path) && kind) throw new TransferError(otherName(path, 'file'))
       take.set(path, { ...entry, path })
     }
     if (take.size === 0) throw new TransferError('the zip has no file of a brain')
@@ -548,6 +591,7 @@ export class BrainTransfer {
     return {
       root,
       take,
+      known,
       plan: {
         files: take.size,
         added: added.sort(),
@@ -688,7 +732,7 @@ export class BrainTransfer {
   private async applyNow(zip: Buffer, mode: ImportMode, token: string): Promise<ImportResult> {
     const git = this.git(this.root())
     await this.takeRemoteFirst(git)
-    const { plan, take, root } = await this.plan(zip, git)
+    const { plan, take, root, known } = await this.plan(zip, git)
     if (plan.token !== token)
       throw new TransferError('the zip or the brain changed since you looked. Choose the zip again', { state: true })
     if (mode === 'merge' && plan.mergeConflict) throw new TransferError(plan.mergeConflict)
@@ -704,13 +748,19 @@ export class BrainTransfer {
     /** What was done, to undo in the other order. */
     const undo: Array<() => void> = []
     const full = (path: string) => join(root, ...path.split('/'))
-    /** Every folder on the way is a real folder of the folder (made when missing): a link put there since the plan is refused. */
+    /**
+     * Every folder on the way is a real folder of the folder, with this name (made when missing): a link put there since the
+     * plan is refused, and so is a folder that has another name.
+     */
     const folderFor = (path: string) => {
       const parts = path.split('/')
       for (let depth = 1; depth < parts.length; depth += 1) {
         const folder = join(root, ...parts.slice(0, depth))
         const kind = kindOf(folder)?.kind
-        if (kind === 'folder') continue
+        if (kind === 'folder') {
+          this.checkFolderName(root, parts.slice(0, depth), known)
+          continue
+        }
         if (kind !== undefined) throw new Error(`${parts.slice(0, depth).join('/')} is not a folder any more`)
         mkdirSync(folder)
         undo.push(() => rmdirSync(folder))

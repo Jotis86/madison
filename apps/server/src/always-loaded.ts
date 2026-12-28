@@ -5,10 +5,15 @@
 export const ALWAYS_LOADED_CAP = 40_000
 export const MASTER = 'CLAUDE.md'
 
-/** The files CLAUDE.md imports with an `@path` line. */
-export function masterImports(text: string): string[] {
-  return [...text.matchAll(/^@(\S+)$/gm)].map((m) => m[1]!)
-}
+const importLines = (text: string): string[] => [...text.matchAll(/^@(\S+)$/gm)].map((m) => m[1]!)
+/** A path from the top of a disk or of the home folder, or with a `..` in it. */
+const leadsOut = (path: string): boolean => /^(?:[\\/]|~[\\/]|[a-z]:[\\/])/i.test(path) || path.split(/[\\/]/).includes('..')
+
+/** The files CLAUDE.md imports with an `@path` line: only paths in the company folder. */
+export const masterImports = (text: string): string[] => importLines(text).filter((path) => !leadsOut(path))
+
+/** The import lines of CLAUDE.md that are left out. */
+export const importsLeftOut = (text: string): string[] => importLines(text).filter(leadsOut)
 
 /** CLAUDE.md and its imports, with their total size. `read` gives a file's text, '' when there is none. */
 export function alwaysLoaded(read: (path: string) => string): { paths: string[]; bytes: number } {

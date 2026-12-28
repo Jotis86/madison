@@ -5,7 +5,7 @@ import { reportError } from '@madison/errors';
 import { getDb } from '@madison/core/db';
 import { momentText } from '../../limits/retry-time';
 import { activeCompanyConfig, activeWorkspaceId } from '../active-workspace';
-import type { MadisonPlatform } from '../config';
+import { MADISON_PLATFORM_LABELS, type MadisonPlatform } from '../config';
 import { nextSweepByHand } from '../repositories/ended-sweeps';
 import { firstCheckKey, giveSweepOrderBack, orderKey, readSweepOrders, sweepTurn, takeSweepOrder } from '../repositories/sweep-orders';
 import { findLatestSweepsPerKind } from '../repositories/sweeps.repository';
@@ -42,7 +42,6 @@ export function setCloudSweepQueue(queue: SendOrders | null): void {
 
 const HOUR_MS = 3_600_000;
 const KIND: Record<SweepKind, string> = { hourly: 'hourly', daily: 'daily', weekly: 'weekly' };
-const ACCOUNT_LABEL: Record<MadisonPlatform, string> = { google: 'Google Ads', meta: 'Meta Ads' };
 const notNow = (message: string, reason?: CheckRefusal) =>
   new ApiError({ code: ErrorCodes.INVALID_RESOURCE_STATE, status: 409, message, ...(reason && { details: { reason } }) });
 
@@ -54,7 +53,7 @@ const byHandAt = (places: Date[]): string => {
 
 /** For a check of every ad account, or of those of `platform`, when nobody chose one. */
 export const noAccountToCheck = (platform?: MadisonPlatform): ApiError =>
-  notNow(`Madison has no ${platform ? ACCOUNT_LABEL[platform] : 'ad'} account to check. Choose one.`, 'no-account');
+  notNow(`Madison has no ${platform ? MADISON_PLATFORM_LABELS[platform] : 'ad'} account to check. Choose one.`, 'no-account');
 
 /** The planned one is the only promise that is always true: with none (the schedule is off) nothing is said. */
 function nextByItself(kind: SweepKind, now: Date): string {
@@ -92,7 +91,7 @@ export async function queueSweep({
   if (on.length === 0)
     throw notNow(
       platform
-        ? `Your ${ACCOUNT_LABEL[platform]} account is switched off in Madison.`
+        ? `Your ${MADISON_PLATFORM_LABELS[platform]} account is switched off in Madison.`
         : 'All your ad accounts are switched off in Madison.',
       'off',
     );

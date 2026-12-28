@@ -364,3 +364,5 @@ export function refreshAccounts(): void {
 }
 
 export const MADISON_PLATFORM_NAMES: Record<MadisonPlatform, string> = { google: 'Google', meta: 'Meta' };
+/** The ad network's full name. */
+export const MADISON_PLATFORM_LABELS: Record<MadisonPlatform, string> = { google: 'Google Ads', meta: 'Meta Ads' };

@@ -6,7 +6,7 @@ test('a workspace writes its share of lines in a minute, and one line says how m
   const lines: string[] = [];
   let at = 1_000;
   const to = (line: string) => void lines.push(line);
-  const log = (workspaceId: string) => shareOfLog(workspaceId, to, () => at);
+  const log = (workspaceId: string) => shareOfLog(workspaceId, to, { now: () => at });
   for (let i = 0; i < LINES_PER_MINUTE + 40; i++) log('ws-share-1')(`a ${i}`);
   assert.equal(lines.length, LINES_PER_MINUTE + 1);
   assert.match(lines.at(-1)!, /ws-share-1: too many lines/);

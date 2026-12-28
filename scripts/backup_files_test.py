@@ -2,14 +2,21 @@
 import gzip
 import io
 import os
+import re
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 
 sys.dont_write_bytecode = True
-from backup_files import ALLOWED, STORE, Refused, check, clean_git_config, pack
+from backup_files import ALLOWED, STORE, Refused, check, clean_git_config, pack, refuse_too_large
+
+NOT_BROUGHT_BACK = (
+    "A restore does not bring these files back. Copy the ones that you need to a safe place yourself. A path that starts with company/ is in "
+    "your company folder. For one that starts with data/: docker compose cp agent:/<path> ."
+)
 
 LOGIN = "x-access-token:" + "not-a-real-one"
 
@@ -31,6 +38,12 @@ def archive(*members, manifest='{"format": 1, "madison": "0.1.0", "newestMigrati
             info.size = len(text)
             tar.addfile(info, io.BytesIO(text))
     return out.getvalue()
+
+
+def huge(path, size):
+    """A file of this size that takes no space on the disk."""
+    write(path, "")
+    os.truncate(path, size)
 
 
 def link(name, target, kind=tarfile.SYMTYPE):
@@ -93,7 +106,8 @@ class Backup(unittest.TestCase):
         write(f"{self.company}/.env.example")
         write(f"{self.company}/.env.sample")
         names = self.names(self.pack())
-        self.assertEqual(len(self.notes), 6, self.notes)
+        self.assertEqual(len(self.notes), 7, self.notes)
+        self.assertEqual(self.notes[-1], NOT_BROUGHT_BACK)
         self.assertFalse([name for name in names if name.endswith((".env", ".env.local", ".envrc", ".netrc", "credentials", ".credentials.json"))])
         self.assertIn("company/.env.example", names)
         self.assertIn("company/.env.sample", names)
@@ -166,8 +180,74 @@ class Backup(unittest.TestCase):
         os.chdir(here)
         backup = self.pack()
         check(io.BytesIO(backup), 5, "0.1.0")
-        self.assertEqual(len(self.notes), 2, self.notes)
+        self.assertEqual(len(self.notes), 3, self.notes)
         self.assertNotIn("data/work/chats/one/huge", self.names(backup))
+
+    def test_git_files_of_an_odd_size_are_left_out_and_named(self):
+        git = "data/work/chats/one/.git"
+        huge(f"{self.data}/work/chats/one/.git/config", 11 << 20)
+        huge(f"{self.data}/work/chats/one/.git/logs/HEAD", 101 << 20)
+        backup = self.pack()
+        check(io.BytesIO(backup), 5, "0.1.0")
+        self.assertEqual(
+            self.notes,
+            [
+                f"Not in the backup, these git settings are larger than 10 MB: {git}/config",
+                f"Not in the backup, this git log is larger than 100 MB: {git}/logs/HEAD",
+                NOT_BROUGHT_BACK,
+            ],
+        )
+        self.assertFalse({f"{git}/config", f"{git}/logs/HEAD"} & set(self.names(backup)))
+
+    def test_the_git_log_of_an_old_folder_is_whole(self):
+        line = "0 1 Me <me@example.com> 1 +0000\tcommit: a change with a long enough text to be a usual one\n"
+        log = line * ((12 << 20) // len(line))
+        write(f"{self.company}/.git/logs/HEAD", log)
+        self.assertEqual(self.text(self.pack(), "company/.git/logs/HEAD"), log.encode())
+        self.assertEqual(self.notes, [])
+
+    def test_any_text_in_a_git_file_is_read_in_one_pass(self):
+        for text in ("socks" * 60_000, "proxy=" * 60_000, "http://" * 60_000, "proxy=xproxy" * 30_000):
+            write(f"{self.company}/.git/logs/HEAD", text)
+            write(f"{self.company}/.git/config", text)
+            start = time.monotonic()
+            self.pack()
+            self.assertLess(time.monotonic() - start, 5, text[:12])
+
+    def test_one_long_word_in_a_git_file_needs_no_more_memory_than_a_few_copies_of_it(self):
+        # A process of its own, which ends when it takes more than 300 MB.
+        program = (
+            "import resource, sys; sys.path.insert(0, sys.argv[1]); import backup_files; "
+            "resource.setrlimit(resource.RLIMIT_AS, (300 << 20, 300 << 20)); "
+            "text = sys.argv[2].encode() + b'w' * (20 << 20); "
+            "assert backup_files.URL_LOGIN.sub(rb'\\1', text) == text; assert backup_files.clean_git_config(text) == text"
+        )
+        for start in ("socks", "proxy=", "http://"):
+            ran = subprocess.run([sys.executable, "-B", "-c", program, os.path.dirname(os.path.abspath(__file__)), start], capture_output=True, text=True)
+            self.assertEqual(ran.returncode, 0, f"{start}: {ran.stderr[-300:]}")
+
+    def test_a_backup_that_is_too_large_stops_and_says_the_way_on(self):
+        for chat, files in (("big", 90), ("other", 20)):
+            for number in range(files):
+                huge(f"{self.data}/work/chats/{chat}/{number}", 1 << 30)
+        huge(f"{self.company}/films/one", 5 << 30)
+        with self.assertRaises(Refused) as stopped:
+            self.pack()
+        self.assertEqual(
+            str(stopped.exception),
+            "the files of Madison are 115 GB, and a backup takes up to 100 GB. The largest folders: data/work/chats/big (90 GB), "
+            "data/work/chats/other (20 GB), company/films (5 GB). To take all of it, put a higher number in front of the same "
+            "command: MADISON_BACKUP_MAX_GB=200 scripts/backup. This works in front of an update too",
+        )
+        refuse_too_large(self.data, self.company, 200)
+        # The number in the text is always enough for the backup that stopped.
+        for most in (100, 110, 114):
+            with self.assertRaises(Refused) as again:
+                refuse_too_large(self.data, self.company, most)
+            refuse_too_large(self.data, self.company, int(re.search(r"MAX_GB=(\d+)", str(again.exception))[1]))
+        # A file that is left out does not count.
+        huge(f"{self.data}/work/chats/other/left-out", 1 << 40)
+        refuse_too_large(self.data, self.company, 200)
 
     def test_no_backup_without_data(self):
         with self.assertRaisesRegex(Refused, "no data"):

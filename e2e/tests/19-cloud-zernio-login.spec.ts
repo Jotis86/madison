@@ -517,7 +517,14 @@ test('zernio: with a login that may only read, the set-up asks for the right, Mo
   await expect(page.getByText('No rules yet')).toHaveCount(0);
   // No scheduler runs here: the rows of the hourly checks, as it writes them when nothing is made in Zernio, or only on one ad account.
   const checked = (where: string, statusFlip: 'ran' | 'skipped') => {
-    const summary = { checks: { 'status-flip': statusFlip }, counts: {}, sources: {}, skipReasons: { 'status-flip': 'rule-missing' } };
+    // On an ad account with Madison's alerts, the check judges each of them.
+    const alerts = statusFlip === 'ran' ? { 'zero-delivery': 'ran', 'cpc-blowout': 'ran', 'spend-pace': 'ran' } : {};
+    const summary = {
+      checks: { 'status-flip': statusFlip, ...alerts },
+      counts: {},
+      sources: {},
+      skipReasons: { 'status-flip': 'rule-missing' },
+    };
     cloudSql(`UPDATE madison_sweeps SET summary = ${json(summary)} WHERE workspace_id = '${workspace}' AND ${where}`);
   };
   cloudSql(

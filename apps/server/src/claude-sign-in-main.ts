@@ -5,8 +5,7 @@ import { existsSync } from 'node:fs'
 import { serve } from '@hono/node-server'
 import { ClaudeSignIn } from './claude-sign-in.ts'
 import { createSignInApp, readSignInSettings } from './claude-sign-in-app.ts'
-
-const log = (line: string) => console.log(`${new Date().toISOString()} ${line}`)
+import { log } from './log-line.ts'
 
 let settings: ReturnType<typeof readSignInSettings>
 try {

@@ -1,16 +1,24 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import type { ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { useLiveLists } from '../chat/live-lists';
+import type { BrainCanvas } from './BrainCanvas';
 import { BrainView } from './BrainView';
-import { TEST_BRAIN } from './test-brain';
+import { imageBrain, TEST_BRAIN } from './test-brain';
 
+type CanvasProps = Parameters<typeof BrainCanvas>[0];
+/** What the page gives the canvas. */
+const drawn = vi.hoisted(() => ({ props: null as unknown }));
+const canvas = () => drawn.props as CanvasProps;
 const push = vi.hoisted(() => vi.fn());
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }));
 vi.mock('next/dynamic', () => ({
   default: () =>
-    function Canvas() {
+    function Canvas(props: CanvasProps) {
+      drawn.props = props;
       return <p>canvas</p>;
     },
 }));
@@ -54,6 +62,21 @@ describe('BrainView', () => {
     expect(fetchMock.mock.calls[0][0]).toBe('/api/brain?own=1');
   });
 
+  it('reads the map and the files again after a person published files in a chat', async () => {
+    const client = new QueryClient();
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+    const reads = () => fetchMock.mock.calls.map(([url]) => String(url)).sort();
+    vi.stubGlobal('fetch', fetchMock);
+    fetchMock.mockImplementation(async (url) => (String(url) === '/api/brain/files' ? noFolder() : Response.json(TEST_BRAIN)));
+    render(<BrainView demo={false} transfer={false} />, { wrapper });
+    await screen.findByText('canvas');
+    expect(reads()).toEqual(['/api/brain/files', '/api/brain?own=1']);
+    const { result } = renderHook(() => useLiveLists(null), { wrapper });
+    const published = { seq: 1, sessionId: 's1', ts: '2026-12-28T10:00:00.000Z', type: 'session.committed', payload: { pushed: true } };
+    act(() => result.current.live(published));
+    await waitFor(() => expect(reads()).toEqual(['/api/brain/files', '/api/brain/files', '/api/brain?own=1', '/api/brain?own=1']));
+  });
+
   it('offers "Build my brain" on an empty or example brain only, and it opens the chat with the company-brain skill', async () => {
     fetchMock.mockResolvedValueOnce(Response.json({ ...TEST_BRAIN, starter: true }));
     show();
@@ -91,6 +114,71 @@ describe('BrainView', () => {
     show();
     await screen.findByText('canvas');
     expect(screen.queryByText(/more than the map can show/)).toBeNull();
+  });
+
+  it('says nothing of a map with all its texts when only assets are left out', async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({ ...TEST_BRAIN, partial: true, textsLeftOut: false }));
+    show();
+    await screen.findByText('canvas');
+    expect(screen.queryByText(/more than the map can show/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Orphans0' })).toBeTruthy();
+    expect(screen.getByText('6 links')).toBeTruthy();
+  });
+
+  it('does not say that no link is broken when a link to an asset can be left out', async () => {
+    const edges = TEST_BRAIN.edges.filter((edge) => !edge.broken);
+    fetchMock.mockResolvedValueOnce(Response.json({ ...TEST_BRAIN, edges, partial: true, textsLeftOut: false }));
+    show();
+    await screen.findByText('canvas');
+    expect(screen.getByRole('button', { name: 'Broken links–' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Orphans0' })).toBeTruthy();
+    cleanup();
+    fetchMock.mockResolvedValueOnce(Response.json({ ...TEST_BRAIN, edges, partial: false, textsLeftOut: false }));
+    show();
+    await screen.findByText('canvas');
+    expect(screen.getByRole('button', { name: 'Broken links0' })).toBeTruthy();
+  });
+
+  it('gives the map the texts only, and the tab Assets every image', async () => {
+    fetchMock.mockResolvedValueOnce(Response.json(imageBrain()));
+    show();
+    await screen.findByText('canvas');
+    expect(canvas().map.nodes).toHaveLength(61);
+    expect(screen.getByText('60 files')).toBeTruthy();
+    expect(screen.getByText('61 links')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Broken links2' })).toBeTruthy();
+    await userEvent.click(screen.getByRole('tab', { name: 'Assets' }));
+    expect(document.querySelectorAll('img[src*="photo-"]')).toHaveLength(5000);
+  });
+
+  it('keeps the map as it is for an asset: the file that led to it stays marked, and nothing moves', async () => {
+    fetchMock.mockResolvedValueOnce(Response.json(imageBrain()));
+    show();
+    await screen.findByText('canvas');
+    act(() => canvas().onSelect('knowledge/n0.md'));
+    const before = canvas();
+    expect(before.selected).toBe('knowledge/n0.md');
+    await userEvent.click(screen.getByRole('button', { name: /^Photo 3/ }));
+    expect(await screen.findByRole('img', { name: 'Photo 3' })).toBeTruthy();
+    expect(canvas().selected).toBe('knowledge/n0.md');
+    expect(canvas().emphasis).toEqual(before.emphasis);
+    expect(canvas().emphasis).toEqual(new Set(['knowledge/n0.md', 'knowledge/n1.md', 'knowledge/n59.md']));
+    expect(canvas().focus).toBe(before.focus);
+    // Back to a text: the map goes there.
+    await userEvent.click(await screen.findByRole('button', { name: /^Note 0/ }));
+    expect(canvas()).toMatchObject({ selected: 'knowledge/n0.md', focus: { id: 'knowledge/n0.md' } });
+    act(() => canvas().onSelect(null));
+    expect(canvas()).toMatchObject({ selected: null, emphasis: null });
+  });
+
+  it('marks nothing on the map for an asset that was opened in its tab', async () => {
+    fetchMock.mockResolvedValueOnce(Response.json(TEST_BRAIN));
+    show();
+    await userEvent.click(await screen.findByRole('tab', { name: 'Assets' }));
+    await userEvent.click(screen.getByRole('button', { name: /Old logo/ }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Map', hidden: true }));
+    await screen.findByText('canvas');
+    expect(canvas()).toMatchObject({ selected: null, emphasis: null, focus: null });
   });
 
   it('says in a sentence that madison-agentd cannot be reached, with no raw error', async () => {

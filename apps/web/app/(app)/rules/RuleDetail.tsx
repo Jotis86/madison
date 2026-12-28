@@ -4,6 +4,7 @@ import { ArrowLeft, Copy, ExternalLink, Pencil } from '@/components/ui/icons';
 import type { UserRule } from '@madison/core/madison/user-rules/contract';
 import { RuleDiagram } from '@/components/rule-diagram/RuleDiagram';
 import { browserTimeZone } from '../chat/chat-api';
+import { withUnseenShown } from '@/libs/unseen-signs';
 import { RuleName } from './RuleName';
 import { checkedText } from './RuleRow';
 import { levelLabel } from './rule-words';
@@ -58,8 +59,9 @@ export function RuleDetail({
     document.addEventListener('keydown', close);
     return () => document.removeEventListener('keydown', close);
   }, [keepOpen, onBack]);
+  const shownName = withUnseenShown(rule.name);
   return (
-    <section ref={section} tabIndex={-1} aria-label={rule.name} className="flex flex-col gap-3 outline-hidden">
+    <section ref={section} tabIndex={-1} aria-label={shownName} className="flex flex-col gap-3 outline-hidden">
       <div>
         <Button variant="ghost" size="sm" onClick={onBack}>
           <ArrowLeft aria-hidden /> Rules
@@ -75,12 +77,12 @@ export function RuleDetail({
           {readOnly ? <span className={rule.active ? 'font-medium' : 'text-muted-foreground'}>{rule.active ? 'On' : 'Paused'}</span> : null}
           {children}
           {onEdit ? (
-            <Button variant="outline" size="sm" onClick={onEdit} aria-label={`Edit ${rule.name}`}>
+            <Button variant="outline" size="sm" onClick={onEdit} aria-label={`Edit ${shownName}`}>
               <Pencil aria-hidden /> Edit
             </Button>
           ) : null}
           {onDuplicate ? (
-            <Button variant="outline" size="sm" onClick={onDuplicate} aria-label={`Duplicate ${rule.name}`}>
+            <Button variant="outline" size="sm" onClick={onDuplicate} aria-label={`Duplicate ${shownName}`}>
               <Copy aria-hidden /> Duplicate
             </Button>
           ) : null}
@@ -97,7 +99,7 @@ export function RuleDetail({
         </div>
         {follow}
         <div className="px-2 py-1">
-          <RuleDiagram diagram={rule.diagram} platform={rule.platform} timeZone={timeZone} name={rule.name} />
+          <RuleDiagram diagram={rule.diagram} platform={rule.platform} timeZone={timeZone} name={shownName} />
           {note ? <p className="px-1 pb-2 text-sm text-muted-foreground">{note}</p> : null}
         </div>
       </div>

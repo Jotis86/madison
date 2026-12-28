@@ -150,3 +150,46 @@ jobs:
           VERSION: ${{ needs.check.outputs.version }}
         run: |
           echo "::error::npm did not take $VERSION. First look if it is there: npm view @zernio/madison@$VERSION version. When it is not, the number is still free. For a refused login (ENEEDAUTH, E401, E403, E404), compare the trusted publisher on npmjs.com with: organization zernio-dev, repository madison, workflow publish-cli.yml, environment npm, action npm publish. Delete a wrong one, add it again, then run all jobs of this run again."
+  # Madison shows "Update to" for the newest release on GitHub, and `npx @zernio/madison@latest update` takes the package from npm. npm names
+  # a new version some minutes before it gives out its file. So the release is the newest one only when a person can get the file.
+  newest:
+    needs: [check, publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - name: Wait until npm gives out the package
+        run: |
+          file="https://registry.npmjs.org/@zernio/madison/-/madison-$VERSION.tgz"
+          # At most 35 minutes, also when npm does not answer at all: less than the limit of the job, so the text below is always there.
+          for try in $(seq 1 60); do
+            code=$(curl -sIL --max-time 20 -o /dev/null -w '%{http_code}' "$file") || true
+            if [ "$code" = 200 ]; then echo "npm gives out $VERSION"; exit 0; fi
+            echo "$try: npm answers ${code:-nothing}"
+            sleep 15
+          done
+          echo "::error::npm does not give out the file of $VERSION. The release v$VERSION stays a pre-release, and nobody sees the update. When npm answers 200, run this job again."
+          exit 1
+      - name: Make it the newest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          newest=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
+          # A run of an older tag never takes the place of a newer release.
+          if [ "$(printf '%s\n' "$newest" "v$VERSION" | sort -V | tail -n 1)" != "v$VERSION" ]; then
+            echo "::error::$newest is newer than v$VERSION. Nothing was changed."
+            exit 1
+          fi
+          gh release edit "v$VERSION" --prerelease=false --latest
+          # GitHub may need a moment.
+          for try in $(seq 1 10); do
+            newest=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name) || newest='no answer'
+            if [ "$newest" = "v$VERSION" ]; then echo "v$VERSION is the newest release"; exit 0; fi
+            sleep 6
+          done
+          echo "::error::The newest release is $newest, not v$VERSION. Run this job again."
+          exit 1

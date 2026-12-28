@@ -186,6 +186,27 @@ export function seedChecks(end: 'ran' | 'failed', customer: string, { run, works
     );
 }
 
+/**
+ * The checks of an ad account stopped an hour ago, as the scheduler stores it after two answers of Zernio that the connection is gone: the
+ * row of the check that stopped them, and its line in History.
+ */
+export function seedStopped(customer: string, { run, workspace }: SeedTarget = selfHosted()): void {
+  const since = new Date(Date.now() - 3_600_000).toISOString();
+  const sweep = id(`stopped-${customer}`);
+  const summary = json({
+    checks: {},
+    sources: {},
+    counts: { opened: 0, escalated: 0, resolved: 0, refreshed: 0 },
+    stopped: { since },
+  });
+  run(
+    `INSERT INTO madison_sweeps (id, kind, trigger, customer_id, started_at, finished_at, status, summary, created_at, updated_at, workspace_id) VALUES (${sweep}, 'hourly', 'cron', ${quote(customer)}, now(), now(), 'skipped', ${summary}, now(), now(), ${quote(workspace)})`,
+  );
+  run(
+    `INSERT INTO madison_events (id, customer_id, type, at, severity, actor, details, sweep_id, created_at, updated_at, workspace_id) VALUES (${id(`stopped-event-${customer}`)}, ${quote(customer)}, 'run-failed', ${quote(since)}, 'warn', 'madison', ${json({ run: { status: 'stopped' } })}, ${sweep}, now(), now(), ${quote(workspace)})`,
+  );
+}
+
 /** Takes the runs of `seedChecks` away. */
 export function clearSeededChecks({ run }: SeedTarget = selfHosted()): void {
   const ids = [CUSTOMER, META_CUSTOMER].flatMap((customer) =>

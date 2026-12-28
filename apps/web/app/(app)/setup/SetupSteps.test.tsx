@@ -309,7 +309,7 @@ describe('the set-up steps', () => {
     it('names the "not reached" account without the word "Not found"', async () => {
       current = setup({ ads: [ads('google', { state: 'not_found' }), ads('meta')] });
       open();
-      expect(await screen.findByText('Choose again')).toBeTruthy();
+      expect(await screen.findByText('Madison no longer finds this connection in Zernio.')).toBeTruthy();
       expect(document.body.textContent).not.toMatch(/not found/i);
     });
   });

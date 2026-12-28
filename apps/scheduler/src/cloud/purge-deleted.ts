@@ -3,10 +3,11 @@ import { ne, sql } from 'drizzle-orm';
 import { getDb, withWorkspace } from '@madison/core/db/client';
 import { madisonWorkspaces } from '@madison/core/db/schema/madison-tenancy';
 import { isWorkspaceDeleted, WorkspaceDeletedError } from '@madison/core/db/workspace-deleted';
+import { inLanes } from '@madison/core/madison/brain/store/in-lanes';
 import type { R2BucketLike } from '@madison/core/madison/brain/store/r2';
 import { restorableSince } from '@madison/core/madison/config';
 import { countExpiredChatRoutines, purgeExpiredChatRoutines } from '@madison/core/madison/repositories/chat-routines.repository';
-import { listExpiredDeletedChatIds, purgeChatSession } from '@madison/core/madison/repositories/chat.repository';
+import { hasExpiredDeleted, listExpiredDeletedChatIds, purgeChatSession } from '@madison/core/madison/repositories/chat.repository';
 import type { ChatAnswer, SavedHomes, WorkspaceChatRpc } from '@madison/core/madison/workspace-chat-rpc';
 import type { RunLogger } from '../run-scheduled';
 
@@ -22,6 +23,13 @@ const CHATS_TRIED = 500;
 const CHATS_COUNTED = 1000;
 /** Nothing new starts after this time: the cron call has other work, and may take 15 minutes in all. */
 const BUDGET_MS = 4 * 60_000;
+/** No workspace is asked after this time, so that the purges have the rest of the budget. */
+const QUESTIONS_MS = 2.5 * 60_000;
+/**
+ * Each question holds a connection for its short transaction. The scheduler's login has 8 in all, the hourly checks that start at this time
+ * take up to 6 (worker/index.ts), and the crons have the 2 others.
+ */
+const QUESTIONS_AT_ONCE = 2;
 const CALL_MS = 30_000;
 const DAY_MS = 24 * 60 * 60_000;
 
@@ -40,6 +48,8 @@ export interface PurgePorts {
   now(): Promise<Date>;
   /** Every workspace that is not being deleted: also a suspended one. */
   listIds(): Promise<string[]>;
+  /** Whether the workspace has a chat or a routine that a person deleted before `olderThan`. */
+  hasExpired(workspaceId: string, olderThan: Date): Promise<boolean>;
   /** The chats that a person deleted before `olderThan` and nobody restored, oldest first, without those of `skip`. */
   expiredChats(workspaceId: string, olderThan: Date, limit: number, skip?: string[]): Promise<string[]>;
   /** The chat's text, images and saved session in the workspace's object: as "Delete forever" does it. */
@@ -60,8 +70,10 @@ export interface PurgeCounts {
   routines: number;
   kept: number;
   failed: number;
-  /** Workspaces that the time did not reach. */
+  /** Workspaces with something to purge that the time did not reach. */
   left: number;
+  /** Workspaces that the time of the questions did not reach: nobody knows if they have something. */
+  notAsked: number;
 }
 
 /** Also the workspace object's own words for it: over RPC an error keeps its message, not its class. */
@@ -83,7 +95,7 @@ export function shuffled(ids: string[], day: number): string[] {
 
 /**
  * The daily purge of the cloud, as a self-hosted Madison has it (core's chat/purge-chats.ts): each chat and routine that a person deleted
- * more than 30 days ago goes for good. The object comes first and the rows last, so what fails is found again the next day. Without
+ * more than 30 days ago goes for good. It first asks each workspace if it has one, and goes only to those that do. The object comes first and the rows last, so what fails is found again the next day. Without
  * `deletes` it only counts them. Then one log line for each workspace says how much its saved sessions take. The log has ids and counts
  * only. It never throws: the cron has other work. `pastFailed`: the chats after those that failed go in the same run, else the log says
  * how many they are.
@@ -94,8 +106,10 @@ export async function purgeDeleted(
   clock: () => number = Date.now,
   pastFailed = false,
 ): Promise<PurgeCounts> {
-  const total: PurgeCounts = { chats: 0, routines: 0, kept: 0, failed: 0, left: 0 };
-  const until = clock() + BUDGET_MS;
+  const total: PurgeCounts = { chats: 0, routines: 0, kept: 0, failed: 0, left: 0, notAsked: 0 };
+  const start = clock();
+  const until = start + BUDGET_MS;
+  const secondsSince = (from: number) => Math.round((clock() - from) / 100) / 10;
   const failed = (what: string, error: unknown, workspaceId?: string) => {
     // It began to be deleted meanwhile: all of it goes.
     if (goneMeanwhile(error)) return;
@@ -135,7 +149,21 @@ export async function purgeDeleted(
     }
   };
   const workspaces = shuffled(ids, day);
-  for (const workspaceId of workspaces) {
+  const answers = await inLanes(workspaces, QUESTIONS_AT_ONCE, async (workspaceId) => {
+    if (clock() >= start + QUESTIONS_MS) {
+      total.notAsked++;
+      return false;
+    }
+    try {
+      return await ports.hasExpired(workspaceId, olderThan);
+    } catch (error) {
+      failed('A workspace was not asked for deleted chats and routines', error, workspaceId);
+      return false;
+    }
+  });
+  const questionSeconds = secondsSince(start);
+  const withExpired = workspaces.filter((_id, index) => answers[index]);
+  for (const workspaceId of withExpired) {
     if (clock() >= until) {
       total.left++;
       continue;
@@ -218,6 +246,13 @@ export async function purgeDeleted(
         });
     }
   }
+  ports.logger.info('The daily purge ended', {
+    asked: workspaces.length - total.notAsked,
+    withExpired: withExpired.length,
+    notAsked: total.notAsked,
+    questionSeconds,
+    seconds: secondsSince(start),
+  });
   return total;
 }
 
@@ -258,6 +293,8 @@ export function poolPurge(
         .orderBy(madisonWorkspaces.id);
       return rows.map((row) => row.id);
     },
+    hasExpired: (workspaceId, olderThan) =>
+      inTime(withWorkspace(workspaceId, (db) => hasExpiredDeleted(db, { workspaceId, olderThan }), settings)),
     expiredChats: (workspaceId, olderThan, limit, skip) =>
       withWorkspace(workspaceId, (db) => listExpiredDeletedChatIds(db, { workspaceId, olderThan, limit, skip }), settings),
     purgeChat: (workspaceId, chatId) => inTime(objectOf(workspaceId).purgeChat(workspaceId, chatId)),

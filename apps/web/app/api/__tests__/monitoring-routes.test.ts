@@ -377,8 +377,23 @@ describe('account changes', () => {
     expect((await listChangesRoute(get('/changes?origin=agency'))).status).toBe(400);
     expect((await listChangesRoute(get('/changes?actor='))).status).toBe(400);
   });
+  it('exports the changes from the Changes page and from a typed address, not from a link of another site', async () => {
+    const from = (site?: string) =>
+      exportChangesRoute(
+        new NextRequest('https://madison.test/api/changes/export?days=7', { headers: site ? { 'sec-fetch-site': site } : {} }),
+      );
+    for (const site of ['cross-site', 'same-site']) {
+      const refused = await from(site);
+      expect(refused.status).toBe(403);
+      expect(await refused.json()).toMatchObject({ error: 'Open the export from Madison itself' });
+    }
+    expect(h.exportChanges).not.toHaveBeenCalled();
+    h.exportChanges.mockImplementation(async () => new Response('Date & time,User\r\n').body);
+    for (const site of ['same-origin', 'none', undefined]) expect((await from(site)).status).toBe(200);
+  });
+
   it('exports the whole list as a CSV file to save, never a page of it', async () => {
-    h.exportChanges.mockResolvedValue('Date & time,User\r\n');
+    h.exportChanges.mockResolvedValue(new Response('Date & time,User\r\n').body);
     const response = await exportChangesRoute(get('/changes/export?days=all&actor=mia%40example.com&movesSpend=true&limit=5&skip=10'));
     expect(response.headers.get('Content-Type')).toBe('text/csv; charset=utf-8');
     expect(response.headers.get('Content-Disposition')).toMatch(/^attachment; filename="madison-changes-\d{4}-\d{2}-\d{2}\.csv"$/);

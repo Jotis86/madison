@@ -5,13 +5,14 @@ import { timedFetch } from '@/libs/timed-fetch';
 import type { StagedFile as ChatStagedFile } from '../chat/transcript';
 import { postJson } from '../paged-list';
 
-/** A brain file that the website run staged: its path and what was done to it. An empty `diff`: the server did not read its text. */
+/** A brain file that the website run staged: its path, what was done to it, and its change. */
 export type StagedFile = ChatStagedFile;
-/** `version`: of the staged set, for the decision. `end`: the run's last words, which say why one that is over has no file, or did not finish. */
+/** `version`: of the staged set, for the decision. `diffs`: whether `staged` has the changes, or only the paths. `end`: the run's last words, which say why one that is over has no file, or did not finish. */
 export type BrainRun = {
   status: string;
   staged: StagedFile[];
   version?: string | null;
+  diffs?: boolean;
   end?: { text: string; error: boolean; failed?: boolean; stopped?: boolean } | null;
 };
 

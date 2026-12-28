@@ -16,6 +16,8 @@ export const MAX_ASSET_BYTES = 10 * 1024 * 1024;
 
 const ASSETS_FOLDER = 'assets/';
 export const isAssetPath = (path: string) => path.startsWith(ASSETS_FOLDER);
+/** An image, a PDF or another file of the assets folder that is no Markdown: the map of the brain has only texts. */
+export const isAssetFile = (path: string) => isAssetPath(path) && !path.endsWith('.md');
 
 const extensionOf = (path: string) => /\.([a-z0-9]+)$/i.exec(path)?.[1]?.toLowerCase() ?? '';
 

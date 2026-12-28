@@ -55,6 +55,17 @@ describe('buildHistory', () => {
     const change = { operation: 'UPDATE', resourceType: 'CAMPAIGN_BUDGET', resourceName: 'customers/1/campaignBudgets/7', client: null };
     expect(run([event({ type: 'change', findingId: null, details: { change } })])).toEqual([]);
   });
+  it('says when the checks stopped, and when they started again which changes are not in the list', () => {
+    const items = run([
+      event({ id: 'b', type: 'run-failed', findingId: null, details: { run: { status: 'started', since: '2026-10-06T08:00:00.000Z' } } }),
+      event({ id: 'a', type: 'run-failed', findingId: null, details: { run: { status: 'stopped' } } }),
+    ]);
+    expect(items.map((i) => [i.tone, i.label, i.text])).toEqual([
+      ['info', 'Checks started again', 'Changes made between Tue 6 Oct, 10:00 and Thu 8 Oct, 19:00 are not in this list'],
+      ['warn', 'Checks stopped', 'Madison no longer finds this connection in Zernio'],
+    ]);
+    expect(items[0].between).toEqual(['2026-10-06T08:00:00.000Z', items[0].at]);
+  });
   it('tells a run that broke from one that could read nothing', () => {
     const items = run([
       event({
@@ -72,8 +83,29 @@ describe('buildHistory', () => {
       }),
     ]);
     expect(items.map((i) => [i.tone, i.label, i.text, i.detail])).toEqual([
-      ['warn', 'Check skipped', 'The hourly check could not read any data, so nothing was checked', undefined],
+      ['warn', 'Check skipped', 'The hourly check could not read the campaigns, so no alert was checked', undefined],
       ['critical', 'Check failed', 'The daily check failed', 'The check stopped before it finished. The next one runs as planned.'],
+    ]);
+  });
+  it('says that a daily check read no numbers, and that the alerts were checked only when they were', () => {
+    const daily = (over: object) =>
+      event({
+        type: 'run-failed',
+        findingId: null,
+        customerId: 'act_1234567890',
+        details: { run: { kind: 'daily', status: 'parked', error: 'every source failed', ...over } },
+      });
+    const said = (over: object) => run([daily(over)]).map(({ tone, label, text }) => [tone, label, text])[0];
+    expect(said({ checked: true })).toEqual([
+      'warn',
+      'No daily report',
+      'Madison could not read the numbers of Meta Ads. The alerts were checked.',
+    ]);
+    expect(said({})).toEqual(['warn', 'No daily report', 'Madison could not read the numbers of Meta Ads.']);
+    expect(said({ kind: 'hourly', checked: true })).toEqual([
+      'warn',
+      'Check not complete',
+      'The hourly check could not read the campaigns. The alerts were checked.',
     ]);
   });
   it('drops events of findings outside the loaded set', () => {

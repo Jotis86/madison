@@ -8,6 +8,11 @@ const DIRECTION = /[\u200E\u200F\u061C]/;
 /** Scripts that write a joiner or a non-joiner between their letters. */
 const JOINS =
   /[\p{Script=Arabic}\p{Script=Syriac}\p{Script=Mongolian}\p{Script=Devanagari}\p{Script=Bengali}\p{Script=Gurmukhi}\p{Script=Gujarati}\p{Script=Oriya}\p{Script=Tamil}\p{Script=Telugu}\p{Script=Kannada}\p{Script=Malayalam}\p{Script=Sinhala}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+/** Signs that do not show, though they are of a script that joins its letters: nothing joins after them. */
+const JOINS_NOTHING = /[\u061C\u180E]/;
+/** The signs that choose the form of the Mongolian letter before them. */
+const MONGOLIAN_FORM = /[\u180B-\u180D\u180F]/;
+const joins = (before: string): boolean => JOINS.test(before) && !JOINS_NOTHING.test(before);
 /** Scripts with no space between words, which mark the place for a line break. */
 const NO_SPACES = /[\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
 
@@ -23,12 +28,14 @@ function isNormal({ sign, before, after, at, fileStart, rightToLeft }: Place): b
   // One at a place: a row of them can carry a text.
   if (DIRECTION.test(sign)) return rightToLeft && !DIRECTION.test(before);
   if (sign === '\u200B') return NO_SPACES.test(before);
-  if (sign === '\u200C') return JOINS.test(before);
+  if (sign === '\u200C') return joins(before);
   if (sign === '\u200D')
-    return JOINS.test(before) || (PICTURE.test(after) && (PICTURE.test(before) || /[\uFE0F\p{Emoji_Modifier}]/u.test(before)));
+    return joins(before) || (PICTURE.test(after) && (PICTURE.test(before) || /[\uFE0F\p{Emoji_Modifier}]/u.test(before)));
   if (sign === '\uFE0E' || sign === '\uFE0F') return PICTURE.test(before) || (/[0-9#*]/.test(before) && after === '\u20E3');
   if (/[\uFE00-\uFE0D\u{E0100}-\u{E01EF}]/u.test(sign)) return /\p{Script=Han}/u.test(before);
-  return /[\u180B-\u180F]/.test(sign) && /\p{Script=Mongolian}/u.test(before);
+  // One form for a letter, and then the separator before the last vowel.
+  if (MONGOLIAN_FORM.test(sign)) return /\p{Script=Mongolian}/u.test(before) && !/[\u180B-\u180F]/.test(before);
+  return sign === '\u180E' && /\p{Script=Mongolian}/u.test(before) && before !== '\u180E';
 }
 
 interface Place {

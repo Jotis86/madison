@@ -51,7 +51,9 @@ export function useRoutines() {
 
   // Also with no network: the form waits for the answer, so it gets the error at once, and not a wait with no end.
   const create = useMutation({ mutationFn: createRoutine, networkMode: 'always', onSettled: refresh });
+  // The key: a read that the chat asks for waits until the click is saved (live-lists.ts).
   const update = useMutation({
+    mutationKey: ROUTINES_KEY,
     mutationFn: updateRoutine,
     networkMode: 'always',
     onMutate: ({ routineId, draft }) => edit((items) => items.map((one) => (one.id === routineId ? { ...one, ...draft } : one))),
@@ -59,6 +61,7 @@ export function useRoutines() {
     onSettled: refresh,
   });
   const remove = useMutation({
+    mutationKey: ROUTINES_KEY,
     mutationFn: deleteRoutine,
     onMutate: (routineId) => edit((items) => items.filter((one) => one.id !== routineId)),
     onError: restore,

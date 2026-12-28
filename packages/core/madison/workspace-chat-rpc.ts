@@ -92,6 +92,8 @@ export interface WorkspaceChatRpc {
       staged: StagedBrainFile[];
       /** The version of the staged set, for the decision. */
       version?: string | null;
+      /** Whether `staged` has the diffs of that set; without it, only its paths. */
+      diffs?: boolean;
       last?: ChatLastEvents;
     }>
   >;

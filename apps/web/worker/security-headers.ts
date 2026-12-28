@@ -1,11 +1,12 @@
+import { NO_FRAME } from '../libs/frame-headers';
+
 /**
  * The headers that tell a browser to protect the cloud app: only https, no other site may show it in a frame (a hidden Confirm under a
  * person's click), no guess of a file's type, and no path of the app to another site. A route's own value stays.
  */
 const HEADERS: Record<string, string> = {
   'Strict-Transport-Security': 'max-age=31536000',
-  'X-Frame-Options': 'DENY',
-  'Content-Security-Policy': "frame-ancestors 'none'",
+  ...NO_FRAME,
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'strict-origin',
 };

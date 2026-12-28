@@ -40,6 +40,20 @@ const ZERNIO_CHANGE_EDIT = 'ad_changes_update_ad_change'
 const ZERNIO_RESTAGE: ReadonlySet<string> = new Set(['ad_changes_restage_ad_change', 'restageAdChange', 'restage_ad_change'])
 /** Flags that make a create or an update run as a dry run; with `stage` the API refuses them, so they are refused here with a clearer reason. */
 const DRY_RUN_ARGUMENTS = ['validate_only', 'validateOnly', 'dry_run', 'dryRun']
+/** Creates whose request may hold a `currency`. Every amount is in the ad account's own currency, so Madison sends none. */
+const CREATES_WITH_CURRENCY: ReadonlySet<string> = new Set([
+  'createAdAccountAd',
+  'create_ad_account_ad',
+  'createAdAccountBoost',
+  'create_ad_account_boost',
+  'createAdAccountMessagingAd',
+  'create_ad_account_messaging_ad',
+  'ad_campaigns_create_standalone_ad',
+  'ad_campaigns_boost_post',
+  'messaging_ads_create_call_ad',
+  'messaging_ads_create_ctwa_ad',
+  'messaging_ads_create_messaging_ad',
+])
 
 export type ToolDecision = { behavior: 'allow' } | { behavior: 'deny'; message: string }
 export const ALLOW: ToolDecision = { behavior: 'allow' }
@@ -453,6 +467,11 @@ export function zernioDecision(toolName: string, input: Record<string, unknown>)
   }
   const dryRun = DRY_RUN_ARGUMENTS.find((name) => places.some((place) => isRecord(place) && place[name] !== undefined))
   if (dryRun) return deny(`Remove "${dryRun}": a staged change is already checked and writes nothing.`)
+  if (
+    CREATES_WITH_CURRENCY.has(name) &&
+    places.some((place) => isRecord(place) && Object.keys(place).some((key) => plainKey(key) === 'currency'))
+  )
+    return deny(`Remove "currency" and call ${shown} again: every amount is in the ad account's own currency.`)
   return ALLOW
 }
 
@@ -470,18 +489,28 @@ export function isZernioRead(toolName: string, input: Record<string, unknown>): 
   return typeof call !== 'string' && call.kind === 'read'
 }
 
-/** Reads that open the address, or contact the mail server, in these arguments; Zernio adds `https://` to a bare name. By a part of the name: both APIs, and a tool that a list does not know yet. */
-const OPENING_READS: readonly { read: RegExp; keys: RegExp }[] = [
+/** Reads that open the address, or contact the mail server, in these arguments; Zernio adds `https://` to a bare name. By a part of the name: both APIs, and a tool that a list does not know yet. `sentence`: an argument with a plain text, where Zernio opens an address that stands between the words. */
+const OPENING_READS: readonly { read: RegExp; keys: RegExp; sentence?: RegExp }[] = [
   { read: /conversion_?audit/i, keys: /url$|^host$/ },
   { read: /keyword_?ideas/i, keys: /url$/ },
   { read: /discover_?imap/i, keys: /^(?:email|emailaddress|mail|username|user|domain|host)$/ },
+  { read: /(?:check|preflight)_?sms_?registration/i, keys: /^website$/, sentence: /^messageflow$/ },
 ]
 /**
- * An argument that holds an address in any call: there a bare name (`example.com/a.png`) counts as one too, but not behind a whole
- * address, and not under another name (`images`, `website`): Zernio opens only whole addresses there.
+ * An argument that holds an address in any call: there one with no scheme (`example.com/a.png`) counts too (`siteIn`), but not behind a whole
+ * address, and not under another name (`images`): Zernio opens only whole addresses there, except where OPENING_READS names the argument.
  */
 const ADDRESS_KEY = /(?:url|uri|link|href|src)s?$/
-const BARE_ADDRESS = /^(?:[\\/]{2,})?[^\s\\/?#.。．｡()[\]{}\"]+[.。．｡][^\s]/
+/** Signs that a URL parser takes out of an address, also in the middle of a name: all of them, and all but the line break that parts a list. */
+const DROPPED = [/[\t\n\r\ufeff]/g, /[\t\r\ufeff]/g]
+/** Signs that show nothing. Zernio takes them out of a sentence before it looks for an address. */
+const UNSEEN = /[\u00ad\u061c\u200b\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g
+/** An address in a sentence, as Zernio finds it. */
+const IN_SENTENCE = /(?:https?:\/\/|www\.)\S+/i
+/** Texts that no URL parser takes and that are no address: nothing stands before the path, an id that is too long for the number of an address, or a URN (`urn:li:share:1`). */
+const NO_ADDRESS = /^(?:[\\/]*(?:[?#].*)?|[1-9]\d{10,}|urn:[a-z0-9][^\\/?#@%[\]]*)$/is
+/** A plain number or word before the path. */
+const PLAIN_WORD = /^[\\/]*\w+(?:[\\/?#:]|$)/
 /** Texts that Zernio hands to an ad network or a search as they are: an address in one is a word to look for. */
 const SEARCH_WORDS = /^(?:search|keywords?|seedkeywords?)$/
 const SEARCH_QUERY = /^(?:query|gaql|q)$/
@@ -504,7 +533,7 @@ const MAX_CALL_ADDRESSES = 20_000
 const LONG_HOST = /^(?:[\\/]{1000}|[\\/]*[^\\/?#]{1000})/
 
 /** What was found in a call, and how much of it may still be read. */
-type Look = { found: Set<string>; values: number; parsed: number; addresses: number }
+type Look = { found: Set<string>; values: number; parsed: number; addresses: number; sentence?: RegExp }
 
 /** Whether the JSON in `text` can have more than `most` values. Builds nothing; a sign inside a text counts too. */
 function hasMoreValues(text: string, most: number): boolean {
@@ -527,19 +556,56 @@ function hostIn(address: string): string {
   }
 }
 
+/** The words of a sentence, each without the signs that end it: Zernio opens `www.example.com` for `(see www.example.com).` */
+function wordsOf(sentence: string): string[] {
+  return sentence
+    .replace(UNSEEN, '')
+    .split(/\s+/)
+    .map((word) => {
+      let end = word.length
+      while (end > 0 && `).,;:!?'"`.includes(word[end - 1]!)) end--
+      return word.slice(0, end)
+    })
+}
+
+/** A text without its templates, such as `{lpurl}` and `{{ad.picture}}`. */
+const withoutTemplates = (text: string): string => text.replace(/\{[^{}]*\}/g, '').replace(/[{}]/g, '')
+
+/**
+ * The host of one text under ADDRESS_KEY; null when it names no public site. The host decides, as `hostIn` reads it, and not the look
+ * of the text, so each form of an address counts. No public site: a name with no dot (`/pricing`), a template (`{{ad.picture}}`), and a
+ * small number (`120` is 0.0.0.120).
+ */
+function siteIn(text: string): string | null {
+  const host = hostIn(text)
+  if (host === NO_HOST) return !text.includes('@') && NO_ADDRESS.test(withoutTemplates(text)) ? null : NO_HOST
+  if (host.startsWith('[')) return host
+  if (host.startsWith('0.') && PLAIN_WORD.test(text)) return null
+  // A template can stand before the last dot or behind it: `{shop}.example.com`, `example.com{path}`.
+  const name = host.replace(/\.$/, '')
+  return /\.[^.{}]*$/.test(name) || withoutTemplates(name.replace(/\{[^{}]*$/, '')).includes('.') ? host : null
+}
+
 /** Adds the hosts in `value`: of whole addresses, and of any form of address where `keys` says that the read opens it. What cannot be read counts as a host that no list has. */
 function findHosts(value: unknown, key: string, keys: RegExp | undefined, look: Look, depth = 0): void {
   const { found } = look
-  const add = (address: string) => void found.add(look.addresses-- > 0 ? hostIn(address) : NO_HOST)
+  const add = (address: string, read: (address: string) => string | null = hostIn) => {
+    const host = look.addresses-- > 0 ? read(address) : NO_HOST
+    if (host !== null) found.add(host)
+  }
   if (depth > MAX_DEPTH || look.values-- <= 0 || found.size > MAX_ADDRESSES) {
     found.add(NO_HOST)
   } else if (Array.isArray(value)) {
     for (const item of value) findHosts(item, key, keys, look, depth + 1)
   } else if (isRecord(value)) {
     for (const [name, inner] of Object.entries(value)) findHosts(inner, plainKey(name), keys, look, depth + 1)
+  } else if (typeof value === 'number') {
+    // A number is an address too, and a server may make a text of it.
+    if (keys?.test(key) || ADDRESS_KEY.test(key)) findHosts(String(value), key, keys, look, depth + 1)
   } else if (typeof value === 'string' && value.trim() !== '') {
     // A server may read JSON out of a text, so what is in it counts as if it was sent plain.
     const json = /^\s*[[{"]/.test(value)
+    let parsed = false
     if (json && (value.length > look.parsed || hasMoreValues(value, look.values))) {
       found.add(NO_HOST)
     } else if (json) {
@@ -547,39 +613,55 @@ function findHosts(value: unknown, key: string, keys: RegExp | undefined, look: 
       let inner: unknown
       try {
         inner = JSON.parse(value)
+        parsed = true
       } catch {
-        // Another reader may take it (`NaN`). A keyword such as [shoes] or "shoes" men is a plain text.
-        if (/^\s*(?:\{|\[[^\]]*[{"])/.test(value) && !SEARCH_WORDS.test(key) && (keys || /\\u/i.test(value))) found.add(NO_HOST)
+        // Another reader may take it (`NaN`). A keyword such as [shoes] or "shoes" men is a plain text, and so is {{name}}, hello.
+        if (/^\s*(?:\{(?!\{|\s*\w+\s*\})|\[[^\]]*[{"])/.test(value) && !SEARCH_WORDS.test(key) && (keys || /\\u/i.test(value)))
+          found.add(NO_HOST)
       }
       findHosts(inner, key, keys, look, depth + 1)
     }
     if (SEARCH_WORDS.test(key)) return
     // A mail address: its server stands after the last "@".
     if (keys?.test(key)) add(/mail|user/.test(key) ? value.slice(value.lastIndexOf('@') + 1) : value)
-    // A whole address may have a space or a comma in its path. Another one behind it is found below.
-    else if (ADDRESS_KEY.test(key) && !/^\s*https?:/i.test(value)) {
-      const parts = value.split(/[\s,;|]+/, MAX_ADDRESSES + 1)
-      if (parts.length > MAX_ADDRESSES) found.add(NO_HOST)
-      for (const part of parts) if (BARE_ADDRESS.test(part)) add(part)
+    const words = look.sentence?.test(key) ? wordsOf(value) : null
+    for (const word of words ?? []) {
+      const address = IN_SENTENCE.exec(word)
+      if (address) add(address[0])
     }
+    // Under a name for addresses, a line break or a tab can part two of them, or stand inside one: the text counts with it and without it.
+    const texts =
+      words ?? (ADDRESS_KEY.test(key) ? new Set([value.trim(), ...DROPPED.map((signs) => value.trim().replace(signs, ''))]) : [value])
+    // A whole address may have a space or a comma in its path. Another one behind it is found below. JSON that was read is no address itself.
+    if (!keys?.test(key) && ADDRESS_KEY.test(key) && !parsed)
+      for (const text of texts) {
+        if (/^\s*https?:/i.test(text)) continue
+        // A template stays in one piece: `{{ad.picture | escape}}`. Other text in braces can be a list.
+        const whole = text.replace(/\{ *[\w.-]+(?: *\| *\w+)* *\}/g, (template) => template.replace(/[\s,;|]+/g, ''))
+        const parts = whole.split(/[\s,;|]+/, MAX_ADDRESSES + 1)
+        if (parts.length > MAX_ADDRESSES) found.add(NO_HOST)
+        for (const part of parts) add(part, siteIn)
+      }
     if (!keys && SEARCH_QUERY.test(key)) return
     // The whole text first: a URL parser drops the line breaks and tabs inside an address.
-    if (/^[\x00-\x20]*https?:/i.test(value.replace(/[\t\n\r]/g, '').trim())) add(value)
-    let left = MAX_ADDRESSES
-    for (const signs of [WHOLE_ADDRESS, NEXT_ADDRESS])
-      for (const match of value.matchAll(signs)) {
-        if (left-- <= 0 || look.addresses <= 0) return void found.add(NO_HOST)
-        const address = match[1] ?? match[0]
-        add(address)
-        // Cut before its path: a space or a quote can stand before the "@" of an address, and the host comes after it. Not in a text
-        // with words before the address, which nothing opens as one.
-        const isOne = keys?.test(key) || ADDRESS_KEY.test(key) || value.slice(0, match.index).trim() === ''
-        if (isOne && /^https?:[\\/]*[^\\/?#]*$/i.test(address)) {
-          const end = match.index + address.length
-          const rest = /^[^\\/?#,;|]*/.exec(value.slice(end, end + 2048))![0]
-          if (rest.includes('@')) add(address + rest)
+    if (!words && /^[\x00-\x20]*https?:/i.test(value.replace(/[\t\n\r]/g, '').trim())) add(value)
+    for (const text of texts) {
+      let left = MAX_ADDRESSES
+      for (const signs of [WHOLE_ADDRESS, NEXT_ADDRESS])
+        for (const match of text.matchAll(signs)) {
+          if (left-- <= 0 || look.addresses <= 0) return void found.add(NO_HOST)
+          const address = match[1] ?? match[0]
+          add(address)
+          // Cut before its path: a space or a quote can stand before the "@" of an address, and the host comes after it. Not in a text
+          // with words before the address, which nothing opens as one.
+          const isOne = keys?.test(key) || ADDRESS_KEY.test(key) || text.slice(0, match.index).trim() === ''
+          if (isOne && /^https?:[\\/]*[^\\/?#]*$/i.test(address)) {
+            const end = match.index + address.length
+            const rest = /^[^\\/?#,;|]*/.exec(text.slice(end, end + 2048))![0]
+            if (rest.includes('@')) add(address + rest)
+          }
         }
-      }
+    }
   }
 }
 
@@ -593,17 +675,22 @@ export function zernioCallHosts(toolName: string, input: Record<string, unknown>
   const call = zernioCallOf(toolName, input)
   if (typeof call === 'string' || (call.kind !== 'read' && call.kind !== 'stageable' && call.kind !== 'upkeep')) return []
   const found = new Set<string>()
-  findHosts(call.args, '', OPENING_READS.find(({ read }) => read.test(call.name))?.keys, {
+  const opening = OPENING_READS.find(({ read }) => read.test(call.name))
+  findHosts(call.args, '', opening?.keys, {
     found,
     values: MAX_VALUES,
     parsed: MAX_PARSED,
     addresses: MAX_CALL_ADDRESSES,
+    sentence: opening?.sentence,
   })
   return [...found]
 }
 
-/** What the model reads when `why` (a site that the routine does not name) stops a Zernio call. */
-export const zernioSiteRefusal = (why: string): string => `This Zernio call did not run: it changed and staged nothing. ${why}`
+/** What the model reads when `why` stops a Zernio call. */
+export const zernioNotRun = (why: string): string => `This Zernio call did not run: it changed and staged nothing. ${why}`
+/** The same when `why` is a site that the routine does not name. A path or a number can be read as a site too, so it says which form goes through. */
+export const zernioSiteRefusal = (why: string): string =>
+  `${zernioNotRun(why)} For a page of a site that this run may open, send the full address that starts with https://; an address of any other site is refused in every form.`
 
 /** Whether `name` is one of the ads reads that a job may run: of the v2 API, or of either. */
 export const isZernioV2JobRead = (name: string): boolean => ZERNIO_V2_JOB_NAMES.has(name)
@@ -616,7 +703,7 @@ export function zernioJobDecision(toolName: string, input: Record<string, unknow
   if (call.kind === 'read' && (call.api === 'v1' ? ZERNIO_READ_TOOL.test(call.name) : ZERNIO_V2_JOB_NAMES.has(call.name))) {
     if (zernioCallHosts(toolName, input).length === 0) return ALLOW
     return deny(
-      `A job sends no web address to Zernio: call ${call.name.slice(0, 80)} again without it (keyword ideas take "seedKeywords").`,
+      `A job sends no web address to Zernio: call ${call.name.slice(0, 80)} again without the value, which can also be a path or a number under a name for links, or put it in the argument where it belongs (keyword ideas take "seedKeywords").`,
     )
   }
   return deny(

@@ -57,10 +57,10 @@ export function isUnattendedTurn(store: Store, sessionId: string): boolean {
   return typeof text === 'string' && text.includes(UNATTENDED_MARK)
 }
 
-/** Why the turn of the agent does not open pages of `host` (a scheduled run: routine-sites.ts); null when it may. */
-export function siteRefusalOf(store: Store, sessionId: string, host: string): string | null {
+/** Why the turn of the agent does not open pages of `host` (a scheduled run: routine-sites.ts); null when it may. `from`: as in siteRefusal. */
+export function siteRefusalOf(store: Store, sessionId: string, host: string, from?: string): string | null {
   const text = store.lastEvent(sessionId, 'user.message')?.payload.text
-  return siteRefusal(typeof text === 'string' ? sitesOfRun(text) : null, host)
+  return siteRefusal(typeof text === 'string' ? sitesOfRun(text) : null, host, from)
 }
 
 /**

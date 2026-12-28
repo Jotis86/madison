@@ -259,7 +259,8 @@ function reportTask(kind: 'daily' | 'weekly', a: JobAccount): string[] {
     'activity log, other campaigns). The input is capped, so call a lookup instead of wishing for more data.',
     '',
     ...reading,
-    'them. Read `previous` first so you do not repeat its headline, reasons or watchlist wording when nothing',
+    'them. `missingDays` (`from`, `to`) names days before that week that the ad platform did not send: when it is there, say in `fyi`',
+    'which days are missing, and compare nothing with them. Read `previous` first so you do not repeat its headline, reasons or watchlist wording when nothing',
     'moved, and read `feedbackStats` and the `usefulness` on alerts to learn what staff found useful.',
   ]
 }

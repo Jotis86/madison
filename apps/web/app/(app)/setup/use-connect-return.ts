@@ -13,6 +13,7 @@ import { getJson } from '../paged-list';
 import { MADISON_PLATFORM_LABELS } from '../platform';
 import { DoInZernioFirst, readConnect } from './connect-api';
 import { needsLogin } from './connection-text';
+import { pickerToOpenAgain, rememberNewLogin } from './new-login';
 import { forgetLogin, markTold, onLoginElsewhere, type StartedLogin, startedLogin } from './started-login';
 import { lookForOtherConnection } from './use-other-connection';
 import { SETUP_KEY } from './use-setup';
@@ -172,7 +173,7 @@ export function useConnectReturn(): ConnectReturnState {
           show(ask.cameBack ? { platform: known, kind: 'problem', tone: 'info', retry: 'connect', again, text: UNKNOWN } : null);
           return;
         }
-        const { platform, status, message, denied, zernioPage, ofChosen } = outcome;
+        const { platform, status, message, denied, zernioPage, ofChosen, connectionIds } = outcome;
         const name = MADISON_PLATFORM_LABELS[platform];
         if (status === 'connected' && again) {
           // Another login can have worked: only a look at the ad account's own one says that it is back.
@@ -195,6 +196,7 @@ export function useConnectReturn(): ConnectReturnState {
             SETUP_KEY,
             (seen) => seen && { ...seen, ads: seen.ads.map((row) => (row.platform === platform ? connectedRow(row) : row)) },
           );
+          rememberNewLogin(platform, connectionIds);
           show({ platform, kind: 'connected' });
         } else if (status === 'pending') {
           show(notFinished(platform, again));
@@ -224,13 +226,18 @@ export function useConnectReturn(): ConnectReturnState {
   );
 
   useEffect(() => {
-    const look = () => {
+    const look = ({ first }: { first: boolean }) => {
       const login = startedLogin();
       const url = new URL(window.location.href);
       const state = url.searchParams.get('connect');
       if (state === null) {
         if (login?.told) setUnfinished(notFinished(login.platform, login.again));
         else if (login) void check({ state: login.state, login, cameBack: false });
+        else if (first) {
+          // A reload while the picker waited for the ad accounts of a new login: it opens again.
+          const platform = pickerToOpenAgain();
+          if (platform) setReturned({ platform, kind: 'connected' });
+        }
         return;
       }
       const words = refusalWordsOf(url.searchParams);
@@ -244,11 +251,11 @@ export function useConnectReturn(): ConnectReturnState {
     // Once, also where React runs an effect twice: the first look takes the state out of the address.
     if (!looked.current) {
       looked.current = true;
-      look();
+      look({ first: true });
     }
     // Back from the login page can show this page again as it was, from the browser's cache.
     const shownAgain = (event: PageTransitionEvent) => {
-      if (event.persisted) look();
+      if (event.persisted) look({ first: false });
     };
     window.addEventListener('pageshow', shownAgain);
     return () => window.removeEventListener('pageshow', shownAgain);

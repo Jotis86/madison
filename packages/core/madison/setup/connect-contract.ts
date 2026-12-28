@@ -11,6 +11,8 @@ export const chooseAdAccountSchema = z.strictObject({
   usual: z.literal(true).optional(),
 });
 export const platformSchema = platform;
+/** Of a list of ad accounts: only these connections, such as the ones of a login that just ended (`ConnectOutcome.connectionIds`). */
+export const onlyConnectionsSchema = z.array(zernioId).max(50);
 
 /**
  * The page that the person comes back to: the set-up page, or Ad accounts. A fixed list, never an address from the page. `settings`
@@ -77,6 +79,8 @@ export interface ConnectOutcome {
   zernioPage?: ZernioPage;
   /** Of a login that worked: it is the one of the ad account that is chosen, or another one. Not set when Zernio does not say it. */
   ofChosen?: boolean;
+  /** Of a login that worked: its connections, as the list of ad accounts names them (`AdAccountChoice.connectionId`). Not set when Zernio does not say them. */
+  connectionIds?: string[];
 }
 
 /**
@@ -115,3 +119,8 @@ export const ZERNIO_CHANGED = 'zernio_changed';
 
 /** `details.reason` of a list that Madison did not read, as it reads others of the workspace: it says nothing about the ad accounts. */
 export const LISTS_ARE_BUSY = 'lists_are_busy';
+
+/** `details.reason` of a call that met a limit of Zernio, with `waitSeconds`: before then, no call has an answer. */
+export const ZERNIO_IS_BUSY = 'zernio_is_busy';
+/** The wait when Zernio does not say how long. */
+export const BUSY_WAIT_S = 30;

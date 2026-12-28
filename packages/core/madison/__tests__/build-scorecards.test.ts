@@ -100,6 +100,28 @@ describe('buildScorecards', () => {
     expect(card.windows.w1).toEqual({ spend: 300, impressions: 3000, clicks: 150, conversions: 0, cpa: null, ctr: 0.05 });
   });
 
+  it('leaves out a week with days that were not read, and compares with whole weeks only', () => {
+    /** The numbers of the account with `days` days read, the newest ones; the older ones are missing. */
+    const read = (days: number) => {
+      const daily = dailyRows({ days, to: SCORED });
+      const missing = { from: shiftDate(SCORED, -62), to: shiftDate(SCORED, -days) };
+      return build(daily, { economics: { daily, missing } })[0]!;
+    };
+    const whole = build(dailyRows({ days: 63, to: SCORED }))[0]!;
+    // Four weeks before this one, and three days of a fifth.
+    const five = read(38);
+    expect(five.windows).toEqual(whole.windows);
+    expect(five.cpa.baseline).toEqual({ median: 20, mad: 0, n: 4 });
+    // Three weeks before it are too few to compare with.
+    expect(read(34).cpa).toEqual({ baseline: null, vsBaseline: null });
+    // Two weeks and six days: the third one is not whole, so no lower number stands in its place.
+    const short = read(20);
+    expect(short.windows.w0).toEqual(whole.windows.w0);
+    expect(short.windows.w1).toEqual(whole.windows.w1);
+    expect(short.windows).not.toHaveProperty('w2');
+    expect(read(7).windows).toEqual({ w0: whole.windows.w0 });
+  });
+
   it('keeps the impression share only where Google reported one, and names the campaign from it when economics do not', () => {
     const [named, unnamed] = build(
       [...dailyRows({ days: 7, to: SCORED }), ...dailyRows({ days: 7, to: SCORED, overrides: { campaignId: 'c2', campaignName: null } })],

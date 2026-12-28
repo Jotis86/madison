@@ -378,7 +378,12 @@ describe('the set-up as a story', () => {
     ['wrote nothing', { status: 'idle', staged: [], end: { text: 'The page has no text.', error: false, failed: false } }, 'Skip'],
     [
       'has files to publish',
-      { status: 'idle', staged: [{ path: 'CLAUDE.md', status: 'modified', additions: 1, deletions: 0, diff: '' }], end: null },
+      {
+        status: 'idle',
+        staged: [{ path: 'CLAUDE.md', status: 'modified', additions: 1, deletions: 0, diff: '+a' }],
+        diffs: true,
+        end: null,
+      },
       'Continue without publishing',
     ],
   ])('a build that %s: the way on, and what it stores', async (_, state, label) => {

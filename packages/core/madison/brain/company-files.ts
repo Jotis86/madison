@@ -1,6 +1,7 @@
 import { constants, existsSync } from 'node:fs';
 import { open, readdir, readlink, realpath, stat, type FileHandle } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { isListedName } from '@madison/chat-tools';
 import { ApiError } from '@madison/core/api/errors';
 import { ErrorCodes } from '@madison/core/api/error-codes';
 import { MAX_FILE_BYTES, MAX_TREE_ENTRIES, type CompanyFile, type CompanyTree, type TreeNode } from './company-files-types';
@@ -158,8 +159,24 @@ function decodeText(bytes: Buffer): string | null {
   }
 }
 
-/** One file of the company folder, by its path in the tree. Refuses a path that leaves the folder, in any way. */
-export async function readCompanyFile(path: unknown): Promise<CompanyFile> {
+type NamesIn = (folder: string) => Promise<string[]>;
+const namesOnDisk: NamesIn = (folder) => readdir(/* turbopackIgnore: true */ folder);
+
+/** Each part of `real`, a path below `root`, has the name that its folder lists. */
+async function hasListedNames(root: string, real: string, namesIn: NamesIn): Promise<boolean> {
+  let folder = root;
+  for (const name of relative(root, real).split(sep)) {
+    if (!isListedName(name, await namesIn(folder).catch(() => []))) return false;
+    folder = join(folder, name);
+  }
+  return true;
+}
+
+/**
+ * One file of the company folder, by its path in the tree. Refuses a path that leaves the folder, in any way. `namesIn`: the names in a
+ * folder, as the disk lists them.
+ */
+export async function readCompanyFile(path: unknown, namesIn: NamesIn = namesOnDisk): Promise<CompanyFile> {
   const parts = checkPath(path);
   const clean = parts.join('/');
   const root = await companyRoot();
@@ -172,6 +189,7 @@ export async function readCompanyFile(path: unknown): Promise<CompanyFile> {
   // After realpath: a link that leads out of the folder, or into a hidden part of it, ends here.
   if (!isInside(root, real) || relative(root, real).split(sep).some(isHidden))
     throw invalid('path must name a file inside the company folder');
+  if (!(await hasListedNames(root, real, namesIn))) throw missing('No such file');
   // Not a pipe or a device: opening one can have effects, so the type is looked at before the open too.
   const before = await stat(/* turbopackIgnore: true */ real).catch(() => null);
   if (!before) throw missing('No such file');

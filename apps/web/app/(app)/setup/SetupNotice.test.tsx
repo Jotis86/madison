@@ -3,7 +3,15 @@ import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SetupAnswer } from '@madison/core/madison';
 
-const h = vi.hoisted(() => ({ setup: null as unknown, people: undefined as unknown, peopleFailed: false }));
+const h = vi.hoisted(() => ({
+  setup: null as unknown,
+  people: undefined as unknown,
+  peopleFailed: false,
+  stopped: [] as string[],
+  path: '/',
+}));
+vi.mock('next/navigation', () => ({ usePathname: () => h.path }));
+vi.mock('../stopped-accounts', () => ({ useStoppedPlatforms: () => h.stopped }));
 vi.mock('./use-setup', () => ({ useSetup: () => ({ data: h.setup }) }));
 vi.mock('../settings/workspace-people', async (actual) => ({
   ...(await actual<typeof import('../settings/workspace-people')>()),
@@ -44,6 +52,8 @@ afterEach(() => {
   cleanup();
   h.people = undefined;
   h.peopleFailed = false;
+  h.stopped = [];
+  h.path = '/';
 });
 
 describe('the notice over the open app', () => {
@@ -53,6 +63,27 @@ describe('the notice over the open app', () => {
     cleanup();
     expect(show({ ads: [NONE] })).toEqual(['Open Ad accounts', '/ad-accounts']);
     expect(screen.getByText('No ad account is chosen yet.')).toBeTruthy();
+  });
+  it('leaves an ad account whose checks are stopped to its message on Monitoring, and says what another one needs', () => {
+    const removed = { ...google, platform: 'meta', state: 'not_found' };
+    expect(show({ ads: [google, removed] })).toEqual(['Open Ad accounts', '/ad-accounts']);
+    cleanup();
+    h.stopped = ['meta'];
+    expect(show({ ads: [google, removed] })).toBeNull();
+    // Another page has no message.
+    h.path = '/chat';
+    cleanup();
+    expect(show({ ads: [google, removed] })).toEqual(['Open Ad accounts', '/ad-accounts']);
+    h.path = '/';
+    cleanup();
+    // Alone, or beside a platform with nothing chosen.
+    expect(show({ ads: [NONE, removed] })).toBeNull();
+    for (const over of [{ state: 'reconnect' }, { issues: ['no_billing'] }]) {
+      cleanup();
+      expect(show({ ads: [{ ...google, ...over }, removed] })).toEqual(['Open Ad accounts', '/ad-accounts']);
+    }
+    cleanup();
+    expect(show({ zernio: 'wrong_key', ads: [google, removed] })).toEqual(['Open Settings', '/settings']);
   });
   it('leads to the key first: with no key that works, no ad account can be read', () => {
     expect(show({ zernio: 'wrong_key', ads: [NONE] })).toEqual(['Open Settings', '/settings']);

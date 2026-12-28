@@ -1,5 +1,6 @@
 import { loginAddress } from '@/libs/addresses';
 
+import { forgetInTab, keepInTab, keptInTab } from './kept-in-tab';
 import { SIGNED_OUT } from './sign-in-errors';
 
 const DRAFT_KEY = 'madison-draft';
@@ -16,16 +17,18 @@ export function markEnding(on: boolean): void {
 }
 
 /** Keeps the text of an unsent message in this tab while the person signs in again; only when the tab leaves for that. */
-export function keepDraft(text: string): void {
-  if (leaving && text.trim()) sessionStorage.setItem(DRAFT_KEY, text);
+export function keepDraft(text: string, userId: string | null): void {
+  if (leaving && text.trim()) keepInTab(DRAFT_KEY, userId, text);
 }
 
-/** The kept text, once. */
-export function takeDraft(): string | null {
-  const text = sessionStorage.getItem(DRAFT_KEY);
-  sessionStorage.removeItem(DRAFT_KEY);
-  return text;
+/** The kept text, once, and only for the person who wrote it. */
+export function takeDraft(userId: string | null): string | null {
+  const text = keptInTab(DRAFT_KEY, userId);
+  forgetDraft();
+  return typeof text === 'string' ? text : null;
 }
+
+export const forgetDraft = (): void => forgetInTab(DRAFT_KEY);
 
 /**
  * A request from an open tab whose session has ended: the browser goes to the sign-in page, which says why and comes back to this

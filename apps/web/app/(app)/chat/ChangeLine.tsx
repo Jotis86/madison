@@ -27,7 +27,7 @@ import {
   type FieldContext,
 } from '@/components/ads/changes/change-fields';
 import { ChangeFieldList, FieldValue } from '@/components/ads/changes/ChangeFieldList';
-import { changeTitle } from '@/components/ads/changes/change-labels';
+import { changeTitle, hasUnknownType } from '@/components/ads/changes/change-labels';
 import type { AdChangeDiffEntry, AdChangeType } from '@/components/ads/changes/types';
 import { WarningText } from '@/components/ui/marks';
 import { actionOfChange, isKeywordWrite, keywordWriteOf, type ChangeAction } from './ad-change-summary';
@@ -95,8 +95,8 @@ const ACTION_PILLS: Record<Exclude<ChangeAction, 'edit'>, { label: string; varia
 /** What the change does, in one word coloured by what it does to delivery; the same action the summary counts and the tag shows. */
 function actionOf(change: StagedAdChange): { label: string; variant: PillVariant } {
   const action = actionOfChange(change);
-  // A write at no level keeps its own name ("Remove keyword"), in the colour of what it does.
-  if ((change.level ?? 'other') === 'other') {
+  // A write at no level, or of a type that the app does not know, keeps its own name ("Remove keyword"), in the colour of what it does.
+  if ((change.level ?? 'other') === 'other' || hasUnknownType({ type: change.type as AdChangeType })) {
     if (action === 'edit') return { label: titleOf(change), variant: 'info' };
     // A keyword write, a create, or a delete sent as DELETE names itself ("Remove keyword"); any other update that
     // pauses, resumes or removes (by its status) says so first.

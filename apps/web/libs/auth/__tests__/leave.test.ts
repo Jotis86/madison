@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({ signOut: vi.fn() }));
 vi.mock('../client', () => ({ authClient: { signOut: h.signOut } }));
 
+import { newLoginOf, rememberNewLogin } from '@/app/(app)/setup/new-login';
 import { rememberLogin, startedLogin } from '@/app/(app)/setup/started-login';
 import { keepAskedPage, takeAskedPage } from '@/libs/setup/after-setup';
 
@@ -62,14 +63,18 @@ describe('a logout', () => {
 
   it('forgets the login of an ads platform that this person started', async () => {
     rememberLogin({ state: 'a'.repeat(32), platform: 'google', again: false, told: true });
+    rememberNewLogin('google');
+    expect(newLoginOf('google')).not.toBeNull();
     await signOutHere();
     expect(startedLogin()).toBeNull();
+    expect(newLoginOf('google')).toBeNull();
   });
 
   it('takes the unsent message away, so the next person does not find it', async () => {
     refused();
-    keepDraft('A question of the person before');
+    keepDraft('A question of the person before', 'ana');
     await signOutHere();
-    expect(takeDraft()).toBeNull();
+    expect(sessionStorage.length).toBe(0);
+    expect(takeDraft('ana')).toBeNull();
   });
 });

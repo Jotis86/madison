@@ -55,6 +55,17 @@ export function returnAddress(value: unknown): string | null {
   return query.size > 0 ? `${path}?${query}` : path;
 }
 
+/**
+ * Where a login ends, for an address that its start gave: a page of the app or /join, with its query, else the first page. The address is
+ * read as a browser reads it, on Madison's own address `own`, and written anew from what was read.
+ */
+export function landingAddress(value: unknown, own: string): string {
+  if (typeof value !== 'string' || !URL.canParse(own) || !URL.canParse(value, own)) return '/';
+  const { origin, pathname, search } = new URL(value, own);
+  const path = withoutOld(pathname);
+  return origin === new URL(own).origin && (path === '/join' || isAppPage(path)) ? `${path}${search}` : '/';
+}
+
 /** The login page: with why the person is there (`error`), the invite they bring, and where they go on after the login. */
 export function loginAddress({
   error,

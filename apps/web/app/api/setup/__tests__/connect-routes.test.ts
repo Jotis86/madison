@@ -143,3 +143,17 @@ describe('the ad account routes', () => {
     expect((await PUT(request('PUT', { body: { ...choice, platform: 'tiktok' } }))).status).toBe(400);
   });
 });
+
+describe('the list of ad accounts', () => {
+  it('reads only the connections that the page names, and takes no other text for one', async () => {
+    h.readAdAccountList.mockResolvedValue({ adAccounts: [], missing: null });
+    const other = 'b'.repeat(24);
+    expect((await LIST(request('GET', { query: `?platform=google&connection=${ID}&connection=${other}` }))).status).toBe(200);
+    expect(h.readAdAccountList).toHaveBeenLastCalledWith('google', [ID, other]);
+    expect((await LIST(request('GET', { query: '?platform=google' }))).status).toBe(200);
+    expect(h.readAdAccountList).toHaveBeenLastCalledWith('google', []);
+    h.readAdAccountList.mockClear();
+    expect((await LIST(request('GET', { query: '?platform=google&connection=../x' }))).status).toBe(400);
+    expect(h.readAdAccountList).not.toHaveBeenCalled();
+  });
+});

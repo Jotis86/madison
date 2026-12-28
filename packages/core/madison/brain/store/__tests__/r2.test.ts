@@ -537,6 +537,28 @@ describe('limits of size, count and paths', () => {
     expect(file).toMatchObject({ status: 'modified', diff: 'File big.md modified: too big to show a diff' });
   });
 
+  it('shows no diff for a file of very many lines, on each side, and publishes it as it is', () => {
+    const long = (lines: number) => text('\n'.repeat(lines - 1) + 'end\n');
+    const staged = (before: Uint8Array | null, after: Uint8Array | null) => {
+      const base = new Map(before ? [['long.md', { data: before, etag: 'e1' }]] : []);
+      const working = new Map(after ? [['long.md', after]] : []);
+      const files = stagedFiles(base, working);
+      return { file: files[0]!, change: changeOf(base, working, files, { author: 'a@acme.example.com', subject: 's', source: 'chat' }) };
+    };
+    const small = text('small\n');
+    const most = staged(small, long(20_000)).file;
+    expect(most).toMatchObject({ additions: 20_000, deletions: 1 });
+    expect(most.diff).toMatch(/^--- a\/long\.md/);
+    const over = long(20_001);
+    const noDiff = (status: string) => ({ status, additions: 0, deletions: 0, diff: `File long.md ${status}: too big to show a diff` });
+    expect(staged(small, over).file).toMatchObject(noDiff('modified'));
+    expect(staged(over, small).file).toMatchObject(noDiff('modified'));
+    expect(staged(over, null).file).toMatchObject(noDiff('deleted'));
+    const added = staged(null, over);
+    expect(added.file).toMatchObject(noDiff('added'));
+    expect(added.change.writes).toEqual([{ path: 'long.md', data: over }]);
+  });
+
   it('numbers the hunks of a long file', () => {
     const before = Array.from({ length: 40 }, (_, i) => `l${i}`).join('\n') + '\n';
     const after = before.replace('l5\n', 'five\n').replace('l30\n', 'thirty\n');

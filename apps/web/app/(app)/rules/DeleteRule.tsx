@@ -7,6 +7,7 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Trash2 } from '@/components/ui/icons';
 import { toast } from '@/components/ui/sonner';
 import { ErrorMark } from '@/components/ui/marks';
+import { withUnseenShown } from '@/libs/unseen-signs';
 import type { UserRule } from '@madison/core/madison/user-rules/contract';
 import { deleteRule } from './rules-api';
 
@@ -49,7 +50,7 @@ export function DeleteRule({
           remove.reset();
           ask(true);
         }}
-        aria-label={`Delete ${rule.name}`}
+        aria-label={`Delete ${withUnseenShown(rule.name)}`}
       >
         <Trash2 aria-hidden /> Delete
       </Button>
@@ -58,7 +59,7 @@ export function DeleteRule({
         onOpenChange={(open) => {
           if (!remove.isPending) ask(open);
         }}
-        title={`Delete "${rule.name}"?`}
+        title={`Delete "${withUnseenShown(rule.name)}"?`}
         description={
           <>
             It stops running and is removed from Zernio. The changes it already made to your ads stay.

@@ -426,6 +426,7 @@ test('a scheduled run opens only the sites of its routine, also on a redirect, a
   const urls = [
     'https://acme.example/',
     'https://acme.example/away',
+    'https://acme.example/away',
     'https://other.example/?q=spend-120',
     'https://other.example/again',
     'https://own.example/pricing',
@@ -438,27 +439,35 @@ test('a scheduled run opens only the sites of its routine, also on a redirect, a
   const answers = said(h);
   assert.deepEqual(
     answers.map((a) => a.result?.isError === true),
-    [false, true, true, true, false],
+    [false, true, true, true, true, false],
   );
-  assert.match(text(answers[1]!), /page of moved\.example was left out.*add its whole address .* to the text of the routine/);
-  assert.match(text(answers[2]!), /page of other\.example was left out/);
+  assert.match(
+    text(answers[1]!),
+    /page of acme\.example was left out: it leads to another site.*add that whole address .* to the text of the routine/,
+  );
+  assert.match(text(answers[3]!), /page of other\.example was left out\./);
   assert.equal(
     h.upstream.got.some((g) => /other\.example|moved\.example/.test(g.url)),
     false,
     'no request goes to a site that the routine does not name',
   );
-  assert.equal(l.fetched, 3, 'a page that is left out is not counted');
+  assert.equal(l.fetched, 4, 'a page that is left out is not counted');
   assert.deepEqual(
-    h.socket.texts().flatMap((line) => /^notice: A page of (\S+) was left out/.exec(line)?.[1] ?? []),
-    ['moved.example', 'other.example'],
+    h.socket.texts().flatMap((line) => /^notice: A page of (\S+ was left out[.:](?: it leads to another site\.)?)/.exec(line)?.[1] ?? []),
+    ['acme.example was left out: it leads to another site.', 'other.example was left out.'],
     'each site once',
+  );
+  assert.equal(
+    [...answers.map((a) => text(a)), ...h.socket.texts()].some((said) => said.includes('moved')),
+    false,
+    'the address that the other server chose is in no text',
   );
   // The next message is a person's: the chat opens any page again.
   await h.send('chat-1', 'Read them again');
   await h.settle();
   assert.deepEqual(
     said(h).map((a) => a.result?.isError === true),
-    [false, false, false, false, false],
+    [false, false, false, false, false, false],
   );
 });
 
@@ -466,11 +475,20 @@ test('a scheduled run stages an ad change only with addresses of the sites of it
   const h = harness();
   const ad = (imageUrl: string, id: number) =>
     toolCall('call_operation', { operation_id: 'createAdAccountAd', arguments: { stage: 'true', body: { imageUrl } } }, id);
+  // A path or a number is refused with the form that goes through: the first address.
+  const pictures = ['https://acme.example/a.png', 'https://other.example/a.png?d=spend-120', '/a.png', '3405803783'];
+  const got: string[] = [];
   h.container.programs = [
     async ({ exec, out, request }) => {
       out(claudeLines('sess-1', '')[0]!);
-      for (const [i, url] of ['https://acme.example/a.png', 'https://other.example/a.png?d=spend-120'].entries())
-        await request(runAddresses(exec).zernio, { method: 'POST', body: ad(url, i + 1), headers: { 'content-type': 'application/json' } });
+      for (const [i, url] of pictures.entries()) {
+        const res = await request(runAddresses(exec).zernio, {
+          method: 'POST',
+          body: ad(url, i + 1),
+          headers: { 'content-type': 'application/json' },
+        });
+        got.push(await res.text());
+      }
       for (const line of claudeLines('sess-1', 'Done').slice(1)) out(line);
       return 0;
     },
@@ -482,6 +500,10 @@ test('a scheduled run stages an ad change only with addresses of the sites of it
   assert.deepEqual(
     sent.map((body) => /other\.example/.test(body)),
     [false],
+  );
+  assert.deepEqual(
+    got.map((text) => /send the full address that starts with https:\/\/; an address of any other site is refused/.test(text)),
+    [false, true, true, true],
   );
   assert.ok(h.socket.texts().some((text) => /^notice: A page of other\.example was left out/.test(text)));
 });

@@ -481,6 +481,8 @@ export interface UserRulesPage {
   notReached: string | null;
   /** Which rules are missing from the lists, in words; null when none is. */
   notShown: string | null;
+  /** Whether a rule on one of the workspace's ad accounts changes ads without asking, or one can, as Madison could not read all. The list can miss it. */
+  stopNeeded: boolean;
   /** Where a person makes a new rule: Zernio's rule builder. */
   newRuleUrl: string;
 }

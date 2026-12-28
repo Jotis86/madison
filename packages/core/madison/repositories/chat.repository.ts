@@ -259,6 +259,25 @@ export async function listExpiredDeletedChatIds(
   return rows.map((row) => row.id);
 }
 
+/** Whether staff deleted a chat (`listExpiredDeletedChatIds`) or a routine (`purgeExpiredChatRoutines`) of this workspace before `olderThan`. */
+export async function hasExpiredDeleted(
+  db: MadisonDb,
+  { workspaceId, olderThan }: { workspaceId: string; olderThan: Date },
+): Promise<boolean> {
+  const { workspaceId: ofWorkspace, kind, deletedAt } = madisonChatRoutines;
+  const chat = db
+    .select({ id: madisonChatSessions.id })
+    .from(madisonChatSessions)
+    .where(and(eq(madisonChatSessions.workspaceId, workspaceId), lt(madisonChatSessions.deletedAt, olderThan)))
+    .limit(1);
+  const routine = db
+    .select({ id: madisonChatRoutines.id })
+    .from(madisonChatRoutines)
+    .where(and(eq(ofWorkspace, workspaceId), eq(kind, 'routine'), lt(deletedAt, olderThan)))
+    .limit(1);
+  return (await chat.unionAll(routine).limit(1)).length > 0;
+}
+
 /** False when the chat does not exist or is deleted. */
 export async function renameChatSession(
   db: MadisonDb,

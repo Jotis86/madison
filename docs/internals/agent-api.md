@@ -541,6 +541,7 @@ On Meta the findings come from the Meta checks (`spend-pace`, `zero-delivery`, `
   date: string,                                                   // the last day of the week the figures cover
   account: Account,                                               // as hourly-triage
   figures: { from, to, spend, clicks, conversions, cpc, cpa } | null,   // the account's week (on Meta, conversions are leads and cpa the cost per lead)
+  missingDays: { from, to } | null,                               // days before that week that the ad platform did not send
   campaigns: { campaignId, campaignName, channelType, spend, clicks, conversions, cpc, cpa,
                impressionShare: { share, lostToBudget, lostToRank } | null }[],   // one row per campaign that delivered, biggest spender first, ≤40
   findings: <as hourly-triage, without why>[],                    // the 10 most urgent live problems

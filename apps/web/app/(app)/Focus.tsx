@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useViewerTimeZone } from '@/hooks/use-viewer-time-zone';
+import { MessageLogo, messageAction, useAccountMessages } from './account-messages';
 import { focusRows, severityRows } from './focus-rows';
 import { FocusList } from './FocusList';
 import { ErrorBanner, usePagedList } from './paged-list';
@@ -62,6 +63,8 @@ function headline({
   urgent,
   accounts,
   unwatched,
+  told,
+  stopped,
   timeZone,
 }: {
   data: FeedResponse;
@@ -69,8 +72,12 @@ function headline({
   urgent: number;
   accounts: number;
   unwatched: ReturnType<typeof useUnwatched>;
+  /** A message over the headline says why the numbers of an ad account are not there. */
+  told: boolean;
+  /** One of them says that the checks of each ad account in view are stopped. */
+  stopped: boolean;
   timeZone: string;
-}): { title: string; text: string | null; run?: boolean } {
+}): { title: string | null; text: string | null; run?: boolean } {
   const total = sumCounts(live);
   const { firstCheck, hadResults, kinds } = data.status;
   // Nothing is planned on an ad account that is switched off in the settings.
@@ -85,6 +92,7 @@ function headline({
       text: urgent > 0 ? next : 'No critical one needs a fix right now.',
     };
   }
+  if (stopped) return { title: null, text: null };
   if (accounts === 0) return { title: 'No ad account yet', text: 'Madison starts its checks when an ad account is connected.' };
   if (firstCheck === 'running') return { title: hadResults ? 'The check is running' : 'Your first check is running', text: null };
   if (firstCheck === 'failed') {
@@ -102,10 +110,18 @@ function headline({
   }
   // Its own words say why, and what to do.
   if (unwatched) return { title: unwatched.title, text: unwatched.text ?? (unwatched.state === 'made' ? next : null) };
-  const { only, soFar } = emptyOf(data);
+  const { checked, only, soFar, waits } = emptyOf(data);
+  // The last round looked at no alert, so nothing says that there is no problem.
+  if (!checked && !only) {
+    if (told) return { title: null, text: null };
+    return {
+      title: 'The last check did not finish',
+      text: nextAt ? `Madison tries again at ${formatClock({ iso: nextAt, timeZone })}.` : null,
+    };
+  }
   const title = `No open problems${only ? ` on ${only}` : ''}${soFar ? ' so far' : ''}`;
   if (only) return { title, text: notCheckedText({ accounts: data.accounts, next }) };
-  return { title, text: soFar ? 'Not every daily check has run yet.' : (next ?? 'Your ads look fine.') };
+  return { title, text: waits ? 'Not every check has run yet.' : (next ?? (soFar ? null : 'Your ads look fine.')) };
 }
 
 /** The top of Monitoring: what is wrong, how serious it is, and what to do first. */
@@ -140,6 +156,7 @@ export function Focus({
   const platform = usePlatform();
   const { firstCheck } = data.status;
   const unwatched = useUnwatched(data.status, { cloud });
+  const messages = useAccountMessages(data).filter(({ message }) => message.kind !== 'missing-days');
   const problems = useOpenProblems();
   const reports = usePagedList<StreamPage>({ list: 'stream', filters: LAST_REPORTS, limit: REPORTS_READ });
   // The other list holds only what a person cleared: with it, the report of yesterday does not stand in for a cleared one of today.
@@ -159,7 +176,9 @@ export function Focus({
   const empty = emptyOf(data);
   // Before a check has looked at any of these ads, 0 is no answer: the headline says it alone. A problem of an earlier time still counts.
   const counted = accounts > 0 && (empty.checked || empty.only !== null || sumCounts(live ?? []) > 0);
-  const said = live && rows ? headline({ data, live, urgent, accounts, unwatched, timeZone }) : null;
+  const stopped = messages.length > 0 && data.accounts.every(({ message }) => message?.kind === 'stopped');
+  const said = live && rows ? headline({ data, live, urgent, accounts, unwatched, told: messages.length > 0, stopped, timeZone }) : null;
+  const h1 = 'text-2xl font-medium leading-tight tracking-tight text-foreground xl:text-lg xl:leading-6';
   const rowsOf = (severity: Severity) => severityRows({ problems: problems.data?.items ?? [], severity });
   // Only the most serious problems are loaded here: a severity can have more than its rows.
   const allHere = ({ key, value }: { key: Severity; value: number }) => rowsOf(key).length >= value;
@@ -186,7 +205,26 @@ export function Focus({
           <Card className="rounded-lg look-v2:border-border">
             <section aria-label="Overview" className={OVERVIEW}>
               <div className={`space-y-1 ${HEADLINE}`}>
-                <h1 className="text-2xl font-medium leading-tight tracking-tight text-foreground xl:text-lg xl:leading-6">{said.title}</h1>
+                {messages.map((shown, index) => {
+                  const { platform: of, title, text } = shown;
+                  // Without a headline of its own, the page's title is the first message.
+                  const Title = said.title || index > 0 ? 'p' : 'h1';
+                  return (
+                    <div key={of} className={said.title || index < messages.length - 1 ? 'space-y-1 pb-3' : 'space-y-1'}>
+                      <Title className={said.title ? 'text-sm font-medium text-foreground' : h1}>
+                        {accounts > 1 ? (
+                          <span className="mr-1.5 inline-flex align-middle">
+                            <MessageLogo platform={of} />
+                          </span>
+                        ) : null}
+                        {title}
+                      </Title>
+                      {text ? <p className="text-sm leading-relaxed text-muted-foreground">{text}</p> : null}
+                      {messageAction(shown)}
+                    </div>
+                  );
+                })}
+                {said.title ? <h1 className={h1}>{said.title}</h1> : null}
                 {said.text ? <p className="text-sm leading-relaxed text-muted-foreground">{said.text}</p> : null}
                 {said.run ? (
                   <Button size="sm" variant="outline" className="mt-2" disabled={onRunCheck === null} onClick={() => onRunCheck?.()}>

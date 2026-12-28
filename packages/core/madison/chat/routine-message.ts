@@ -101,12 +101,29 @@ function accountLabel(customerId: string): string {
   return account ? `${MADISON_PLATFORM_NAMES[account.platform]} ${customerId}` : customerId;
 }
 
+/** A joiner after a letter that is not Latin and in an emoji, and the sign that makes one an emoji: without it the word is another one. */
+const JOINS =
+  /(?<=(?!\p{Script=Latin})[\p{L}\p{M}\p{Extended_Pictographic}\p{Emoji_Modifier}])[\u200C\u200D]|(?<=\p{Extended_Pictographic})\uFE0F|\uFE0F(?=\u20E3)/u;
+/** Signs that show nothing. The Arabic number signs of `\p{Cf}` do show. */
+const UNSEEN = /(?![\u0600-\u0605\u06DD\u0890\u0891\u08E2])[\p{Cf}\p{Default_Ignorable_Code_Point}]/u;
+const JOIN_OR_UNSEEN = new RegExp(`(${JOINS.source})|${UNSEEN.source}`, 'gu');
+
+/** A text that others chose, on one line and with no sign that a person does not see. */
+const oneLine = (text: string): string =>
+  text
+    .replace(JOIN_OR_UNSEEN, (_sign, join: string | undefined) => join ?? '')
+    .replace(/[\s\p{Cc}]+/gu, ' ')
+    .trim();
+
+/** The name of a campaign between quotes. A quote in it is written `\"`, so that it does not end the name. */
+const quoted = (name: string): string => JSON.stringify(oneLine(name));
+
 function scopeBlock({ scope, now, timeZone }: { scope: NonNullable<ChatRoutine['scope']>; now: Date; timeZone: string }): string[] {
   const lines: string[] = [];
   if (scope.accounts?.length) lines.push(`- Accounts: ${scope.accounts.map(accountLabel).join('; ')}`);
   if (scope.campaigns?.length)
     lines.push(
-      `- Campaigns: ${scope.campaigns.map((one) => `"${one.name}" (${accountLabel(one.customerId).split(' ')[0]} ${one.campaignId})`).join(', ')}`,
+      `- Campaigns: ${scope.campaigns.map((one) => `${quoted(one.name)} (${accountLabel(one.customerId).split(' ')[0]} ${oneLine(one.campaignId)})`).join(', ')}`,
     );
   if (scope.dates) lines.push(`- Dates: ${resolveRoutineDates(scope.dates, { now, timeZone }).label}`);
   return lines.length > 0 ? ['Routine scope', ...lines] : [];

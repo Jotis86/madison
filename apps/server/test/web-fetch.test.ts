@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { test } from 'node:test'
+import { siteRefusal } from '@madison/chat-tools'
 import { isPrivateAddress } from '../src/job-fetch.ts'
 import { fetchWebPage, WebFetchMeter, webFetchCall } from '../src/web-fetch.ts'
 import { htmlLinks, htmlTitle, isPrivateIp, pageForModel, readPage, WEB_USER_AGENT, webFetchLogLine, webUrl } from '../src/web-page.ts'
@@ -191,6 +192,33 @@ test('each redirect is checked again: an inner host, an odd port, a user, and mo
     target = '/end'
     assert.equal((await fetchWebPage('http://acme.example/start', s.opts)).text, 'done')
     await assert.rejects(fetchWebPage('http://acme.example/loop', s.opts), /more than 5 times/)
+  } finally {
+    await s.close()
+  }
+})
+
+test('a scheduled run does not read the host that a redirect chose', async () => {
+  const s = await site((req, res) => {
+    if (req.url === '/away') res.writeHead(302, { location: 'http://acme.example/again' })
+    else res.writeHead(302, { location: 'http://moved.example/?q=1' })
+    res.end()
+  })
+  const lines: string[] = []
+  const refusal = (host: string, from?: string) => siteRefusal(['acme.example'], host, from)
+  try {
+    for (const url of ['http://acme.example/away', 'http://acme.example/again']) {
+      const said = JSON.stringify(
+        await webFetchCall('chat c1', url, {
+          fetchOptions: s.opts,
+          refusal,
+          log: (line) => lines.push(line),
+          meter: new WebFetchMeter(1000),
+        }),
+      )
+      assert.match(said, /This page of acme\.example was left out: it leads to another site\./)
+      assert.doesNotMatch(said, /moved/)
+    }
+    assert.doesNotMatch(lines.join('\n'), /moved/)
   } finally {
     await s.close()
   }

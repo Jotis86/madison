@@ -14,6 +14,7 @@ import { RuleProposalCard } from '../rules/RuleProposalCard';
 import { MadisonChart } from './MadisonChart';
 import { cellText, isPrimitive, RowsTable, type Row } from './RowsTable';
 import { ReportArtifactCard, useReports } from './ReportArtifact';
+import { ownValue } from '@/libs/utils/own-value';
 import { ShownText } from './ShownText';
 import { CHART_TOOL, describeTool, publishedReport, REPORT_TOOL, RULE_TOOL, toolArguments, toolLabel } from './tool-names';
 import type { PermissionStates, Transcript } from './transcript';
@@ -48,7 +49,7 @@ function statusOf({ result, permission }: { result: ToolResult; permission: Perm
   if (!result.isError) return 'done';
   return permission === 'denied' ? 'denied' : 'failed';
 }
-const languageOf = (path: string): BundledLanguage | undefined => LANGUAGES[path.split('.').pop()?.toLowerCase() ?? ''];
+const languageOf = (path: string): BundledLanguage | undefined => ownValue(LANGUAGES, path.split('.').pop()?.toLowerCase() ?? '');
 
 const STATUS: Record<Status, { label: string; icon: ReactNode }> = {
   running: { label: 'Running', icon: <Loader2 className="size-3.5 animate-spin text-muted-foreground" /> },
@@ -184,7 +185,7 @@ function Todos({ input }: { input: Record<string, unknown> }) {
             key={index}
             className={`flex items-start gap-2 ${todo.status === 'completed' ? 'text-muted-foreground line-through' : 'text-foreground'}`}
           >
-            {TODO_ICONS[str(todo.status)] ?? <Circle className="size-3.5 shrink-0 text-muted-foreground" />}
+            {ownValue(TODO_ICONS, str(todo.status)) ?? <Circle className="size-3.5 shrink-0 text-muted-foreground" />}
             <span>{str(todo.content)}</span>
           </li>
         ))}

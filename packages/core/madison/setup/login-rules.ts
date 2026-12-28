@@ -33,6 +33,7 @@ import { markOf } from '../services/update-own-alerts';
 import type { MadisonDb } from '../types';
 import { ownRulesApis } from '../user-rules/zernio-rules-api';
 import { refuseDeleted } from '../workspace-exit/refuse-deleted';
+import { isConnectionListed } from './listed-connection';
 import { isChosenNow, seeConnection } from './setup-access';
 
 /**
@@ -218,11 +219,22 @@ export function neverMade(config: MadisonConfig, own: RuleIds): string[] {
   return [...rules.map(({ body }) => body.name), ...(made.has(STATUS_CHECK) ? [] : [statusAutomationOf(config).name])];
 }
 
+/**
+ * Whether one of these logins is still a connection at Zernio. Zernio keeps the alerts of a connection that was removed, also as on, but they
+ * watch no ads then: no alert comes twice, and there is no login to turn them off at. A list that Madison cannot read counts as yes.
+ */
+async function areWatching({ platform }: MadisonConfig, v2: Pick<ZernioApi, 'get'>, logins: string[]): Promise<boolean> {
+  for (const socialAccountId of new Set(logins))
+    if (await isConnectionListed({ platform, socialAccountId }, v2).catch(() => true)) return true;
+  return false;
+}
+
 /** Reads where Madison's alerts of the ad account are at Zernio, and decides what happens on the login of now. It makes nothing. */
 export async function lookAtLogin({
   db,
   config,
   api,
+  v2,
   own,
   note,
   finish,
@@ -230,6 +242,7 @@ export async function lookAtLogin({
   db: MadisonDb;
   config: MadisonConfig;
   api: Pick<ZernioApi, 'get'>;
+  v2: Pick<ZernioApi, 'get'>;
   own: RuleIds;
   note: Exclude<LoginNote, LoginEnd>;
   /** A try that made the first set here stopped in the middle, and Madison may make the rest. */
@@ -270,7 +283,11 @@ export async function lookAtLogin({
   };
   // The one that only records does not count: it stays on when a person turns the ad rules of a login off.
   const watches = ({ on, rule }: OwnAlert) => on && (rule !== null || definitions.length === 0);
-  const elsewhere = alerts.some(({ login, on }) => on && login !== here);
+  const elsewhere = await areWatching(
+    config,
+    v2,
+    alerts.filter(({ login, on }) => on && login !== here).map(({ login }) => login),
+  );
   const others = elsewhere ? ' The alerts on your other login stay as they are.' : '';
   const strangers = new Set(rules.filter(({ id, accountId }) => accountId === here && !Object.hasOwn(own, id)).map(({ name }) => name));
   // An alert that only ever had no place counts as one that was never made.

@@ -58,6 +58,8 @@ export interface Scenario {
    * the login of a connection that ended, which works again. Not set: connected, as a new connection.
    */
   connectLogin?: 'connected' | 'same' | 'denied' | { code: string; message: string };
+  /** The ad accounts of a new connection, in parts: each is there `afterMs` after Madison first asks for the list. []: none, ever. */
+  newAdAccounts?: { afterMs: number; adAccounts: FakeAdAccount[] }[] | null;
   /** The next answers of `POST /v2/connections`, each used once: a refusal (`status`), or a wait before the login opens. */
   nextConnects?: { delayMs?: number; status?: number; code?: string; message?: string; details?: Record<string, unknown> }[];
   /** A Zernio account that has no profile yet. `refused`: and Zernio does not let Madison make one. */

@@ -509,6 +509,8 @@ const HOME_TOO_BIG = `Madison's own files of this chat got too big to keep. ${LO
 const HOMES_FULL = `Madison's own files of all chats together reached their limit, so those of this chat were not kept. ${LOST}`;
 /** The events that say what the chat's card of staged brain files shows. */
 const CARD_EVENTS = ['session.staged', 'session.committed', 'session.discarded'];
+/** The set-up's step waits this long for a card that is made for it: less than the app waits for the object (OBJECT_CALL_MS). */
+const STEP_CARD_MS = 20_000;
 const BRAIN_NOT_KEPT =
   'Not all changes to the brain were kept: too many wait already (at most 1,000 files and 24 MB in a chat, and 200 MB in all chats), or a file could not be read. Publish or discard some, then ask again.';
 const notTextLine = (paths: string[]) =>
@@ -2829,19 +2831,20 @@ export class Workspace implements HookHost {
     return check.call(this.deps.limiter, this.workspaceId);
   }
 
-  /** Why the chat run of `token` does not open pages of the first of `hosts` that it may not; null when it may open all. The chat of a scheduled run says what was left out. */
-  async siteRefusal(token: string, hosts: string | readonly string[]): Promise<string | null> {
+  /** Why the chat run of `token` does not open pages of the first of `hosts` that it may not; null when it may open all. The chat of a scheduled run says what was left out. `from`: after a redirect, the host that was asked for. */
+  async siteRefusal(token: string, hosts: string | readonly string[], from?: string): Promise<string | null> {
     const run = this.chatRun(token);
     if (run?.scope.kind !== 'chat') return 'Only a chat that runs now reads web pages.';
     const { chatId } = run.scope;
     const sites = sitesOfRun(this.store.lastMessage(chatId)?.text ?? UNATTENDED_MARK);
     const host = (typeof hosts === 'string' ? [hosts] : hosts).find((one) => siteRefusal(sites, one) !== null);
     if (host === undefined) return null;
-    if (sites && run.leftOut.size < MAX_LEFT_OUT && !run.leftOut.has(host)) {
-      run.leftOut.add(host);
-      this.notice(chatId, siteLeftOut(sites, host));
+    const said = sites && siteLeftOut(sites, host, from);
+    if (said && run.leftOut.size < MAX_LEFT_OUT && !run.leftOut.has(said)) {
+      run.leftOut.add(said);
+      this.notice(chatId, said);
     }
-    return siteRefusal(sites, host);
+    return siteRefusal(sites, host, from);
   }
 
   /**
@@ -3237,12 +3240,23 @@ export class Workspace implements HookHost {
       }));
   }
 
-  /** A chat's state for the set-up's Brain step: whether its turn runs or waits on a card, and the paths it staged. */
+  /** The files of the chat's card with their diffs, when the card is of the staged set of `version`; null: it is of another one, or gone. */
+  private shownFiles(chatId: string, version: string): StagedBrainFile[] | null {
+    const [last] = this.store.lastEvents(chatId, CARD_EVENTS, 1);
+    if (last?.type !== 'session.staged' || last.payload.version !== version || !Array.isArray(last.payload.files)) return null;
+    return last.payload.files as StagedBrainFile[];
+  }
+
+  /**
+   * A chat's state for the set-up's Brain step: whether its turn runs or waits on a card, and the files it staged. Once it is idle they
+   * are the files of the chat's card (`diffs`), so a person reads here what they publish. Else, and when the card cannot be read, only the paths.
+   */
   async brainRun(chatId: string): Promise<
     ChatAnswer<{
       status: 'queued' | 'running' | 'waiting' | 'idle';
       staged: StagedBrainFile[];
       version: string | null;
+      diffs: boolean;
       last: ChatLastEvents;
     }>
   > {
@@ -3254,11 +3268,21 @@ export class Workspace implements HookHost {
     const waits = this.store.waitingCards(chatId).length > 0;
     const status = waits && !this.hasTurn(chatId) ? 'waiting' : goesOn ? 'running' : known ? 'idle' : 'queued';
     const edits = this.deps.brainEdits;
-    // The step lists the paths: no bytes are read for it (the chat's card has the diffs).
+    // No bytes are read here: the stored card has the diffs.
     const { files, version } = edits && known ? await edits.paths(this.workspaceId, chatId) : { files: [], version: null };
+    let shown: StagedBrainFile[] | null = null;
+    if (status === 'idle' && version !== null && files.length > 0) {
+      shown = this.shownFiles(chatId, version);
+      if (!shown) {
+        // The card was not made, or went with an edited message. It is made now, and stored for the next look.
+        await withDeadline(STEP_CARD_MS, 'staged card', () => this.showStaged(chatId, { changedOnly: true })).catch(() => false);
+        shown = this.shownFiles(chatId, version);
+      }
+    }
     // What it said last, and how its turn ended: the app reads there why a build that is over has no file (chat/run-end.ts).
     const last = known && status === 'idle' ? this.lastOfBuild(chatId) : [];
-    return { ok: true, status, staged: files.map((file) => ({ ...file, additions: 0, deletions: 0, diff: '' })), version, last };
+    const staged = shown ?? files.map((file) => ({ ...file, additions: 0, deletions: 0, diff: '' }));
+    return { ok: true, status, staged, version, diffs: shown !== null, last };
   }
 
   /** The chat's card gets what is staged now. `changedOnly`: not when the card has that set already. Whether it was sent. */

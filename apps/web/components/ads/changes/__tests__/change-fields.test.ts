@@ -80,6 +80,32 @@ describe('bids', () => {
     expect(period('MULTIPLIER')).toEqual(['Budget value: 2', 'Budget value type: Multiplier', 'Time start: 1 Jan 2030, 12:00 UTC']);
   });
 
+  it.each([1_893_499_200_000_000, 1e300, Infinity, 1_893_499_200_000, -1, 12])('shows a time that is no date as its number: %s', (at) => {
+    expect(lines([set('timeStart', at), set('budgetValue', 2)], meta)).toEqual([`Time start: ${at}`, 'Budget value: 2']);
+  });
+
+  it.each(['2026-02-31', '2026-04-31T10:00:00Z', '2026-13-01', '2026-02-30T10:00', '2026-01-01T25:00:00Z', 'tomorrow'])('shows a date that does not exist as it is written: %s', (day) => {
+    expect(lines([set('startDate', day)], meta)).toEqual([`Start date: ${day}`]);
+  });
+
+  it('shows a date near midnight in UTC, on the day it has there', () => {
+    expect(lines([set('startDate', '2026-03-01T00:30:00+02:00'), set('endDate', '2028-02-29')], meta)).toEqual(['Start date: 28 Feb 2026, 22:30 UTC', 'End date: 29 Feb 2028']);
+  });
+
+  it.each(['__proto__', 'constructor', 'toString', 'valueOf', 'hasOwnProperty'])('shows %s as a text wherever a request can have it', (name) => {
+    const fields = [set('status', name), set('bidStrategy', name), set('bidAmount', 2), set(name, 'red'), set(`creative.${name}`, 'blue'), set(`targeting.${name}`, ['a']), set('radius', { radius: 2, distanceUnit: name })];
+    for (const context of [google, meta, { ...google, creates: true }, { ...google, keywordWrite: 'keyword', operation: name, path: `{${name}}` } satisfies FieldContext]) {
+      const shown = changeFields({ diff: fields, context });
+      expect(shown.fields.length + shown.ids.length).toBe(fields.length);
+      const texts = shown.fields.flatMap((field) => [field.label, field.kind === 'value' ? field.after : field.items.map(({ text }) => text)]).flat();
+      for (const text of [...texts, ...shown.ids.map(({ label }) => label)]) {
+        expect(typeof text).toBe('string');
+        expect(text).not.toMatch(/native code|\[object|undefined/);
+      }
+      expect([...texts, ...shown.ids.map(({ value }) => value)]).toContain('red');
+    }
+  });
+
   it('says when an edit takes a bid away', () => {
     expect(lines([edit('bidAmount', 12, null), edit('bidStrategy', 'COST_CAP', 'LOWEST_COST_WITHOUT_CAP')])).toEqual([
       'Target CPA: €12.00 → Removed', 'Bid strategy: Maximize conversions with a target CPA → Maximize conversions',
@@ -93,6 +119,35 @@ describe('keywords', () => {
     const { fields, ids } = read([set('keywords', ['plain', { text: 'bike bell', matchType: 'EXACT' }]), set('adSetId', '300')], { ...google, creates: true, keywordWrite: 'keyword', operation: 'addAdKeywords' });
     expect(fields).toEqual([{ kind: 'keywords', key: 'keywords', label: 'Keywords', negative: false, items: [{ text: 'plain', match: 'broad', status: 'added' }, { text: 'bike bell', match: 'exact', status: 'added' }] }]);
     expect(ids).toEqual([{ label: 'Ad group ID', value: '300' }]);
+  });
+
+  it.each([
+    ['[city bike]', 'broad', '[city bike], broad match'],
+    ['[city bike]', 'exact', '[city bike], exact match'],
+    ['"city bike"', 'broad', '"city bike", broad match'],
+    ['"city bike"', 'phrase', '"city bike", phrase match'],
+    ['“city bike”', 'broad', '“city bike”, broad match'],
+    ['bike], [bell', 'exact', 'bike], [bell, exact match'],
+    ['city bike, exact match', 'broad', 'city bike, exact match, broad match'],
+    ['city bike', 'exact', '[city bike]'],
+    ["men's 5-speed bike & bell", 'exact', "[men's 5-speed bike & bell]"],
+    ['strike a match', 'broad', 'strike a match'],
+  ] as const)('writes the keyword %s of the type %s as %s', (text, match, expected) => {
+    expect(keywordSyntax({ text, match })).toBe(expected);
+  });
+
+  it('never writes two keywords of another type or another text in the same way', () => {
+    const texts = ['a', '[a]', '"a"', '[[a]]', '[a], broad match', 'a, exact match', '“a”', '"a", phrase match'];
+    const all = texts.flatMap((text) => (['exact', 'phrase', 'broad'] as const).map((match) => keywordSyntax({ text, match })));
+    expect(new Set(all).size).toBe(all.length);
+  });
+
+  it('says the type of a keyword with brackets in its text in a new list, an edit and the history', () => {
+    const added = read([set('keywords', ['[city bike]'])], { ...google, creates: true, keywordWrite: 'keyword', operation: 'addAdKeywords' });
+    expect(added.fields.map(fieldSummary)).toEqual(['Keywords: [city bike], broad match']);
+    // From an exact keyword to a broad one whose text has the brackets: one goes, one comes.
+    const [field] = read([edit('targeting.keywords', [{ text: 'city bike', matchType: 'EXACT' }], ['[city bike]'])]).fields;
+    expect(field).toMatchObject({ kind: 'keywords', items: [{ text: '[city bike]', match: 'broad', status: 'added' }, { text: 'city bike', match: 'exact', status: 'removed' }] });
   });
 
   it('shows a match type and a budget type that Madison does not know as they are', () => {

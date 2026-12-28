@@ -29,6 +29,8 @@ function setup(
     modelAllowed?: (token: string, reserve: number) => Promise<ModelVerdict>;
     /** The run ended after its call went out; `unread`: the look at it fails. */
     ended?: true | 'unread';
+    alert?: (line: string) => void;
+    workspaceId?: string;
   } = {},
 ) {
   const modelChecks: string[] = [];
@@ -85,9 +87,10 @@ function setup(
     zernioMcpUrl: 'https://mcp.zernio.com/v2/mcp',
     fetch: upstream.fetch,
     log: (line) => logs.push(line),
+    ...(opts.alert ? { alert: opts.alert } : {}),
   };
   const call = (route: HookProps['route'], url: string, init?: RequestInit) =>
-    handleOutbound(new Request(url, init), { workspaceId: WSID, route }, deps);
+    handleOutbound(new Request(url, init), { workspaceId: opts.workspaceId ?? WSID, route }, deps);
   const ai = (path: string, init?: RequestInit) => call('ai', `http://ai.madison.internal/t/${TOKEN}${path}`, init);
   const mcp = (body: string, init: RequestInit = {}) =>
     call('zernio', `http://zernio.madison.internal/t/${TOKEN}/mcp`, {
@@ -132,6 +135,28 @@ test('every other host is refused, and so is a request to an allowed host on the
     assert.equal(res.status, 421, url);
   }
   assert.equal(upstream.got.length, 0);
+});
+
+test('a workspace has a share of the lines for staff, of its own beside the log', async () => {
+  const alerts: string[] = [];
+  const alert = (line: string) => void alerts.push(line);
+  const refusal = JSON.stringify({ success: false, name: 'AiGatewayError', internalCode: 2009, error: [{ code: 2009, message: 'x' }] });
+  const refused = async (workspaceId: string, times: number) => {
+    const { ai, upstream, call } = setup({ alert, workspaceId });
+    // Its share of the log is used up first.
+    for (let i = 0; i < 100; i++) await call('deny', 'http://example.com/');
+    upstream.answer = () => new Response(refusal, { status: 401, headers: { 'content-type': 'application/json' } });
+    for (let i = 0; i < times; i++) await ai('/anthropic/v1/messages', post({ model: 'claude', max_tokens: 10, messages: [] }));
+  };
+  await refused('ws-alert-1', 40);
+  assert.equal(alerts.length, 6);
+  for (const line of alerts.slice(0, 5))
+    assert.match(line, /^ALERT outbound ws-alert-1 ai: AI Gateway itself refused the call: 401, code 2009/);
+  assert.equal(alerts[5], 'outbound ws-alert-1: too many lines; the rest of this minute is left out');
+  // Another workspace has its own.
+  await refused('ws-alert-2', 1);
+  assert.match(alerts.at(-1)!, /^ALERT outbound ws-alert-2 /);
+  assert.equal(alerts.length, 7);
 });
 
 test('a request must name the run that runs now', async () => {

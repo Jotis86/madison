@@ -1,8 +1,10 @@
 'use client';
 
 import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 
-import { accountsNeedAttention, loginNeeded, settingsNeedAttention } from '@madison/core/madison/setup/contract';
+import type { MadisonPlatform } from '@madison/core/madison/config';
+import { accountsNeedAttention, loginNeeded, settingsNeedAttention, type SetupStatus } from '@madison/core/madison/setup/contract';
 
 import { NoticeBar } from '@/components/shell/NoticeBar';
 import { Button } from '@/components/ui/button';
@@ -11,16 +13,28 @@ import { StatusDot } from '@/components/ui/status-dot';
 import { useAccessNeed } from '../settings/access-need';
 import { AskOwner } from '../settings/CloudKeysNotice';
 import { useWorkspacePeople } from '../settings/workspace-people';
+import { useStoppedPlatforms } from '../stopped-accounts';
 import { useSetup } from './use-setup';
+
+/** Whether the message of the stopped checks says all that the ad accounts need. */
+function saysStopped({ zernio, ads }: Pick<SetupStatus, 'zernio' | 'ads'>, stopped: MadisonPlatform[]): boolean {
+  const others = ads.filter(({ platform, state }) => state !== 'not_found' || !stopped.includes(platform));
+  if (others.length === ads.length) return false;
+  const chosen = others.filter(({ customerId }) => customerId !== null);
+  return chosen.length === 0 || !accountsNeedAttention({ zernio, ads: chosen });
+}
 
 /**
  * Over the open app: something needs a person, with the page that has it. The key and the model come first: with no key that works no ad
  * account can be read. In the cloud the banner waits while a key is missing: the keys notice (CloudKeysNotice) says that one already.
+ * On Monitoring it also waits while the page says of the same ad account that its checks are stopped, with the button to connect it.
  * Only an owner of a hosted workspace can repair a connection: a member learns who does it, and gets no button.
  */
 export function SetupBanner() {
   const { data: setup } = useSetup();
   const need = useAccessNeed();
+  const stopped = useStoppedPlatforms();
+  const onMonitoring = usePathname() === '/';
   const { data: people, isLoadingError } = useWorkspacePeople({ enabled: setup?.cloud === true && setup.attention });
   // The bar over the app (AccessBar) says it, with the button that repairs it.
   if (!setup?.attention || need) return null;
@@ -31,7 +45,7 @@ export function SetupBanner() {
       ? setup.cloud
         ? { href: '/setup', open: 'Open the set-up', text: 'A connection of Madison needs your attention.' }
         : { href: '/settings', open: 'Open Settings', text: 'A connection of Madison needs your attention.' }
-      : accountsNeedAttention(setup)
+      : accountsNeedAttention(setup) && !(onMonitoring && saysStopped(setup, stopped))
         ? {
             href: '/ad-accounts',
             open: 'Open Ad accounts',

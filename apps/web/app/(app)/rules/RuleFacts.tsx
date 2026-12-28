@@ -1,3 +1,4 @@
+import { withUnseenShown } from '@/libs/unseen-signs';
 import type { RuleDraft } from '@madison/core/madison/user-rules/contract';
 import { useAccountFacts } from '../platform';
 import { DraftConditions } from './DraftConditions';
@@ -9,7 +10,7 @@ export function RuleFacts({ draft }: { draft: RuleDraft }) {
   const { name, currency } = useAccountFacts(draft.customerId);
   return (
     <div className="space-y-1 text-xs text-muted-foreground">
-      <p>{`${name}. ${ruleSubject(draft)}. ${scheduleLabel(draft)}.${confirmSentence(draft)}`}</p>
+      <p>{withUnseenShown(`${name}. ${ruleSubject(draft)}. ${scheduleLabel(draft)}.${confirmSentence(draft)}`)}</p>
       <DraftConditions draft={draft} />
       <p>
         {change

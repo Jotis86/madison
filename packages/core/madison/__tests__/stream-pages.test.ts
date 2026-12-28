@@ -467,6 +467,21 @@ describe('listStream', () => {
     });
   });
 
+  it('names the days that are missing in the check of a report', async () => {
+    const missing = { from: '2026-08-28', to: '2026-09-20' };
+    h.listReportSweeps.mockResolvedValue([
+      { ...sweep('s2', DAILY, '2026-10-14T06:21:00Z'), missing },
+      sweep('s1', DAILY, '2026-10-13T06:21:00Z'),
+    ]);
+    h.listJobsBySweeps.mockResolvedValue([
+      { id: 'j2', sweepId: 's2', kind: 'daily-review', status: 'succeeded' },
+      { id: 'j1', sweepId: 's1', kind: 'daily-review', status: 'succeeded' },
+    ]);
+    h.listFeedItems.mockResolvedValue([written({ id: 'b2', sourceJobId: 'j2' }), written({ id: 'b1', sourceJobId: 'j1' })]);
+    const page = await listStream({ workspaceId: 'zernio', days: 30, limit: 10, skip: 0, now: NOW });
+    expect(page.items.map((one) => (one.type === 'report' ? one.entry.missing : one.type))).toEqual([missing, undefined]);
+  });
+
   it("narrows a report to the picked campaign: its scorecard as the figures, Madison's read of it and its watchlist line, and drops one she said nothing about it on", async () => {
     const card = (campaignId: string, spend: number) => ({
       campaignId,

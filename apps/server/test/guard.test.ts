@@ -120,6 +120,40 @@ test('ads gate: a staged call may not also be a dry run', () => {
   }
 })
 
+test('ads gate: a new Meta ad may not name a currency, under any name of the tool', () => {
+  const gate = (name: string, args: Record<string, unknown>) => v1Decision({ name, arguments: args })
+  for (const name of [
+    'ad_campaigns_create_standalone_ad',
+    'ad_campaigns_boost_post',
+    'messaging_ads_create_call_ad',
+    'messaging_ads_create_ctwa_ad',
+    'messaging_ads_create_messaging_ad',
+  ]) {
+    assert.equal(gate(name, { stage: true, budget_amount: 5000 }).behavior, 'allow', name)
+    const refused = gate(name, { stage: true, budget_amount: 5000, currency: 'USD' })
+    assert.ok(refused.behavior === 'deny' && /Remove "currency"/.test(refused.message), name)
+  }
+  for (const id of ['createAdAccountAd', 'createAdAccountBoost', 'createAdAccountMessagingAd']) {
+    for (const call of [v2(id, {}), v2(zernioV2ToolName(id), {}), direct(zernioV2ToolName(id), {})]) {
+      const [tool, input] = call as readonly [string, Record<string, unknown>]
+      const decide = (args: Record<string, unknown>) =>
+        zernioDecision(tool, tool === ZERNIO_V2_GATEWAY ? { ...input, arguments: args } : args)
+      assert.equal(decide({ stage: 'true', body: { budgetAmount: 5000 } }).behavior, 'allow', id)
+      for (const args of [
+        { body: { budgetAmount: 5000, currency: 'USD' } },
+        { body: { budgetAmount: 5000, Currency: 'USD' } },
+        { currency: 'USD', body: { budgetAmount: 5000 } },
+      ]) {
+        const refused = decide({ stage: 'true', ...args })
+        assert.ok(refused.behavior === 'deny' && /Remove "currency"/.test(refused.message), `${id} ${JSON.stringify(args)}`)
+      }
+    }
+  }
+  // A high demand period names its currency: Zernio itself refuses a wrong one there.
+  const [tool, input] = v2('createAdAccountHighDemandPeriod', { stage: 'true', body: { currency: 'EUR' } })
+  assert.equal(zernioDecision(tool, input).behavior, 'allow')
+})
+
 test('ads gate: Madison cannot confirm or edit a staged change, and may discard or stage one again', () => {
   const confirm = v1Decision({ name: 'ad_changes_confirm_ad_change', arguments: { change_id: 'a'.repeat(24) } })
   assert.ok(confirm.behavior === 'deny' && /Only staff/.test(confirm.message))

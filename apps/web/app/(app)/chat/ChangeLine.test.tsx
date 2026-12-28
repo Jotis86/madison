@@ -348,6 +348,72 @@ describe('the whole batch', () => {
     expect(entries('Keywords')).toHaveLength(40);
   });
 
+  it('says the type of a keyword with brackets in its text: on the card, on the folded row and in the last step', async () => {
+    const after = ['[city bike]', { text: 'bike bell', matchType: 'EXACT' }];
+    show([{ ...DEMO_AD_CHANGES.keywords, diff: [{ field: 'keywords', before: null, after, beforeAvailable: false }] }]);
+    expect(entries('Keywords')).toEqual(['Added: [city bike], broad match', 'Added: [bike bell], exact match']);
+    fireEvent.click(screen.getByRole('button', { name: 'Add keywords' }));
+    expect(screen.getByRole('button', { name: 'Add keywords' }).textContent).toContain('Keywords: [city bike], broad match, [bike bell]');
+    fireEvent.click(screen.getByRole('button', { name: /^Confirm/ }));
+    expect((await screen.findByRole('dialog')).textContent).toContain('Keywords: [city bike], broad match, [bike bell]');
+  });
+
+  it.each(['__proto__', 'constructor', 'toString', 'valueOf'])(
+    'shows a change that has the name %s in any place, and both buttons work',
+    async (name) => {
+      const values = [
+        { field: 'timeStart', before: null, after: 1_893_499_200_000_000, beforeAvailable: false },
+        ...['status', 'bidStrategy', name, `creative.${name}`].map((field) => ({
+          field,
+          before: null,
+          after: name,
+          beforeAvailable: false,
+        })),
+        { field: `${name}.headline`, before: null, after: 'Ride home', beforeAvailable: false },
+      ];
+      const request = { method: 'POST', operation: name, path: `/v2/{${name}}` };
+      const changes = [
+        { ...DEMO_AD_CHANGES.keywords, diff: values, request },
+        { ...DEMO_AD_CHANGES.adEdit, id: 'edit', diff: values, status: name },
+        {
+          ...DEMO_AD_CHANGES.metaBudget,
+          id: 'meta',
+          type: 'ad_set_status' as const,
+          diff: values,
+          campaign: { id: '1', name: 'Bells', status: name },
+        },
+        { ...DEMO_AD_CHANGES.campaignCreate, id: 'new', diff: values },
+      ];
+      const { container } = show(changes);
+      expect(container.textContent).toContain('1893499200000000');
+      expect(container.textContent).not.toMatch(/native code|\[object|undefined/);
+      for (const button of screen.getAllByRole('button', { name: /^Discard/ })) expect(button).toHaveProperty('disabled', false);
+      fireEvent.click(screen.getByRole('button', { name: /^Confirm \d+ changes$/ }));
+      expect((await screen.findByRole('dialog')).textContent).not.toMatch(/native code|\[object|undefined/);
+    },
+  );
+
+  it.each(['campaign_archive', 'constructor'])(
+    'shows the name of the type %s, which it does not know, and both buttons work',
+    async (type) => {
+      // The list reads the type as the text that Zernio sends.
+      const unknown = { ...DEMO_AD_CHANGES.metaBudget, type: type as 'operation', request: null };
+      const paused = [{ field: 'status', before: 'active', after: 'paused', beforeAvailable: true }];
+      const request = { method: 'POST', operation: 'archiveCampaign', path: '/v2/{campaignId}' };
+      show([
+        { ...unknown, id: 'edit' },
+        { ...unknown, id: 'pause', diff: paused },
+        { ...unknown, id: 'other', level: 'other', request },
+        DEMO_AD_CHANGES.keywords,
+      ]);
+      expect(screen.getAllByText(type)).toHaveLength(2);
+      expect(screen.getByText(`Pause · ${type}`)).toBeTruthy();
+      for (const button of screen.getAllByRole('button', { name: /^Discard/ })) expect(button).toHaveProperty('disabled', false);
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm 4 changes' }));
+      expect((await screen.findByRole('dialog')).textContent).toContain(type);
+    },
+  );
+
   it('says nothing that explains a button, and no reason', () => {
     const { container } = show(DEMO_AD_CHANGE_LIST);
     expect(container.textContent).not.toMatch(/Confirm (writes|creates|deletes|removes|adds|pauses|turns)|Why|reason|goes live/);

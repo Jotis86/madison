@@ -39,6 +39,7 @@ vi.mock('../repositories/own-rules.repository', async (original) => ({
   insertOwnRuleIds: async (_db: unknown, { ruleIds }: { ruleIds: Record<string, string> }) => void (h.own ??= ruleIds),
   addOwnRuleId: async (_db: unknown, { ruleId, check }: { ruleId: string; check: string }) => void (h.own = { ...h.own, [ruleId]: check }),
 }));
+vi.mock('../repositories/sweeps.repository', () => ({ findStop: async () => null }));
 vi.mock('../repositories/login-rules.repository', () => ({
   readLoginNote: async () => h.note,
   replaceLoginNote: async (_db: unknown, _account: unknown, { next }: { next: object }) => (h.note = next) !== null,
@@ -78,7 +79,7 @@ vi.mock('../setup/setup-access', async (original) => ({
   ...(await original<object>()),
   chosenAccounts: () => [google],
   readOnlyReason: async () => null,
-  seeConnection: async () => undefined,
+  seeConnection: async ({ config }: { config: object }) => config,
 }));
 vi.mock('../user-rules/zernio-rules-api', () => ({ ownRulesApis: () => ({ api: zernio, v2: zernio }) }));
 

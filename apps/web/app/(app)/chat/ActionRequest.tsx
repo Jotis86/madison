@@ -102,13 +102,18 @@ function RoutineDelete({ call }: { call: Of<'delete_routine'> }) {
   );
 }
 
+// The ids are of the model's call: any text, until the route behind Allow checks it.
 const useAlert = (alertId: string) =>
-  useQuery({ queryKey: [...KEY, alertId], queryFn: () => getJson<AlertFacts>(`/api/alerts/${alertId}`), retry: false });
+  useQuery({
+    queryKey: [...KEY, alertId],
+    queryFn: () => getJson<AlertFacts>(`/api/alerts/${encodeURIComponent(alertId)}`),
+    retry: false,
+  });
 
 const useChat = (sessionId: string) =>
   useQuery({
     queryKey: [...KEY, sessionId],
-    queryFn: () => getJson<{ session: ChatSession }>(`${CHAT_API}/sessions/${sessionId}?limit=1`),
+    queryFn: () => getJson<{ session: ChatSession }>(`${CHAT_API}/sessions/${encodeURIComponent(sessionId)}?limit=1`),
     retry: false,
   });
 const chatName = (data: { session: ChatSession } | undefined): string | null => (data ? (data.session.title ?? 'New chat') : null);

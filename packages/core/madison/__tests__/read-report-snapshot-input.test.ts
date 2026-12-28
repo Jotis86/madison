@@ -9,6 +9,8 @@ const h = vi.hoisted(() => ({
   listScorecardsForDate: vi.fn(),
   readChanges: vi.fn(),
   readJobFindings: vi.fn(),
+  findSweep: vi.fn(),
+  findMissingDays: vi.fn(),
 }));
 vi.mock('@madison/core/db', () => ({ getDb: () => ({ fake: true }) }));
 vi.mock('../repositories/agent-jobs.repository', () => ({ findJob: h.findJob }));
@@ -19,6 +21,7 @@ vi.mock('../repositories/feed-items.repository', () => ({
 }));
 vi.mock('../repositories/findings.repository', () => ({ listLiveProblems: h.listLiveProblems }));
 vi.mock('../repositories/scorecards.repository', () => ({ listScorecardsForDate: h.listScorecardsForDate }));
+vi.mock('../repositories/sweeps.repository', () => ({ findSweep: h.findSweep, findMissingDays: h.findMissingDays }));
 vi.mock('../services/read-hourly-triage-input', () => ({
   daysAgo: (now: Date, days: number) => new Date(now.getTime() - days * 86_400_000),
   jobAccount: () => ({ customerId: '1234567890' }),
@@ -65,6 +68,8 @@ beforeEach(() => {
     scorecard('c1', { spend: 600, clicks: 300, conversions: 6 }),
     scorecard('c2', { spend: 700, clicks: 100, conversions: 1 }),
   ]);
+  h.findSweep.mockResolvedValue(null);
+  h.findMissingDays.mockResolvedValue(null);
   h.readChanges.mockResolvedValue([]);
   h.readJobFindings.mockResolvedValue({ findings: [], openAlerts: [] });
 });
@@ -86,6 +91,25 @@ describe('readReportSnapshotInput', () => {
       ['c2', 700],
       ['c1', 600],
     ]);
+  });
+
+  it('names the days that the ad platform did not send, from the check that asked for the report', async () => {
+    const ask = () => readReportSnapshotInput({ kind: 'daily', jobId: JOB_ID, date: '2026-10-14', now: NOW });
+    expect((await ask())?.missingDays).toBeNull();
+    h.findJob.mockResolvedValue({ id: JOB_ID, workspaceId: 'w', sweepId: 's1' });
+    const missing = { from: '2026-08-11', to: '2026-09-22' };
+    h.findSweep.mockResolvedValue({ summary: { sources: { 'campaign-economics': { status: 'ok', rows: 1, missing } } } });
+    expect((await ask())?.missingDays).toEqual(missing);
+    expect(h.findSweep).toHaveBeenCalledWith({ fake: true }, { workspaceId: 'w', sweepId: 's1', customerId: '1234567890' });
+  });
+
+  it('names them in a weekly report from the last daily check, which reads the numbers of both', async () => {
+    const missing = { from: '2026-08-11', to: '2026-09-22' };
+    h.findJob.mockResolvedValue({ id: JOB_ID, workspaceId: 'w', sweepId: 's1' });
+    h.findMissingDays.mockResolvedValue(missing);
+    const input = await readReportSnapshotInput({ kind: 'weekly', jobId: JOB_ID, date: '2026-10-17', now: NOW });
+    expect(input?.missingDays).toEqual(missing);
+    expect(h.findMissingDays).toHaveBeenCalledWith({ fake: true }, { workspaceId: 'w', customerId: '1234567890' });
   });
 
   it('reads a weekly report on the week ending it was asked for', async () => {

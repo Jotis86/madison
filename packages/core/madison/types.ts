@@ -59,6 +59,7 @@ import type {
   MadisonSweepReport,
   MadisonSweepRow,
   MadisonSweepStatus,
+  MadisonMissingDays,
   MadisonSweepSummary,
   MadisonSweepTrigger,
 } from '../db/schema/madison-sweeps';
@@ -76,7 +77,7 @@ export type { MadisonAccountChange as AccountChange, MadisonStateRow as StateRow
 export type { MadisonSweepKind as SweepKind, MadisonSweepTrigger as SweepTrigger, MadisonSweepStatus as SweepStatus };
 export type { MadisonSweepReport as SweepReport };
 
-/** Why a check was skipped on a sweep: a rule of the check, or the status automation, is not on the account or is off (`rule-missing`), Zernio cannot run any of its rules on this account (`not-available`), Madison does not make its rule now and none is there (`not-made`), Madison adds its rules by itself soon (`rule-comes`) or when it may change rules (`rule-waits`), its rule is new and did not run yet (`first-run`), its last run failed or missed its slot, or the check cannot be judged yet. */
+/** Why a check was skipped on a sweep: a rule of the check, or the status automation, is not on the account or is off (`rule-missing`), Zernio cannot run any of its rules on this account (`not-available`), Madison does not make its rule now and none is there (`not-made`), Madison adds its rules by itself soon (`rule-comes`) or when it may change rules (`rule-waits`), its rule is new and did not run yet (`first-run`), its last run failed or missed its slot, its rule judged no campaign on a run that read nothing (`nothing-judged`), the ad platform gives no new numbers because the ad account is not active (`account-not-active`), or the check cannot be judged yet. */
 export type RuleSkipReason =
   | 'read-failed'
   | 'rule-missing'
@@ -86,10 +87,13 @@ export type RuleSkipReason =
   | 'rule-waits'
   | 'first-run'
   | 'run-failed'
-  | 'run-stale';
+  | 'run-stale'
+  | 'nothing-judged'
+  | 'account-not-active';
 
 /** `skipReasons` names why each skipped rule check was skipped; absent on sweeps stored before it existed and for the other checks, except a status check with no automation. */
 export type SweepSummary = MadisonSweepSummary & { skipReasons?: Partial<Record<MadisonCheckKey, RuleSkipReason>> };
+export type MissingDays = MadisonMissingDays;
 export type SweepRow = Omit<MadisonSweepRow, 'summary'> & { summary: SweepSummary | null };
 export type { MadisonCampaignSnapshot as CampaignSnapshot, MadisonSnapshotPayload as SnapshotPayload };
 export type { MadisonFindingReviewRow as ReviewRow, MadisonFeedFeedback as ReviewFeedback, MadisonReviewVerdict as ReviewVerdict };
@@ -218,8 +222,10 @@ export interface CampaignInventoryRow {
 /** Daily series of every delivering campaign. */
 export interface CampaignEconomics {
   daily: CampaignDayEconomics[];
-  /** The network had more rows than one read takes, so sums over the account are too low. */
-  partial?: boolean;
+  /** The oldest days, where the network did not send them: sums over them are too low. */
+  missing?: MissingDays;
+  /** How many days one query could have, where all of them were too much for the network. */
+  partDays?: number;
 }
 
 export interface AdStrengthRow {
@@ -333,7 +339,7 @@ export interface RuleCheckState {
   runsAt?: string;
   /**
    * `today` is the account day the run judged, null when the run recorded no evaluation; `hourlyThrough` where its hourly windows ended;
-   * `matchedTotal` how many objects it matched, of which `matches` holds the recorded ones.
+   * `matchedTotal` how many objects it matched, of which `matches` holds the recorded ones; `judged` how many it looked at.
    */
   lastRun: {
     ranAt: string;
@@ -341,6 +347,7 @@ export interface RuleCheckState {
     today: string | null;
     hourlyThrough?: string | null;
     matchedTotal?: number | null;
+    judged?: number;
   } | null;
   /** On a keyword or search-term rule, what its last run matched; its alerts are per keyword or term and are not read. */
   matches?: RuleMatch[];
@@ -579,13 +586,16 @@ export interface CheckStatus {
   lastRunAt: string | null;
   /** Of `not-set-up`: Madison made every alert of the check, so a person turned one off or deleted it in Zernio. */
   gone?: true;
+  /** The reason is that Google says that the ad account is not active, which the message of the ad account says too. */
+  notActive?: true;
 }
 
-/** A source the latest finished run of `kind` could not read; `reason` is in words, for the Checks card. */
+/** A source the latest finished run of `kind` could not read; `reason` is in words, for the Checks card. `notActive`: as at a check. */
 export interface SourceFailure {
   kind: MadisonSweepKind;
   source: SourceKey;
   reason: string;
+  notActive?: true;
 }
 
 export interface LiveCount {
@@ -613,6 +623,8 @@ export interface HistoryItem {
   /** What kind of entry this is, in two or three words: `New problem`, `Back to normal`. */
   label: string;
   text: string;
+  /** `text` tells of the time between these two moments: a page says them in the clock of the person who looks. */
+  between?: [from: string, to: string];
   detail?: string;
 }
 
@@ -834,6 +846,8 @@ export interface ReportEntry {
   figures: ReportFigures | null;
   /** The last seven full days before the run, for the Monitoring page's figures; null when no scorecards were built for the report's date. */
   kpis: ReportKpis | null;
+  /** The days before the report's week that the ad platform did not send. */
+  missing?: MissingDays;
   /** Null until Madison's review of that run came back. */
   item: ReportItem | null;
   writeUp: ReportWriteUp;

@@ -21,6 +21,7 @@ describe('brainMapOf', () => {
       fileLinks: [],
       textsUnread: false,
       partial: false,
+      textsLeftOut: false,
     });
   });
 
@@ -182,8 +183,56 @@ describe('brainMapOf', () => {
     const missing = Array.from({ length: 2000 }, (_, i) => `knowledge/gone-${i}.md`).join(' ');
     const map = await brainMapOf(storeWith({ 'knowledge/a.md': `${missing} knowledge/b.md`, 'knowledge/b.md': 'x' }));
     expect(map.edges.filter((edge) => edge.broken)).toHaveLength(500);
+    expect(map.textsLeftOut).toBe(true);
     expect(map.edges).toContainEqual({ from: 'knowledge/a.md', to: 'knowledge/b.md', kind: 'mentions', broken: false });
     expect(map.partial).toBe(true);
+  });
+
+  it('keeps its texts whole when it has very many images: their descriptions, links and learnings go last', async () => {
+    const folder = 'assets/creatives/spring/';
+    const images = Array.from({ length: 5000 }, (_, i) => `${folder}${i}.png`);
+    const gone = Array.from({ length: 600 }, (_, i) => `assets/gone-${i}.png`);
+    const texts = {
+      // The first in the order of the paths: it names all the images before the texts.
+      'knowledge/a.md': `---\ndescription: About a\n---\n${[...images, ...gone].join(' ')} knowledge/z.md knowledge/gone.md`,
+      ...Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`knowledge/b${i}.md`, images.join(' ')])),
+      'knowledge/z.md': '---\ndescription: About z\n---\nUse the `ads` skill, and assets/brand/colors.md.',
+      'knowledge/learnings.md': `| 2026-12-01 | ana | Short | fact | ${images
+        .slice(0, 100)
+        .map((path) => `\`${path}\``)
+        .join(' ')} \`knowledge/z.md\` |\n`,
+      'skills/ads/SKILL.md': '---\ndescription: Writes ads.\n---\nRead knowledge/a.md.',
+      'assets/brand/colors.md': '---\ndescription: The colours.\n---\n',
+      'assets/INDEX.md': images
+        .slice(0, 2500)
+        .map((path) => `| \`${path}\` | An image | ${'d'.repeat(20)} |`)
+        .join('\n'),
+    };
+    const files = { ...texts, ...Object.fromEntries(images.map((path) => [path, 'PNG'])) };
+    const isImage = (path: string) => path.endsWith('.png');
+    const map = await brainMapOf(storeWith(files));
+    expect(map).toMatchObject({ partial: true, textsLeftOut: false, textsUnread: false });
+    expect(map.nodes).toHaveLength(Object.keys(files).length);
+    expect(map.edges.filter(({ to }) => !isImage(to))).toEqual([
+      { from: 'knowledge/a.md', to: 'knowledge/z.md', kind: 'mentions', broken: false },
+      { from: 'knowledge/a.md', to: 'knowledge/gone.md', kind: 'mentions', broken: true },
+      { from: 'knowledge/learnings.md', to: 'knowledge/z.md', kind: 'mentions', broken: false },
+      { from: 'knowledge/z.md', to: 'assets/brand/colors.md', kind: 'mentions', broken: false },
+      { from: 'knowledge/z.md', to: 'skills/ads/SKILL.md', kind: 'mentions', broken: false },
+      { from: 'skills/ads/SKILL.md', to: 'knowledge/a.md', kind: 'mentions', broken: false },
+    ]);
+    const about = Object.fromEntries(map.nodes.map((node) => [node.id, node]));
+    expect(
+      ['knowledge/a.md', 'knowledge/z.md', 'skills/ads/SKILL.md', 'assets/brand/colors.md'].map((id) => about[id]?.description),
+    ).toEqual(['About a', 'About z', 'Writes ads.', 'The colours.']);
+    expect(about['knowledge/z.md']?.learnings).toHaveLength(1);
+    // With room for the texts only, the images still have their names and nothing more.
+    const less = await brainMapOf(storeWith(files), { saidBudget: 2500 });
+    expect(less.edges.filter(({ to }) => !isImage(to))).toEqual(map.edges.filter(({ to }) => !isImage(to)));
+    expect(less.nodes.find((node) => node.id === 'knowledge/z.md')?.learnings).toHaveLength(1);
+    expect(less).toMatchObject({ partial: true, textsLeftOut: false });
+    expect(await brainMapOf(storeWith(files), { saidBudget: 300 })).toMatchObject({ partial: true, textsLeftOut: true });
+    expect(less.nodes.filter((node) => isImage(node.id) && (node.description || node.learnings.length > 0)).length).toBeLessThan(10);
   });
 
   it('stops to look links up after very many of them', async () => {
@@ -191,7 +240,8 @@ describe('brainMapOf', () => {
     const files = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`${folder}${i}.md`, '](a)'.repeat(100_000)]));
     const started = performance.now();
     const map = await brainMapOf(storeWith(files));
-    expect(map).toMatchObject({ edges: [], fileLinks: [], partial: true });
+    // Only links that the map does not draw.
+    expect(map).toMatchObject({ edges: [], fileLinks: [], partial: true, textsLeftOut: false });
     expect(performance.now() - started).toBeLessThan(5000);
   });
 

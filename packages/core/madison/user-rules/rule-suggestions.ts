@@ -43,8 +43,7 @@ import { type AccountFigure, type StarterCondition, type StarterRule, STARTER_RU
  * writes a rule by itself: an accept is a click of a person, and it saves the rule through `createUserRule`, the path of the form.
  */
 
-/** Days of a scorecard's three weeks (`w0`, `w1`, `w2`): the period the limits come from. */
-const PERIOD_DAYS = 21;
+const WEEK_DAYS = 7;
 /** Under these counts in the period, a figure is noise: the rule keeps its safe default and says so. */
 const MIN_CONVERSIONS = 10;
 const MIN_CLICKS = 100;
@@ -73,18 +72,19 @@ const median = (values: number[]) => {
 export function accountNumbersOf(rows: readonly ScorecardRow[]): AccountNumbers | null {
   const to = rows.reduce<string | null>((newest, { date }) => (newest === null || date > newest ? date : newest), null);
   if (to === null) return null;
-  const campaigns = rows
+  // The scorecard's three weeks. An earlier one is absent, for each campaign, when the ad platform did not send all its days.
+  const weeksOf = rows
     .filter(({ date }) => date === to)
-    .map(({ windows: { w0, w1, w2 } }) => ({
-      spend: w0.spend + w1.spend + w2.spend,
-      impressions: w0.impressions + w1.impressions + w2.impressions,
-      clicks: w0.clicks + w1.clicks + w2.clicks,
-      conversions: w0.conversions + w1.conversions + w2.conversions,
-    }));
+    .map(({ windows: { w0, w1, w2 } }) => [w0, w1, w2].filter((week) => week !== undefined));
+  const days = WEEK_DAYS * Math.min(...weeksOf.map((weeks) => weeks.length));
+  const campaigns = weeksOf.map((weeks) => {
+    const total = (key: 'spend' | 'impressions' | 'clicks' | 'conversions') => weeks.reduce((sum, week) => sum + week[key], 0);
+    return { spend: total('spend'), impressions: total('impressions'), clicks: total('clicks'), conversions: total('conversions') };
+  });
   const sum = (key: 'spend' | 'impressions' | 'clicks' | 'conversions') => campaigns.reduce((total, one) => total + one[key], 0);
-  const spending = campaigns.filter(({ spend }) => spend > 0).map(({ spend }) => spend / PERIOD_DAYS);
+  const spending = campaigns.filter(({ spend }) => spend > 0).map(({ spend }) => spend / days);
   return {
-    from: dayBefore(to, PERIOD_DAYS - 1),
+    from: dayBefore(to, days - 1),
     to,
     spend: sum('spend'),
     impressions: sum('impressions'),

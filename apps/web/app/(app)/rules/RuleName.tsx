@@ -1,5 +1,6 @@
 import type { MadisonPlatform } from '@madison/core/madison/config';
 import { PlatformTile } from '@/libs/platform-icons';
+import { withUnseenShown } from '@/libs/unseen-signs';
 import { MADISON_PLATFORM_ICONS, MADISON_PLATFORM_LABELS } from '../platform';
 
 /**
@@ -18,7 +19,7 @@ export function RuleName({ name, platform, wrap = false }: { name: string; platf
       <span role="img" aria-label={MADISON_PLATFORM_LABELS[platform]} title={MADISON_PLATFORM_LABELS[platform]} className="shrink-0">
         <PlatformTile platform={MADISON_PLATFORM_ICONS[platform]} size="md" />
       </span>
-      <span className={wrap ? 'min-w-0 font-medium break-words' : 'truncate font-medium'}>{plainRuleName(name)}</span>
+      <span className={wrap ? 'min-w-0 font-medium break-words' : 'truncate font-medium'}>{withUnseenShown(plainRuleName(name))}</span>
     </span>
   );
 }

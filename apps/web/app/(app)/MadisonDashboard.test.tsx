@@ -456,7 +456,7 @@ describe('a check by hand', () => {
     await openRuns();
     await userEvent.click(await screen.findByRole('button', runHourly));
     // No hourly check is planned here, so nothing is said of a next one.
-    expect((await screen.findByRole('alert')).textContent).toBe('The hourly check got no data from Zernio.Try again');
+    expect((await screen.findByRole('alert')).textContent).toBe('The hourly check could not read the campaigns.Try again');
     expect(toast.success).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(toast.success).toHaveBeenCalledTimes(1));
@@ -587,7 +587,7 @@ describe('two ad accounts, with a good check of one', () => {
     expect(list.querySelector('svg')).toBeNull();
     await userEvent.click(screen.getByRole('tab', { name: 'Signals' }));
     expect(await screen.findByText('No open problems so far.')).toBeTruthy();
-    expect(screen.getAllByText('Not every daily check has run yet.')).toHaveLength(1);
+    expect(screen.getAllByText('Not every check has run yet.')).toHaveLength(1);
     for (const text of ['No open problems', 'Nothing to fix right now.', 'Your ads look fine.', /The next check is at/])
       expect(screen.queryByText(text)).toBeNull();
   });
@@ -597,9 +597,180 @@ describe('two ad accounts, with a good check of one', () => {
     expect(await heading('No open problems on Google Ads so far')).toBeTruthy();
     expect(screen.getByText(/^Madison has not checked Meta Ads yet\./)).toBeTruthy();
     expect(await screen.findByText('Nothing to fix on Google Ads so far.')).toBeTruthy();
-    expect(screen.queryByText('Not every daily check has run yet.')).toBeNull();
+    expect(screen.queryByText('Not every check has run yet.')).toBeNull();
     await userEvent.click(screen.getByRole('tab', { name: 'Signals' }));
     expect(await screen.findByText('No open problems on Google Ads so far.')).toBeTruthy();
+  });
+
+  describe('with a message', () => {
+    const NO_REPORT = { kind: 'no-report', since: new Date().toISOString(), nextAt: null, tooMuch: true } as const;
+    const NOT_ACTIVE = { kind: 'not-active' } as const;
+    const PART = { kind: 'missing-days', missing: { from: '2026-08-01', to: '2026-08-09' } } as const;
+    const title = 'No daily report of Meta Ads today';
+    const setupWith = (ads: object[], over: object = {}) => at('/api/setup', { attention: true, zernio: 'connected', ads, ...over });
+
+    it.each([
+      ['every check ran', {}, /^The next check is at \d\d:00\.$/],
+      ['one waits for its first round', { dailyWaits: true }, 'Not every check has run yet.'],
+    ] as const)('has it once, over a headline that is not too sure without the daily report of one of two: %s', async (_, more, below) => {
+      show(at('/api/feed', feedWith({ message: NO_REPORT, ...more })));
+      expect(await heading('No open problems so far')).toBeTruthy();
+      expect(screen.getByText(below)).toBeTruthy();
+      expect((await screen.findByText('Nothing to fix so far.')).querySelector('svg')).toBeNull();
+      expect(screen.getAllByText(title)).toHaveLength(1);
+      expect(screen.getAllByText('Meta has too much data to send at once.')).toHaveLength(1);
+      expect(screen.queryByText(/of Google Ads today/)).toBeNull();
+      await userEvent.click(screen.getByRole('tab', { name: 'Signals' }));
+      expect(await screen.findByText('No open problems so far.')).toBeTruthy();
+    });
+
+    it('changes nothing on the count of open problems', async () => {
+      const matching: LiveCount[] = [{ checkKey: 'spend-pace', severity: 'critical', state: 'open', count: 1 }];
+      const feed = at('/api/feed', feedWith({ message: NO_REPORT }));
+      show((url) => feed(url) ?? at('/api/problems', { items: [critical({})], total: 1, live: matching, matching })(url));
+      expect(await heading('You have 1 open problem')).toBeTruthy();
+      expect(screen.getAllByText(title)).toHaveLength(1);
+      expect(screen.queryByText(/so far/)).toBeNull();
+    });
+
+    it('does not say that there is no problem when no alert was checked', async () => {
+      show(at('/api/feed', { ...feedWith({}), accounts: [{ ...FINE.accounts[1], message: NO_REPORT, notJudged: true }] }), ['meta']);
+      expect(await screen.findByRole('heading', { level: 1, name: title })).toBeTruthy();
+    });
+
+    it('says of two that only the checked one has no problem', async () => {
+      show(at('/api/feed', feedWith({}, { google: { message: NOT_ACTIVE, notJudged: true } })));
+      expect(await heading('No open problems on Meta Ads')).toBeTruthy();
+      expect(screen.getByText('Google says that this ad account is not active')).toBeTruthy();
+      expect(screen.getByText('Madison gets no new numbers until it is active again in Google Ads.')).toBeTruthy();
+      expect(screen.queryByText(/did not finish/)).toBeNull();
+    });
+
+    it('says that the last check did not finish where nothing else tells why', async () => {
+      show(at('/api/feed', { ...feedWith({}), accounts: [{ ...FINE.accounts[0], notJudged: true }] }), ['google']);
+      expect(await heading('The last check did not finish')).toBeTruthy();
+      expect(screen.queryByText(/No open problems|Nothing to fix right now/)).toBeNull();
+    });
+
+    it('waits while the alerts of the ad account are not set up, which needs a person first', async () => {
+      const feed = feedWith({ message: NO_REPORT, notJudged: true });
+      const unwatched = { state: 'missing' as const, platforms: ['meta' as const], checked: ['google' as const], problem: null };
+      show(at('/api/feed', { ...feed, status: { ...feed.status, unwatched } }));
+      expect(await heading(/^Madison does not watch your Meta Ads/)).toBeTruthy();
+      expect(screen.queryByText(title)).toBeNull();
+    });
+
+    it('has one title when both ad accounts have a message, with each one readable', async () => {
+      const both = { notJudged: true } as const;
+      show(at('/api/feed', feedWith({ ...both, message: NO_REPORT }, { google: { ...both, message: NOT_ACTIVE } })));
+      expect(await heading('Google says that this ad account is not active')).toBeTruthy();
+      expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
+      expect(screen.getAllByText(title).length).toBeGreaterThan(0);
+    });
+
+    it('leaves the missing days of an older week to the card and the report', async () => {
+      show(at('/api/feed', feedWith({ message: PART })));
+      expect(await heading('No open problems')).toBeTruthy();
+      expect(screen.queryByText(/are missing/)).toBeNull();
+    });
+
+    describe('that the checks are stopped', () => {
+      const STOPPED = { message: { kind: 'stopped', nextAt: null }, notJudged: true } as const;
+      const removed = [
+        { platform: 'google', state: 'connected', customerId: 'google', issues: [] },
+        { platform: 'meta', state: 'not_found', customerId: 'meta', issues: [] },
+      ];
+      const stoppedTitle = 'Madison stopped the checks of Meta Ads, because it no longer finds this connection in Zernio.';
+      const people = (you: string) =>
+        at('/api/workspace/members', {
+          you,
+          me: you,
+          members: [{ userId: 'owner', name: 'Ana', email: 'ana@example.org', role: 'owner' }],
+          invites: [],
+        });
+      const look = (feed: object, ads: object[], { you, on }: { you?: string; on?: ('google' | 'meta')[] } = {}) => {
+        const answers = [at('/api/feed', feed), setupWith(ads, { cloud: you !== undefined }), people(you ?? 'owner')];
+        show((url) => answers.map((answer) => answer(url)).find((answer) => answer !== undefined), on);
+      };
+
+      it('says so over the one of two that it is of, with the button to the page that connects it', async () => {
+        look(feedWith(STOPPED), removed);
+        expect(await heading('No open problems on Google Ads')).toBeTruthy();
+        const [button] = await screen.findAllByRole('link', { name: 'Connect Meta Ads' });
+        expect(button.getAttribute('href')).toBe('/ad-accounts');
+        expect(screen.getAllByText(stoppedTitle).length).toBeGreaterThan(0);
+        expect(screen.getAllByText('Connect it again to start the checks.').length).toBeGreaterThan(0);
+      });
+
+      it.each(['done', 'failed', 'none'] as const)(
+        'has no word of problems under it when it is the only one: first check %s',
+        async (firstCheck) => {
+          const feed = feedWith({});
+          const accounts = [{ ...FINE.accounts[1], ...STOPPED, firstCheck }];
+          look({ ...feed, accounts, status: { ...feed.status, firstCheck } }, [removed[1]], { on: ['meta'] });
+          expect(await heading(stoppedTitle)).toBeTruthy();
+          expect(screen.queryByText(/No open problems|Nothing to fix right now|did not finish|tries again|has not checked/)).toBeNull();
+        },
+      );
+
+      it('tells a member whom to ask, with no button, and an owner has it', async () => {
+        look(feedWith(STOPPED), removed, { you: 'member' });
+        expect((await screen.findAllByText('Ask an owner to connect it again.')).length).toBeGreaterThan(0);
+        expect(screen.queryByRole('link', { name: 'Connect Meta Ads' })).toBeNull();
+        cleanup();
+        look(feedWith(STOPPED), removed, { you: 'owner' });
+        expect((await screen.findAllByRole('link', { name: 'Connect Meta Ads' })).length).toBeGreaterThan(0);
+      });
+
+      it('says once that it is connected again, until the next check', async () => {
+        look(feedWith(STOPPED), removed);
+        await screen.findByText(stoppedTitle);
+        cleanup();
+        look(feedWith(STOPPED), [removed[0], { ...removed[1], state: 'connected' }]);
+        expect(await screen.findByText('Meta Ads is connected again')).toBeTruthy();
+        expect(screen.queryByRole('link', { name: 'Connect Meta Ads' })).toBeNull();
+      });
+
+      const back = removed.map((one) => ({ ...one, state: 'connected' }));
+      it.each([
+        [
+          'none, when all are stopped',
+          feedWith(STOPPED, { google: STOPPED }),
+          removed.map((one) => ({ ...one, state: 'not_found' })),
+          true,
+        ],
+        [
+          'them, when only the first one is stopped',
+          feedWith({}, { google: STOPPED }),
+          [{ ...removed[0], state: 'not_found' }, back[1]],
+          false,
+        ],
+        ['them, when only the second one is stopped', feedWith(STOPPED), removed, false],
+        ['none, when the other one is switched off', feedWith(STOPPED, { google: { firstCheck: 'off' } }), removed, true],
+        ['them, when the connections are back', feedWith(STOPPED, { google: STOPPED }), back, false],
+      ])('starts of the checks of both ad accounts %s', async (_, feed, ads, off) => {
+        look(feed, ads);
+        await screen.findAllByText(/^Madison stopped the checks of|is connected again$/);
+        await userEvent.click(screen.getByRole('tab', { name: 'Runs' }));
+        const buttons = await screen.findAllByRole('button', { name: /^Run the .+ checks now$/ });
+        await waitFor(() => expect(buttons.map((button) => (button as HTMLButtonElement).disabled)).toEqual([off, off, off]));
+      });
+    });
+
+    it.each([
+      ['no daily report', NO_REPORT, /No daily report/],
+      ['not active', NOT_ACTIVE, /is not active/],
+    ])('waits while the login of the ad account has ended, which has its own bar: %s', async (_, message, text) => {
+      const ended = [{ platform: 'meta', state: 'reconnect', customerId: 'meta' }];
+      const feed = at('/api/feed', feedWith({ message }));
+      show((url) => feed(url) ?? setupWith(ended)(url));
+      expect(await heading(/^No open problems( so far)?$/)).toBeTruthy();
+      await waitFor(() => expect(screen.queryByText(text)).toBeNull());
+      cleanup();
+      // The ended login of the other ad account says nothing of this one.
+      show((url) => feed(url) ?? setupWith([{ platform: 'google', state: 'reconnect', customerId: 'google' }])(url));
+      expect((await screen.findAllByText(text)).length).toBeGreaterThan(0);
+    });
   });
 
   it('keeps the count of the open problems as it is while the daily alerts wait', async () => {
@@ -607,7 +778,7 @@ describe('two ad accounts, with a good check of one', () => {
     const feed = feedWith({ dailyWaits: true });
     show((url) => at('/api/feed', feed)(url) ?? at('/api/problems', { items: [critical({})], total: 1, live: matching, matching })(url));
     expect(await heading('You have 1 open problem')).toBeTruthy();
-    expect(screen.queryByText(/so far|Not every daily check/)).toBeNull();
+    expect(screen.queryByText(/so far|Not every check/)).toBeNull();
   });
 
   it('says nothing of one whose checks are switched off', async () => {
@@ -839,7 +1010,7 @@ describe('ad accounts that no check watches', () => {
   it('keeps its own title while daily alerts wait too', async () => {
     see(none(), { more: undefined });
     expect(await heading('Madison does not watch your ads yet')).toBeTruthy();
-    expect(screen.queryByText(/so far|Not every daily check/)).toBeNull();
+    expect(screen.queryByText(/so far|Not every check/)).toBeNull();
   });
 
   it('says to a member who acts, with no button', async () => {

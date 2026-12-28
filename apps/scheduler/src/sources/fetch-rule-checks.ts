@@ -62,6 +62,7 @@ const runsSchema = z.object({
     z.object({
       ranAt: z.string(),
       outcome: z.enum(['triggered', 'cooldown', 'daily_limit', 'no_match', 'failed', 'paused']),
+      objectsEvaluated: z.number().int().optional(),
       evaluation: z
         .object({
           today: z.string(),
@@ -114,6 +115,7 @@ const lastRunOf = (run: Run | null): RuleCheckState['lastRun'] =>
     outcome: OUTCOME_OF_RUN[run.outcome],
     today: run.evaluation?.today ?? null,
     hourlyThrough: run.evaluation?.hourlyThrough ?? null,
+    ...(run.objectsEvaluated !== undefined && { judged: run.objectsEvaluated }),
   };
 
 export const readRuns = async ({ context, ruleId, limit }: { context: SourceContext; ruleId: string; limit: number }) =>

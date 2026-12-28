@@ -1,9 +1,10 @@
 import { FAKE_SECRETS, fakeProviderError, fakeSecretsIn, leaksIn } from '@madison/errors/leaks';
 import { getTableName } from 'drizzle-orm';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { WORKSPACE_TABLES } from '../workspace-exit/tables';
 import { ZernioApiError } from '../../zernio-api/client';
 import {
+  isTooMuchData,
   checkErrorText,
   jobErrorText,
   ROUTINE_WAITS,
@@ -82,6 +83,52 @@ describe('the errors that Madison stores', () => {
     expect(stored((log) => storedSourceError({ where: 'read', error: refused, log }))).toMatch(/^Madison could not read this\./);
     const limited = new ZernioApiError(`429 ${FAKE_SECRETS.email}`, 'rate-limited', { status: 429 });
     expect(storedSourceError({ where: 'read', error: limited, log: () => {} })).toBe('rate limited');
+  });
+
+  it('knows an ad account that is not active by the one word of Google, and Meta with too much data by its refusal', () => {
+    const log = vi.fn();
+    const stored = (message: string, status: number, code?: string) =>
+      storedSourceError({ where: 'w', error: new ZernioApiError(message, 'http', { status, code }), log });
+    const words =
+      'This Google Ads account is disabled or cancelled in Google Ads (CUSTOMER_NOT_ENABLED). Re-enable it there, or remove it from this connection.';
+    expect(stored(`GET /api/v1/ads/insights: 400 ${words}`, 400, 'invalid_field_value')).toBe('the ad account is not active');
+    expect(stored('GET /api/v1/ads: 403 Google Ads refused: CUSTOMER_NOT_ENABLED', 403)).toBe('the ad account is not active');
+    // Another refusal, the same word in another answer, and a word that only holds it.
+    for (const [message, status] of [
+      ['GET /api/v1/ads: 403 USER_PERMISSION_DENIED', 403],
+      ['GET /api/v1/ads: 500 CUSTOMER_NOT_ENABLED', 500],
+      ['GET /api/v1/ads: 403 CUSTOMER_NOT_ENABLED_FOR_POSTING', 403],
+    ] as const)
+      expect(stored(message, status)).toMatch(/^Madison could not read this\. /);
+    expect(stored('GET /x: 422 too big', 422, 'query_too_large')).toBe('too much data for one check');
+    expect(stored('GET /x: 422 Meta refused this insights query as too much data. Narrow the date range', 422)).toBe(
+      'too much data for one check',
+    );
+    // Smaller queries are asked for after this one too, but it also comes when Meta is down: nothing says that there is too much data.
+    const notCompleted = 'GET /x: 503 Meta could not complete this insights query. Narrow the date range';
+    expect(isTooMuchData(new ZernioApiError(notCompleted, 'http', { status: 503 }))).toBe(true);
+    expect(stored(notCompleted, 503)).toMatch(/^Madison could not read this\. /);
+    expect(stored('GET /x: 503 Try again later', 503)).toMatch(/^Madison could not read this\. /);
+    for (const error of ['the ad account is not active', 'too much data for one check'])
+      expect(withCleanErrors('madison_sweeps', { summary: { sources: { campaigns: { error } } } })).toMatchObject({
+        summary: { sources: { campaigns: { error } } },
+      });
+  });
+
+  it('knows a connection that Zernio does not find by the code or the words of its 404, and by no other answer', () => {
+    const log = vi.fn();
+    const stored = (message: string, status: number, code?: string) =>
+      storedSourceError({ where: 'w', error: new ZernioApiError(message, 'http', { status, code }), log });
+    const gone = 'Zernio does not find this connection';
+    const words = 'GET /api/v1/ads: 404 Account ID not found. It may have been disconnected and removed.';
+    expect(stored(words, 404)).toBe(gone);
+    expect(stored('GET /api/v1/ads: 404 gone', 404, 'account_not_found')).toBe(gone);
+    expect(stored('GET /api/v1/ads: 404 Campaign not found', 404)).toMatch(/^Madison could not read this\. /);
+    for (const status of [400, 401, 403, 500, 503])
+      expect(stored('GET /x: Account ID not found', status, 'account_not_found')).toMatch(/^Madison could not read this\. /);
+    expect(withCleanErrors('madison_sweeps', { summary: { sources: { campaigns: { error: gone } } } })).toMatchObject({
+      summary: { sources: { campaigns: { error: gone } } },
+    });
   });
 
   it('exports the rows of an older Madison with no raw error, and everything else as it is', () => {

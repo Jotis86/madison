@@ -52,6 +52,26 @@ function Diff({ diff }: { diff: string }) {
   );
 }
 
+/**
+ * A path in a row that can be too narrow for it: the folder is cut first, so that the file name stays. Its parts are boxes of their own, which a
+ * screen reader would read apart: the label is the path in one piece.
+ */
+function FilePath({ path }: { path: string }) {
+  const nameAt = Math.max(0, path.lastIndexOf('/'));
+  return (
+    <span role="img" aria-label={path} title={path} className="flex min-w-0 flex-1 font-mono text-xs">
+      {nameAt > 0 ? (
+        <span className="min-w-0 truncate">
+          <ShownText text={path.slice(0, nameAt)} />
+        </span>
+      ) : null}
+      <span className="max-w-full shrink-0 truncate">
+        <ShownText text={path.slice(nameAt)} />
+      </span>
+    </span>
+  );
+}
+
 /** One staged file: its path and counts, and its diff once open. `note`: what to know before the diff. */
 export function StagedFileRow({ file, defaultOpen, note = null }: { file: StagedFile; defaultOpen: boolean; note?: string | null }) {
   const [open, setOpen] = useState(defaultOpen);
@@ -62,9 +82,7 @@ export function StagedFileRow({ file, defaultOpen, note = null }: { file: Staged
           className="flex h-(--size-control-md) w-full items-center gap-2 bg-muted px-2 text-left hover:bg-accent"
           aria-expanded={open}
         >
-          <span className="min-w-0 flex-1 truncate font-mono text-xs" title={file.path}>
-            <ShownText text={file.path} />
-          </span>
+          <FilePath path={file.path} />
           <span className="shrink-0 type-caption text-muted-foreground">{STATUS_LABEL[file.status]}</span>
           <span className="shrink-0 type-caption tabular-nums">
             <span className="text-success">+{file.additions}</span> <span className="text-danger">−{file.deletions}</span>
@@ -81,20 +99,32 @@ export function StagedFileRow({ file, defaultOpen, note = null }: { file: Staged
   );
 }
 
+const ONLY_FIRST_PART = 'Only the first part of the change is shown here.';
+const NOT_SHOWN = 'This file is too big, or not text, so the change is not shown here.';
+const SAME_AS_NOW = 'Your version is the same as the file in the brain now.';
+const NO_LINE_CHANGED = 'The two differ only in the end of the last line, or in characters that do not show.';
+
+/** What a person must know of a staged file while its row is closed: that its diff does not show the whole change. */
+export function unshownNote({ diff, status }: StagedFile): string | null {
+  if (diff === '') return SAME_AS_NOW;
+  // Each line of a file has a sign before it, so no text in a file makes one of these lines.
+  if (/^@@ -/m.test(diff)) return diff.endsWith('\n… (truncated)') ? ONLY_FIRST_PART : null;
+  // The head of a diff with no lines: no line of the file changed, or an empty file that is new or goes.
+  if (status === 'modified' && diff.startsWith('--- ')) return NO_LINE_CHANGED;
+  return /^(?:--- |diff --git )/.test(diff) && !/^Binary files /m.test(diff) ? null : NOT_SHOWN;
+}
+
 /** What a publish over one changed file does, when the diff does not say it all. */
 function changedNote(file: ChangedStagedFile): string | null {
   if (file.now === null) return 'This file is not in the brain any more. Your version adds it again.';
   const removes = file.status === 'deleted';
   if (!file.whole) {
     const cut = file.diff.startsWith('--- ');
-    const what = cut
-      ? 'Only the first part of the change is shown here.'
-      : 'This file is too big, or not text, so the change is not shown here.';
-    return `${what} Publishing ${removes ? 'removes the newer file' : 'replaces the newer file with your version'}.`;
+    return `${cut ? ONLY_FIRST_PART : NOT_SHOWN} Publishing ${removes ? 'removes the newer file' : 'replaces the newer file with your version'}.`;
   }
   if (removes) return 'Your version removes this file, with the newer text in it.';
-  if (file.diff === '') return 'Your version is the same as the file in the brain now.';
-  return file.diff.includes('\n@@ ') ? null : 'The two differ only in the end of the last line, or in characters that do not show.';
+  if (file.diff === '') return SAME_AS_NOW;
+  return file.diff.includes('\n@@ ') ? null : NO_LINE_CHANGED;
 }
 
 /**

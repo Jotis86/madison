@@ -17,12 +17,22 @@ const DIFF_MAX = 20_000;
 const MAX_DIFF_CELLS = 4_000_000;
 /** Past this size on one side, a file gets no diff: its lines alone would take too much memory. */
 const MAX_DIFF_BYTES = 1024 * 1024;
+/** The same past this many lines on one side: each line takes memory of its own, also an empty one. */
+const MAX_DIFF_LINES = 20_000;
 
 const CUT = '\n… (truncated)';
 const clip = (diff: string): string => (diff.length > DIFF_MAX ? `${diff.slice(0, DIFF_MAX)}${CUT}` : diff);
 /** True when a diff of `stagedFiles` shows the whole change: not cut, and not the line of a binary or a too big file. */
 export const isWholeDiff = (diff: string): boolean => diff.startsWith('--- ') && !diff.endsWith(CUT);
 const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((byte, i) => byte === b[i]);
+
+const NEW_LINE = 10;
+function isTooBig(bytes: Uint8Array | null): boolean {
+  if (!bytes || bytes.length > MAX_DIFF_BYTES) return bytes !== null;
+  let lines = 0;
+  for (const byte of bytes) if (byte === NEW_LINE) lines += 1;
+  return lines > MAX_DIFF_LINES;
+}
 
 /** The text of a file, or null for one that is not plain UTF-8 text. */
 export function textOf(bytes: Uint8Array): string | null {
@@ -134,7 +144,7 @@ export function stagedFiles(base: ReadonlyMap<string, BaseFile>, working: Readon
     const after = working.get(path) ?? null;
     if (before && after && sameBytes(before, after)) continue;
     const status: StagedStatus = before === null ? 'added' : after === null ? 'deleted' : 'modified';
-    if ((before?.length ?? 0) > MAX_DIFF_BYTES || (after?.length ?? 0) > MAX_DIFF_BYTES) {
+    if (isTooBig(before) || isTooBig(after)) {
       out.push({ path, status, additions: 0, deletions: 0, diff: `File ${path} ${status}: too big to show a diff` });
       continue;
     }

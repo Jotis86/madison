@@ -37,6 +37,7 @@ export {
   skillFile,
   tokenNote,
 } from './tokens.ts'
+export { isListedName } from './disk-names.ts'
 export { siteLeftOut, siteRefusal, sitesLine, sitesNamed, sitesOfRun } from './routine-sites.ts'
 export { STEP_FAILED, type ToolResult } from './result.ts'
 export { storable, storableJson } from './storable.ts'

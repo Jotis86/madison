@@ -45,6 +45,8 @@ export const brainSchema = z.object({
   textsUnread: z.boolean().optional(),
   /** The brain has more than one map shows: some descriptions, open questions, links or learnings are left out (the cloud). */
   partial: z.boolean().optional(),
+  /** `partial` is also about the texts and the links between them, which the map draws, and not only about assets. Absent: not known. */
+  textsLeftOut: z.boolean().optional(),
 });
 
 export type Brain = z.infer<typeof brainSchema>;

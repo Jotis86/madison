@@ -17,6 +17,8 @@ const h = vi.hoisted(() => ({
   findOwnRuleIds: vi.fn(),
   findOwnRules: vi.fn(),
   readLoginSight: vi.fn(),
+  findDailyGap: vi.fn(),
+  findStop: vi.fn(),
 }));
 vi.mock('@madison/core/db', () => ({ getDb: () => ({ fake: true }) }));
 vi.mock('@madison/core/ads', () => ({ listAdSetNames: h.listAdSetNames }));
@@ -27,6 +29,8 @@ vi.mock('../repositories/sweeps.repository', () => ({
   findLatestSweepsPerKind: h.findLatestSweepsPerKind,
   findFirstGoodSweeps: h.findFirstGoodSweeps,
   hasJudgedDaily: h.hasJudgedDaily,
+  findDailyGap: h.findDailyGap,
+  findStop: h.findStop,
 }));
 vi.mock('../repositories/sweep-orders', async (original) => ({
   ...(await original<object>()),
@@ -88,10 +92,12 @@ beforeEach(() => {
   h.listJobCosts.mockResolvedValue([{ kind: 'hourly-triage', jobs: 2, costUsd: 0.08 }]);
   h.findLastFailedJob.mockResolvedValue(null);
   h.findLatestSweepJob.mockResolvedValue(null);
+  h.findStop.mockResolvedValue(null);
   h.readSweepOrders.mockResolvedValue({});
   h.readFirstOrders.mockResolvedValue({});
   h.findFirstGoodSweeps.mockResolvedValue(new Map());
   h.hasJudgedDaily.mockResolvedValue(false);
+  h.findDailyGap.mockResolvedValue({ lastGood: null, since: null });
   h.findRulesSetup.mockResolvedValue(null);
   h.findOwnRuleIds.mockResolvedValue(null);
   h.findOwnRules.mockResolvedValue(null);
@@ -696,6 +702,181 @@ describe('listFeed', () => {
       });
     });
   });
+  describe('the message of an ad account', () => {
+    const GOOGLE = '1234567890';
+    const META = 'act_1234567890';
+    const TODAY = new Date('2026-10-08T05:00:00Z');
+    const summary = (over: object) => ({ checks: {}, counts: {}, sources: {}, ...over });
+    const tooMuch = { 'campaign-economics': { status: 'failed', error: 'too much data for one check' } };
+    const parked = (over: object = {}) =>
+      sweepRow({
+        kind: 'daily',
+        status: 'parked',
+        startedAt: TODAY,
+        summary: summary({ checks: { 'cpc-drift': 'ran' }, sources: tooMuch, ...over }),
+      });
+    const notActive = sweepRow({
+      startedAt: new Date('2026-10-08T17:07:00Z'),
+      summary: summary({
+        checks: { 'spend-pace': 'skipped' },
+        sources: { campaigns: { status: 'failed', error: 'the ad account is not active' } },
+      }),
+    });
+    const part = sweepRow({
+      kind: 'daily',
+      startedAt: TODAY,
+      summary: summary({
+        checks: { 'cpc-drift': 'ran' },
+        sources: { 'campaign-economics': { status: 'ok', missing: { from: '2026-08-01', to: '2026-08-09' } } },
+      }),
+    });
+    const goodHour = sweepRow({ summary: summary({ checks: { 'spend-pace': 'ran' } }) });
+    const accountsWith = async (finished: Record<string, object>) => {
+      h.findLatestSweepsPerKind.mockImplementation(async (_db: unknown, { customerId }: { customerId: string }) => ({
+        latest: {},
+        finished: finished[customerId] ?? {},
+      }));
+      const { accounts } = await listFeed({ workspaceId: 'zernio', now: NOW });
+      return accounts.map(({ message, notJudged }) => [message, notJudged]);
+    };
+    const NO_REPORT = { kind: 'no-report', since: TODAY.toISOString(), nextAt: expect.any(String), tooMuch: true };
+
+    it('says that there is no daily report on the one of two that has none, whose alerts were checked', async () => {
+      expect(await accountsWith({ [GOOGLE]: { hourly: goodHour }, [META]: { hourly: goodHour, daily: parked() } })).toEqual([
+        [undefined, undefined],
+        [NO_REPORT, undefined],
+      ]);
+    });
+
+    it('has the first day without a report, and none when a good check of the same day has it', async () => {
+      const since = new Date('2026-10-06T05:00:00Z');
+      h.findDailyGap.mockResolvedValue({ lastGood: new Date('2026-10-05T05:00:00Z'), since });
+      expect((await accountsWith({ [META]: { daily: parked() } }))[1]?.[0]).toEqual({ ...NO_REPORT, since: since.toISOString() });
+      h.findDailyGap.mockResolvedValue({ lastGood: new Date('2026-10-08T13:00:00Z'), since: NOW });
+      expect((await accountsWith({ [META]: { daily: parked() } }))[1]?.[0]).toBeUndefined();
+    });
+
+    it('names the second try of the day as the next one', async () => {
+      const second = { hour: '2026-10-08T20:00:00.000Z', of: '2026-10-08T17:00:00.000Z', why: 'answer 503' };
+      vi.stubEnv('SWEEP_DAILY_CRON', '0 6 * * *');
+      const [, [message]] = await accountsWith({ [META]: { daily: parked({ second }) } });
+      expect(message).toMatchObject({ nextAt: second.hour });
+    });
+
+    it('says nothing of the alerts when no check looked at one', async () => {
+      const [, meta] = await accountsWith({ [META]: { hourly: goodHour, daily: parked({ checks: { 'cpc-drift': 'skipped' } }) } });
+      expect(meta).toEqual([NO_REPORT, true]);
+      expect((await accountsWith({ [GOOGLE]: { hourly: sweepRow({ status: 'parked', summary: summary({}) }) } }))[0]).toEqual([
+        undefined,
+        true,
+      ]);
+    });
+
+    /** What an hourly check stores in each round, whatever became of the alerts: the campaign states and the person's own rules are checked. */
+    const hour = (reason: string, { status = 'ok', sources }: { status?: string; sources: object }) => {
+      const alerts = ['zero-delivery', 'cpc-blowout', 'spend-pace'];
+      const checks = Object.fromEntries(alerts.map((key) => [key, 'skipped']));
+      const skipReasons = Object.fromEntries(alerts.map((key) => [key, reason]));
+      const ran = { 'status-flip': 'ran', 'user-rule': 'ran' };
+      return sweepRow({ status, summary: summary({ checks: { ...checks, ...ran }, skipReasons, sources }) });
+    };
+    it.each([
+      [
+        'is not active',
+        hour('account-not-active', { sources: { campaigns: { status: 'failed', error: 'the ad account is not active' } } }),
+      ],
+      ['has no connection', hour('nothing-judged', { status: 'parked', sources: { campaigns: { status: 'failed', error: 'x' } } })],
+      ['has alerts that were not read', hour('read-failed', { sources: { 'rule-checks': { status: 'failed', error: 'x' } } })],
+    ])('says nothing of the alerts when only other checks ran: the ad account %s', async (_, hourly) => {
+      const accounts = await accountsWith({ [GOOGLE]: { hourly }, [META]: { hourly: goodHour } });
+      expect(accounts.map(([, notJudged]) => notJudged)).toEqual([true, undefined]);
+    });
+    it('says nothing of the alerts after an hourly check that did not read the campaigns, also when Zernio ran them', async () => {
+      const unread = { campaigns: { status: 'failed', error: 'x' }, 'status-events': { status: 'ok', rows: 0 } };
+      const checks = { 'zero-delivery': 'ran', 'spend-pace': 'ran', 'status-flip': 'ran' };
+      const hourly = sweepRow({ status: 'parked', summary: summary({ checks, sources: unread }) });
+      expect((await accountsWith({ [GOOGLE]: { hourly } }))[0]?.[1]).toBe(true);
+    });
+    it.each(['first-run', 'rule-comes', 'not-available', 'not-made'])(
+      'is quiet about alerts that wait or do not apply: %s',
+      async (reason) => {
+        expect((await accountsWith({ [GOOGLE]: { hourly: hour(reason, { sources: {} }) } }))[0]?.[1]).toBeUndefined();
+      },
+    );
+
+    it('says that the checks of one of two are stopped, before each other message, and nothing of it is a failure', async () => {
+      h.findStop.mockImplementation(async (_db: unknown, { customerId }: { customerId: string }) =>
+        customerId === META ? { since: '2026-10-08T09:07:00.000Z' } : null,
+      );
+      const goodDay = {
+        hourly: goodHour,
+        daily: sweepRow({ kind: 'daily', startedAt: TODAY, summary: summary({ checks: { 'cpc-drift': 'ran' } }) }),
+      };
+      for (const daily of [goodDay.daily, parked(), part])
+        expect(await accountsWith({ [GOOGLE]: goodDay, [META]: { hourly: notActive, daily } })).toEqual([
+          [undefined, undefined],
+          [{ kind: 'stopped', nextAt: expect.any(String) }, true],
+        ]);
+      const { status, accounts } = await listFeed({ workspaceId: 'zernio', platform: 'meta', now: NOW });
+      expect(accounts[0].checksNotRun).toBeUndefined();
+      expect(new Set(status.checks.map(({ state }) => state))).toEqual(new Set(['not-run', 'not-used']));
+      expect(status.checks.find(({ state }) => state === 'not-run')?.reason).toBe(
+        'Madison stopped the checks, because it no longer finds this connection in Zernio.',
+      );
+      expect(status.failedSources).toEqual([]);
+      expect(status.unwatched).toBeNull();
+      expect(Object.values(status.kinds).map(({ nextAt }) => nextAt)).toEqual([null, null, null]);
+    });
+
+    it('is no first check that failed: the other ad account still waits for its first one', async () => {
+      const stopped = sweepRow({ status: 'skipped', summary: summary({ stopped: { since: '2026-10-08T09:07:00.000Z' } }) });
+      h.findStop.mockImplementation(async (_db: unknown, { customerId }: { customerId: string }) =>
+        customerId === META ? { since: '2026-10-08T09:07:00.000Z' } : null,
+      );
+      await accountsWith({ [GOOGLE]: {}, [META]: { hourly: stopped } });
+      const { status, accounts } = await listFeed({ workspaceId: 'zernio', now: NOW });
+      expect([status.firstCheck, ...accounts.map(({ firstCheck }) => firstCheck)]).toEqual(['none', 'none', 'none']);
+    });
+
+    it('is gone when the connection is back: the daily alerts wait for their next check, and nothing says that a check failed', async () => {
+      const stopped = summary({ stopped: { since: '2026-10-07T09:07:00.000Z' } });
+      const [daily, weekly] = ['daily', 'weekly'].map((kind) => sweepRow({ kind, status: 'skipped', startedAt: TODAY, summary: stopped }));
+      expect((await accountsWith({ [GOOGLE]: { hourly: goodHour, daily, weekly } }))[0]).toEqual([undefined, undefined]);
+      const { status, accounts } = await listFeed({ workspaceId: 'zernio', platform: 'google', now: NOW });
+      expect(accounts[0].dailyWaits).toBe(true);
+      for (const kind of ['daily', 'weekly']) {
+        const used = status.checks.filter((check) => check.kind === kind && check.state !== 'not-used');
+        expect(used.length).toBeGreaterThan(0);
+        expect(new Set(used.map(({ state, reason }) => `${state}: ${reason}`))).toEqual(
+          new Set([`not-run: Waits for the next ${kind} check.`]),
+        );
+      }
+    });
+
+    it('is gone when the daily check is the first one after a stop: the hourly alerts wait, so nothing says that all is fine', async () => {
+      const hourly = sweepRow({ status: 'skipped', summary: summary({ stopped: { since: '2026-10-07T09:07:00.000Z' } }) });
+      const daily = sweepRow({ kind: 'daily', startedAt: TODAY, summary: summary({ checks: { 'cpc-drift': 'ran' } }) });
+      expect((await accountsWith({ [GOOGLE]: { hourly, daily } }))[0]).toEqual([undefined, undefined]);
+      const waits = async () => (await listFeed({ workspaceId: 'zernio', platform: 'google', now: NOW })).accounts[0].dailyWaits;
+      expect(await waits()).toBe(true);
+      await accountsWith({ [GOOGLE]: { hourly: goodHour, daily } });
+      expect(await waits()).toBeUndefined();
+    });
+
+    it('is one at a time: not active, then no report, then the missing days', async () => {
+      const kindOf = async (finished: object) => (await accountsWith({ [GOOGLE]: finished as Record<string, object> }))[0];
+      expect(await kindOf({ hourly: notActive, daily: parked() })).toEqual([{ kind: 'not-active' }, true]);
+      expect(await kindOf({ hourly: notActive, daily: part })).toEqual([{ kind: 'not-active' }, true]);
+      expect((await kindOf({ hourly: goodHour, daily: part }))?.[0]).toEqual({
+        kind: 'missing-days',
+        missing: { from: '2026-08-01', to: '2026-08-09' },
+      });
+      // The numbers came again: the message goes by itself.
+      const before = { ...notActive, kind: 'daily', startedAt: TODAY };
+      expect((await kindOf({ hourly: goodHour, daily: before }))?.[0]).toBeUndefined();
+    });
+  });
+
   describe('the daily alerts that no check has judged yet', () => {
     const GOOGLE = '1234567890';
     const META = 'act_1234567890';

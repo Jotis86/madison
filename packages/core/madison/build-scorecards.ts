@@ -64,7 +64,7 @@ const delivering = (totals: WindowTotals) => totals.spend > 0 || totals.impressi
 /**
  * One scorecard per campaign that delivered in the final week ending on `scoredDate`: the day, the last three weeks, CPA against the
  * campaign's target and its previous weekly CPAs, and its share of the account's conversions against its share of the spend.
- * On Meta there is no impression share or ad strength.
+ * On Meta there is no impression share or ad strength. A week with days that were not read is left out, never counted as a lower one.
  */
 export function buildScorecards({
   economics,
@@ -83,6 +83,10 @@ export function buildScorecards({
   config: MadisonConfig;
 }): ScorecardInsert[] {
   const w0From = shiftDate(scoredDate, 1 - WEEK_DAYS);
+  /** The week that ended this many weeks before the scored one has all its days. */
+  const isWhole = (weeksBack: number) => !economics.missing || shiftDate(w0From, -weeksBack * WEEK_DAYS) > economics.missing.to;
+  let weeks = 0;
+  while (weeks < config.baselineWeeks && isWhole(weeks + 1)) weeks += 1;
   const campaigns = [...groupByCampaign(economics.daily)]
     .map(([campaignId, rows]) => ({ campaignId, rows, w0: week(rows, scoredDate) }))
     .filter(({ w0 }) => delivering(w0));
@@ -95,7 +99,7 @@ export function buildScorecards({
   const google = config.platform === 'google';
   return campaigns.map(({ campaignId, rows, w0 }) => {
     const share = shares.get(campaignId);
-    const stats = medianAndMad(previousWeeklyCpas({ rows, from: w0From, days: WEEK_DAYS, weeks: config.baselineWeeks }));
+    const stats = medianAndMad(previousWeeklyCpas({ rows, from: w0From, days: WEEK_DAYS, weeks }));
     const baseline = stats.n >= config.minBaselineSamples ? { median: round2(stats.median), mad: round2(stats.mad), n: stats.n } : null;
     const conversionShare = account.conversions > 0 ? round4(w0.conversions / account.conversions) : 0;
     const spendShare = account.spend > 0 ? round4(w0.spend / account.spend) : 0;
@@ -109,8 +113,8 @@ export function buildScorecards({
       day: roundedTotals(windowTotals(rows, { from: scoredDate, to: scoredDate })),
       windows: {
         w0,
-        w1: week(rows, shiftDate(scoredDate, -WEEK_DAYS)),
-        w2: week(rows, shiftDate(scoredDate, -2 * WEEK_DAYS)),
+        ...(isWhole(1) && { w1: week(rows, shiftDate(scoredDate, -WEEK_DAYS)) }),
+        ...(isWhole(2) && { w2: week(rows, shiftDate(scoredDate, -2 * WEEK_DAYS)) }),
         ...(recentWindow ? { recent: { ...roundedTotals(windowTotals(rows, recentWindow)), ...recentWindow } } : {}),
       },
       cpa: {

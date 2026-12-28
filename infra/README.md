@@ -112,7 +112,8 @@ it in the set-up (`packages/chat-tools/src/routine-sites.ts`); a workspace that 
 in the routine. The scheduler writes the list in the last lines of the run's
 message, from the routine's own text and not from its scope (names of campaigns come from outside). The object checks each
 address and each redirect against it (`siteRefusal`). Any other site gets a refusal that the model reads, and a line in the
-chat that says which site was left out and how to add it. A message with no list opens nothing. A Zernio read that carries a web
+chat that says which site was left out and how to add it; after a redirect both name the page that was asked for, not the address
+that the other server chose. A message with no list opens nothing. A Zernio read that carries a web
 address, and an ad change that is staged with one, is held to the same sites (`zernioCallHosts`), and a job sends none. Web search has no
 list of sites: a scheduled run can search, with the budget of a turn (Web search below). On a self-hosted
 install with `BYPASS_PERMISSIONS=false`, each `web_fetch` asks on a card, as Claude Code's own WebFetch does.

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ChatRequest } from '@madison/core/madison';
 import { AccountsProvider } from '../platform';
 import { RequestCard } from './RequestCard';
+import { ToolCall } from './ToolCall';
 import type { RequestOutcome } from './transcript';
 
 afterEach(() => {
@@ -243,4 +244,51 @@ it('shows the whole text of a plan and of a question, also what markdown leaves 
   const questions = [{ question: hidden, header: 'Go', multiSelect: false, options: [option] }];
   const asked = draw({ requestId: 'r1', kind: 'question', toolUseId: 't1', questions } as ChatRequest);
   for (const part of [hidden, option.label, option.description]) expect(asked).toContain(part);
+});
+
+describe('a name that every object has', () => {
+  const NAMES = ['__proto__', 'constructor', 'toString'];
+
+  it.each(NAMES)('a question with the text %s can be answered, alone and as one of two', (name) => {
+    const options = [
+      { label: name, description: '' },
+      { label: 'No', description: '' },
+    ];
+    const ask = (texts: string[]) => {
+      const onRespond = vi.fn();
+      const questions = texts.map((question) => ({ question, header: '', multiSelect: false, options }));
+      const request = { requestId: 'r1', kind: 'question', toolUseId: 't1', questions } as ChatRequest;
+      render(<RequestCard askedBy={null} request={request} outcome={null} pending={false} onRespond={onRespond} />);
+      return onRespond;
+    };
+    const one = ask([name]);
+    expect(screen.getByRole('button', { name: 'Answer' })).toHaveProperty('disabled', true);
+    fireEvent.click(screen.getByRole('button', { name }));
+    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
+    expect(Object.entries(one.mock.calls[0]![0].answers)).toEqual([[name, name]]);
+    cleanup();
+    const two = ask(['Which one?', name]);
+    fireEvent.click(screen.getByRole('button', { name: 'No' }));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Later' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
+    expect(Object.entries(two.mock.calls[0]![0].answers)).toEqual([
+      ['Which one?', 'No'],
+      [name, 'Later'],
+    ]);
+  });
+
+  it.each(NAMES)('a card shows with %s as the end of a file name, the state of a step and the reason of an end', (name) => {
+    expect(show('Write', { file_path: `notes.${name}`, content: 'Ride home' }).text()).toContain('Ride home');
+    cleanup();
+    const outcome = { resolution: { cancelled: true, reason: name }, resolvedBy: null } as unknown as RequestOutcome;
+    expect(show('Bash', { command: 'ls' }, outcome).text()).toContain('Cancelled: nobody answered');
+    cleanup();
+    const block = {
+      type: 'tool_use' as const,
+      id: 't1',
+      name: 'TodoWrite',
+      input: { todos: [{ content: 'Read the report', status: name }] },
+    };
+    expect(render(<ToolCall block={block} result={undefined} permissions={{}} />).container.textContent).toContain('Read the report');
+  });
 });
