@@ -29,6 +29,7 @@ export function makeArchive(root, { top = 'madison-0.1.0', files = {}, fromRepo 
       'scripts/restore',
       'scripts/backup-lib.sh',
       'scripts/backup_files.py',
+      'scripts/stop-rules',
       'scripts/new-owner',
       'scripts/new-owner.sql',
       '.env.example',

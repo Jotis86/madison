@@ -8,70 +8,14 @@ import type { EarlierData as EarlierDataState, SetupAnswer } from '@madison/core
 import { Button } from '@/components/ui/button';
 import { Callout } from '@/components/ui/callout';
 import { Card } from '@/components/ui/card';
-import { ConfirmDialog } from '@/components/ui/confirm-dialog';
-
-import { clearSetupSkip } from '@/libs/setup/setup-skip';
 
 import { postJson } from '../paged-list';
+import { EARLIER_DATA_API, FreshConfirm } from './FreshConfirm';
 import { SetupStep } from './SetupStep';
 import { SETUP_KEY, useSetup } from './use-setup';
 
-/** The word that the person types to confirm. The server checks it too. */
-const CONFIRM_WORD = 'delete';
 /** The command that starts fresh when setup does not wait any more. It asks the same confirm, in the terminal. */
 const FRESH_COMMAND = 'scripts/setup --fresh';
-
-const save = (body: { choice: 'keep' } | { choice: 'fresh'; confirm: string }) =>
-  postJson<{ earlierData: EarlierDataState | null }>('/api/setup/earlier-data', body);
-
-/**
- * "Start fresh" asks in a modal: what goes, the typed word, Cancel and Delete. Escape, Cancel and the X close it and delete nothing;
- * focus stays in it while it is open (the kit's dialog). The server checks the word too.
- */
-function FreshConfirm({
-  open,
-  onOpenChange,
-  onDone,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  onDone: (state: EarlierDataState | null) => void;
-}) {
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
-
-  async function confirm() {
-    setBusy(true);
-    setProblem(null);
-    try {
-      const { earlierData } = await save({ choice: 'fresh', confirm: CONFIRM_WORD });
-      // The next sign-in is an empty Madison: its set-up shows again, also in this browser session.
-      clearSetupSkip();
-      onDone(earlierData);
-    } catch (error) {
-      setProblem(error instanceof Error ? error.message : 'Nothing was deleted. Try again.');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <ConfirmDialog
-      open={open}
-      onOpenChange={(next) => {
-        if (!next) setProblem(null);
-        onOpenChange(next);
-      }}
-      title="Delete the earlier data?"
-      description="This deletes for good the database (the chats, reports, rules and findings, and the keys saved in Madison) and the files of the chats. Your company folder and the settings file (.env) stay."
-      typeToConfirm={CONFIRM_WORD}
-      confirmLabel="Delete"
-      loading={busy}
-      extra={problem ? <Callout tone="danger">{problem}</Callout> : null}
-      onConfirm={confirm}
-    />
-  );
-}
 
 /**
  * The data of an earlier Madison that setup found and kept, on the first page and over the app: keep it (the default: nothing to
@@ -92,7 +36,7 @@ export function EarlierData({ earlierData, guided = false }: { earlierData: NonN
     setKeeping(true);
     setProblem(null);
     try {
-      show((await save({ choice: 'keep' })).earlierData);
+      show((await postJson<{ earlierData: EarlierDataState | null }>(EARLIER_DATA_API, { choice: 'keep' })).earlierData);
     } catch (error) {
       setProblem(error instanceof Error ? error.message : 'Try again.');
     } finally {
@@ -148,16 +92,18 @@ export function EarlierData({ earlierData, guided = false }: { earlierData: NonN
             <Button type="button" size="sm" variant="ghost" disabled={keeping} onClick={() => setAsksFresh(true)}>
               Start fresh
             </Button>
-            <FreshConfirm
-              open={asksFresh}
-              onOpenChange={setAsksFresh}
-              onDone={(state) => {
-                setAsksFresh(false);
-                show(state);
-              }}
-            />
           </div>
         )}
+        {/* An open window stays when setup stops waiting: it can have the names of the rules that are still on. */}
+        <FreshConfirm
+          open={asksFresh}
+          setupWaits={setupWaits}
+          onOpenChange={setAsksFresh}
+          onDone={(state) => {
+            setAsksFresh(false);
+            show(state);
+          }}
+        />
       </div>
     </Card>
   );

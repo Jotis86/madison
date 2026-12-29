@@ -11,10 +11,13 @@ import type {
   DeletedChatRoutine,
   DeletedChatSession,
 } from '@madison/core/madison';
+import { isVideoType } from '@madison/chat-tools';
+import type { ChatModelChoice, ChatModelMenu } from '@madison/core/madison/providers/chat-models';
 import type { ModelProvider } from '@madison/core/madison/providers/providers';
 import type { SeenConflict, StagedConflict } from '@madison/core/madison/brain/store/chat-staged';
 import type { ConfirmedChangeRow } from '@madison/core/madison/chat/confirmed-changes';
 import type { StagedAdChange } from './ad-change-tree';
+import type { DraftFile } from './draft-files';
 import { leaveWhenSignedOut } from '@/libs/auth/signed-out';
 import { failedRequest } from '@/libs/failed-request';
 import { LONG_LIMIT_MS, timedFetch, type TimedInit } from '@/libs/timed-fetch';
@@ -27,6 +30,9 @@ const SESSIONS_LISTED = 100;
 export interface MessageDraft {
   text: string;
   images: File[];
+  /** The files that the person added, in their order. `images` has the pictures of them, and `stills` the stills of the videos. */
+  files?: DraftFile[];
+  stills?: File[];
 }
 
 /** A request the server refused, with the field it named (`param`) so a form can show the problem there. */
@@ -71,10 +77,21 @@ const withJson = (method: string, body: unknown): TimedInit => ({
 export const listSessions = (routineId?: string | null) =>
   getJson<ChatSessionsPage>(`${CHAT_API}/sessions?limit=${SESSIONS_LISTED}${routineId ? `&routineId=${routineId}` : ''}`);
 
-/** A chat given a title keeps it; one without is named after its first message. */
-export async function createSession({ title }: { title?: string } = {}): Promise<ChatSession> {
-  const response = await request('/sessions', withJson('POST', title ? { title } : {}));
+/** A chat given a title keeps it; one without is named after its first message. `choice`: the model it runs on; without it, the workspace's. */
+export async function createSession({ title, choice }: { title?: string; choice?: ChatModelChoice } = {}): Promise<ChatSession> {
+  const response = await request('/sessions', withJson('POST', { ...(title ? { title } : {}), ...(choice ? { choice } : {}) }));
   return ((await response.json()) as { session: ChatSession }).session;
+}
+
+const modelPath = (sessionId: string | null) => (sessionId ? `/sessions/${sessionId}/model` : '/model');
+
+/** The models that this chat can run on and the one it runs on; null: those of a new chat. */
+export const readChatModels = (sessionId: string | null) => getJson<ChatModelMenu>(`${CHAT_API}${modelPath(sessionId)}`);
+
+/** The model of this chat from its next message on; null: of this person's next new chats. */
+export async function chooseChatModel(sessionId: string | null, choice: ChatModelChoice): Promise<ChatModelMenu> {
+  const response = await request(modelPath(sessionId), withJson(sessionId ? 'POST' : 'PUT', choice));
+  return (await response.json()) as ChatModelMenu;
 }
 
 export async function renameSession({ sessionId, title }: { sessionId: string; title: string }): Promise<void> {
@@ -98,7 +115,18 @@ export async function purgeSession(sessionId: string): Promise<void> {
   await request(`/sessions/${sessionId}?permanent=true`, { method: 'DELETE' });
 }
 
-/** Text and image files go up in one multipart request. */
+/** The link that takes one file: the browser sends the file straight to Zernio's storage with it. */
+export async function startUpload(file: { name: string; type: string; size: number }): Promise<{ id: string; uploadUrl: string }> {
+  const response = await request('/uploads', { ...withJson('POST', file), next: 'Try again.' });
+  return (await response.json()) as { id: string; uploadUrl: string };
+}
+
+/** The file is there: a message can have it now. */
+export async function completeUpload(id: string): Promise<void> {
+  await request(`/uploads/${encodeURIComponent(id)}/complete`, { method: 'POST', next: 'Try again.' });
+}
+
+/** The text, the images that the chat keeps, and which files they are, in one multipart request. The files themselves are at Zernio. */
 export async function sendMessage({
   sessionId,
   messageId,
@@ -112,6 +140,12 @@ export async function sendMessage({
   form.set('messageId', messageId);
   form.set('text', draft.text);
   for (const image of draft.images) form.append('images', image);
+  for (const still of draft.stills ?? []) form.append('stills', still);
+  if (draft.files?.length)
+    form.set(
+      'files',
+      JSON.stringify(draft.files.map(({ upload, name, type, still }) => ({ upload, name, kept: !isVideoType(type) || still !== null }))),
+    );
   // Images on a slow line take long to go up.
   await request(`/sessions/${sessionId}/messages`, { method: 'POST', body: form, limitMs: LONG_LIMIT_MS });
 }

@@ -4,6 +4,7 @@
 // Every part of a path is made here from an id that is 24 lowercase hex characters, a small number and an extension that comes
 // from the bytes. No part of a path comes from a browser as it is, and a name in the folder is never followed as a link.
 
+import { CHAT_FILES_PER_MESSAGE } from '@madison/chat-tools'
 import {
   closeSync,
   constants,
@@ -22,12 +23,12 @@ import { sniffMediaType } from './images.ts'
 import { HttpError, invalid, notFound } from './types.ts'
 
 const ID = /^[0-9a-f]{24}$/
-const NAME = /^([0-9a-f]{24})-([0-4])\.(png|jpg|gif|webp)$/
+const NAME = /^([0-9a-f]{24})-(1?[0-9])\.(png|jpg|gif|webp)$/
 const EXTENSION: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' }
 const MEDIA_TYPE: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' }
 
-/** Most images of one message (the schema of the message says the same), so also the highest index. */
-const MAX_IMAGES_PER_MESSAGE = 5
+/** Most images of one message (the schema of the message says the same), so also the highest index. The stills of its videos count too. */
+export const MAX_IMAGES_PER_MESSAGE = CHAT_FILES_PER_MESSAGE
 /** Never read more than the limit of one image: a bigger file is not one of ours. */
 const MAX_FILE_BYTES = 4 * 1024 * 1024
 

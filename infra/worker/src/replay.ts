@@ -2,6 +2,7 @@
 // of its messages (rewind: no CLI goes back in its own session the same way), and after its CLI files were lost.
 
 import { readPlan, STANDS_FOR } from '@madison/chat-tools';
+import { type ChatFile, describeChatFiles } from '@madison/chat-tools';
 import { OWN_READS } from './steps.ts';
 import type { ChatEvent } from './store.ts';
 
@@ -113,19 +114,25 @@ function imagesOf(payload: Record<string, unknown>, again: OldImage[]): string {
     .join('\n');
 }
 
+/** The files that the person added to a message, with their addresses. */
+export const filesText = (payload: Record<string, unknown>, now: number): string =>
+  describeChatFiles(records(payload.files) as unknown as ChatFile[], now);
+
 /**
  * The messages, Madison's answers, what people answered on question and plan cards, and what Madison's own tools did (so nothing is made
  * a second time), with the ids of the ad changes that the chat staged. `again`: the images that the prompt has again, in its order. Null
  * when Madison said nothing yet.
  */
-export function earlierConversation(events: ChatEvent[], staged: string[] = [], again: OldImage[] = []): string | null {
+export function earlierConversation(events: ChatEvent[], staged: string[] = [], again: OldImage[] = [], now = Date.now()): string | null {
   const parts: string[] = [];
   const asked = new Map<unknown, string>();
   const held = new Map<unknown, string>();
   let spoke = false;
   for (const { type, payload } of events) {
     if (type === 'user.message') {
-      parts.push(`Person: ${[cut(String(payload.text ?? '')), imagesOf(payload, again)].filter(Boolean).join('\n')}`);
+      parts.push(
+        `Person: ${[cut(String(payload.text ?? '')), imagesOf(payload, again), filesText(payload, now)].filter(Boolean).join('\n')}`,
+      );
     } else if (type === 'assistant.message')
       for (const block of records(payload.content)) {
         if (block.type === 'text' && typeof block.text === 'string' && block.text.trim()) {

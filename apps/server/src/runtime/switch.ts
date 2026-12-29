@@ -11,6 +11,7 @@ import type { StoredSecret } from '../zernio-key.ts'
 import { codexFromEnv } from './codex-env.ts'
 import { type CodexKeys, storedCodexKeys } from './codex-keys.ts'
 import { geminiFromEnv } from './gemini-env.ts'
+import type { OpenRouterRuntime } from './openrouter.ts'
 
 type CodexRuntime = NonNullable<ReturnType<typeof codexFromEnv>>
 type GeminiRuntime = NonNullable<ReturnType<typeof geminiFromEnv>>
@@ -19,8 +20,9 @@ type GeminiRuntime = NonNullable<ReturnType<typeof geminiFromEnv>>
 export type RuntimeHost = {
   useCodex(codex: CodexRuntime | null): void
   useGemini(gemini: GeminiRuntime['host'] | null): void
+  useOpenRouter(openrouter: OpenRouterRuntime | null): void
   setNewRuntime(runtime: Provider): void
-  renewProcesses(): void
+  renewProcesses(runtime?: Provider): void
 }
 
 export type RuntimeSwitchOptions = {
@@ -35,11 +37,15 @@ export type RuntimeSwitchOptions = {
   endpoint: () => string | null
   /** The page's model of Gemini (GEMINI_MODEL wins in runtime/gemini-env.ts), read at each start of the CLI. */
   geminiModel?: () => string | null
+  /** Makes the runtime of OpenRouter (runtime/openrouter.ts); left out while its switch is off. */
+  openRouter?: () => OpenRouterRuntime
+  /** The model of OpenRouter for new work (runtime/openrouter-choice.ts). */
+  openRouterModel?: () => string
   /**
    * The check of Codex or Gemini before it first takes new work (main.ts: the MCP servers through its app-server or CLI). A
    * failure leaves new work where it was; the next choice of it checks again.
    */
-  check?: (provider: 'codex' | 'gemini') => Promise<void>
+  check?: (provider: Exclude<Provider, 'claude'>) => Promise<void>
   /** After new work went to another runtime (jobs.ts: the jobs that wait for a Claude login can run on it). */
   onRuntime?: (provider: Provider) => void
   /** After a typed Codex key came, changed or went (codex-login.ts: look at the sign-in again). */
@@ -48,7 +54,14 @@ export type RuntimeSwitchOptions = {
   waitMs?: number
   /** Tests: the time limit of a check. */
   checkMs?: number
+  /** Tests: a start that failed after this time is a slow one. */
+  slowMs?: number
 }
+
+/** A start that took longer before it failed: whoever waited for it may have left without an answer (app.ts waits a little longer). */
+const SLOW_START_MS = 30_000
+/** How long a slow start that failed is told, and not tried again. Longer than a routine takes to come back. */
+const FAILED_MS = 10 * 60_000
 
 /**
  * A check that takes longer fails: a CLI that never answers must not hold every later choice. Above Codex's own limit of one
@@ -63,11 +76,16 @@ export class RuntimeSwitch {
   codex: CodexRuntime | null = null
   codexKeys: CodexKeys | null = null
   gemini: GeminiRuntime | null = null
+  openrouter: OpenRouterRuntime | null = null
   private current: Provider = 'claude'
   /** The runtimes that passed their check: only these take new work. */
   private checked = new Set<Provider>(['claude'])
   private last: Promise<Provider> = Promise.resolve('claude')
   private queued = 0
+  /** The starts that ensure() waits for. */
+  private starting = new Map<Provider, Promise<void>>()
+  /** The slow starts of ensure() that failed, until `until`. A choice of the page and a changed key try again at once. */
+  private failed = new Map<Provider, { error: Error; until: number }>()
 
   constructor(opts: RuntimeSwitchOptions) {
     this.opts = opts
@@ -78,6 +96,7 @@ export class RuntimeSwitch {
     this.host = host
     if (this.codex) host.useCodex(this.codex)
     if (this.gemini) host.useGemini(this.gemini.host)
+    if (this.openrouter) host.useOpenRouter(this.openrouter)
     host.setNewRuntime(this.current)
   }
 
@@ -97,6 +116,7 @@ export class RuntimeSwitch {
    * provider of the settings) and to the log.
    */
   use(provider: Provider): Promise<Provider> {
+    this.failed.delete(provider)
     this.queued++
     const next = this.last
       .then(
@@ -113,9 +133,40 @@ export class RuntimeSwitch {
     return this.queued > 0
   }
 
-  private async useNow(provider: Provider): Promise<Provider> {
+  /**
+   * Starts and checks `provider` for a chat that runs on it, after the calls before this one. New work stays where it is. At once when it is
+   * up: a message then never waits for the check of another provider. Calls while it starts share that one start, so a program that hangs
+   * holds back a choice of the page for one check, not for one of each message. Not in `busy`: it is no choice of the page.
+   * A slow start that failed fails again at once for some minutes: the next message then hears it, and no check starts for each message.
+   */
+  ensure(provider: Provider): Promise<void> {
+    if (this.isUp(provider)) return Promise.resolve()
+    const going = this.starting.get(provider)
+    if (going) return going
+    const before = this.failed.get(provider)
+    if (before && Date.now() < before.until) return Promise.reject(before.error)
+    this.failed.delete(provider)
+    const asked = Date.now()
+    const next = this.last
+      .then(() => this.start(provider))
+      .catch((error: Error) => {
+        if (Date.now() - asked >= (this.opts.slowMs ?? SLOW_START_MS)) this.failed.set(provider, { error, until: Date.now() + FAILED_MS })
+        throw error
+      })
+      .finally(() => this.starting.delete(provider))
+    this.starting.set(provider, next)
+    this.last = next.then(
+      () => this.current,
+      () => this.current,
+    )
+    return next
+  }
+
+  /** Starts the runtime of `provider` the first time, and checks it. */
+  private async start(provider: Provider): Promise<void> {
     if (provider === 'codex') await this.startCodex()
     if (provider === 'gemini') await this.startGemini()
+    if (provider === 'openrouter') await this.startOpenRouter()
     if (provider !== 'claude' && !this.checked.has(provider)) {
       try {
         if (this.opts.check) await withinTime(this.opts.check(provider), this.opts.checkMs ?? CHECK_MS, `the check of ${provider}`)
@@ -128,12 +179,30 @@ export class RuntimeSwitch {
       this.checked.add(provider)
     }
     if (provider === 'codex' && this.codex) this.codex.server.opts.model = this.opts.codexModel()
+    if (provider === 'openrouter') this.openRouterModelChanged()
+  }
+
+  private async useNow(provider: Provider): Promise<Provider> {
+    await this.start(provider)
     const changed = this.current !== provider
     if (changed) this.opts.log(`provider: ${provider} runs new chats, jobs, titles and rule drafts; running chats keep theirs`)
     this.current = provider
     this.host?.setNewRuntime(provider)
     if (changed) this.opts.onRuntime?.(provider)
     return provider
+  }
+
+  /** New work on OpenRouter takes the model that passed its test. Its chats go on with it in a new process, from their next message. */
+  openRouterModelChanged(): void {
+    const model = this.opts.openRouterModel?.()
+    if (!this.openrouter || !model || this.openrouter.server.opts.model === model) return
+    this.openrouter.server.opts.model = model
+    this.host?.renewProcesses('openrouter')
+  }
+
+  /** Another key of OpenRouter, or none: its chats go on with it in a new process, from their next message. */
+  openRouterKeyChanged(): void {
+    this.host?.renewProcesses('openrouter')
   }
 
   /** A model choice changed: while Codex runs new work, its new threads take the model of Codex. Else nothing changes. */
@@ -169,8 +238,24 @@ export class RuntimeSwitch {
     this.host?.useGemini(gemini.host)
   }
 
+  private async startOpenRouter(): Promise<void> {
+    if (this.openrouter) return
+    const openrouter = this.opts.openRouter?.()
+    if (!openrouter) throw new Error('OpenRouter is not switched on (MADISON_OPENROUTER)')
+    // Before the first answer of its key: what the key changes can look at the runtime.
+    this.openrouter = openrouter
+    await openrouter.key?.start(this.opts.waitMs ?? 3_000)
+    this.host?.useOpenRouter(openrouter)
+  }
+
   /** Closes a started runtime that did not pass its check; its chats, if any, get the line that it does not run. */
-  private drop(provider: 'codex' | 'gemini'): void {
+  private drop(provider: Exclude<Provider, 'claude'>): void {
+    if (provider === 'openrouter' && this.openrouter) {
+      this.openrouter.key?.stop()
+      void this.openrouter.server.stop()
+      this.openrouter = null
+      this.host?.useOpenRouter(null)
+    }
     if (provider === 'codex' && this.codex) {
       this.codexKeys?.stop()
       void this.codex.server.stop()
@@ -189,15 +274,25 @@ export class RuntimeSwitch {
 
   /** Asks the web app for the typed Codex keys again now (POST /model-choice/changed). */
   askKeys(): Promise<boolean> {
+    this.failed.delete('codex')
     return this.codexKeys ? this.codexKeys.ask() : Promise.resolve(true)
   }
 
   /** Asks the web app for the typed Gemini key again now (POST /model-choice/changed). */
   askGeminiKey(): Promise<boolean> {
+    this.failed.delete('gemini')
     return this.gemini?.key ? this.gemini.key.ask() : Promise.resolve(true)
   }
 
+  /** Asks the web app for the key of OpenRouter again now (POST /model-choice/changed). */
+  askOpenRouterKey(): Promise<boolean> {
+    this.failed.delete('openrouter')
+    return this.openrouter?.key ? this.openrouter.key.ask() : Promise.resolve(true)
+  }
+
   stop(): void {
+    this.openrouter?.key?.stop()
+    void this.openrouter?.server.stop()
     this.codexKeys?.stop()
     this.gemini?.key?.stop()
     void this.codex?.server.stop()

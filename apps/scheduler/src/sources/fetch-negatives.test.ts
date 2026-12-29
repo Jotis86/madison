@@ -32,7 +32,7 @@ beforeEach(() => {
 });
 
 describe('fetchNegatives', () => {
-  it('reads campaign, ad group and every shared list negative in three queries, however many lists the account has', async () => {
+  it('reads campaign, ad group and every shared list negative, with the campaigns of each list, in four queries, however many lists the account has', async () => {
     rowsByResource.campaign_criterion = [{ campaign: { id: 111 }, campaignCriterion: { keyword: { text: 'jobs', matchType: 'PHRASE' } } }];
     rowsByResource.ad_group_criterion = [
       { campaign: { id: 111 }, adGroup: { id: 222 }, adGroupCriterion: { keyword: { text: 'bike repair', matchType: 'EXACT' } } },
@@ -41,15 +41,31 @@ describe('fetchNegatives', () => {
       { sharedSet: { id: '7' }, sharedCriterion: { keyword: { text: 'free bike', matchType: 'EXACT' } } },
       { sharedSet: { id: '9' }, sharedCriterion: { keyword: { text: 'free', matchType: 'PHRASE' } } },
     ];
+    rowsByResource.campaign_shared_set = [
+      { campaign: { id: '111' }, sharedSet: { id: '7' } },
+      { campaign: { id: '333' }, sharedSet: { id: '7' } },
+      { campaign: { id: 333 }, sharedSet: { id: 9 } },
+    ];
 
     expect(await fetchNegatives.fetch(context, {})).toEqual([
       { text: 'jobs', matchType: 'PHRASE', campaignId: '111', adGroupId: null },
       { text: 'bike repair', matchType: 'EXACT', campaignId: '111', adGroupId: '222' },
-      { text: 'free bike', matchType: 'EXACT', campaignId: null, adGroupId: null },
-      { text: 'free', matchType: 'PHRASE', campaignId: null, adGroupId: null },
+      { text: 'free bike', matchType: 'EXACT', campaignId: null, adGroupId: null, sharedWith: new Set(['111', '333']) },
+      { text: 'free', matchType: 'PHRASE', campaignId: null, adGroupId: null, sharedWith: new Set(['333']) },
     ]);
-    expect(queries).toHaveLength(3);
+    expect(queries).toHaveLength(4);
     expect(queries[1]).toContain('ad_group_criterion.negative = TRUE');
     expect(queries[2]).toContain("shared_set.type = 'NEGATIVE_KEYWORDS'");
+    expect(queries[3]).toContain("campaign_shared_set.status != 'REMOVED'");
+  });
+
+  it('leaves out a shared list that no campaign has: it blocks nothing', async () => {
+    rowsByResource.shared_criterion = [
+      { sharedSet: { id: '7' }, sharedCriterion: { keyword: { text: 'free bike', matchType: 'EXACT' } } },
+      { sharedSet: { id: '9' }, sharedCriterion: { keyword: { text: 'free', matchType: 'PHRASE' } } },
+    ];
+    rowsByResource.campaign_shared_set = [{ campaign: { id: '111' }, sharedSet: { id: '7' } }];
+
+    expect((await fetchNegatives.fetch(context, {})).map(({ text }) => text)).toEqual(['free bike']);
   });
 });

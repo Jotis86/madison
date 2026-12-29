@@ -14,6 +14,9 @@ export const KEY_ROW = { claude: 'anthropic-api-key', codex: 'openai-api-key', g
   string
 >;
 
+/** Also the key of OpenRouter, which only a self-hosted Madison has. */
+const KEY_ROWS: string[] = [...Object.values(KEY_ROW), 'openrouter-api-key'];
+
 /**
  * Whether this self-hosted Madison ever had a model: a key that is stored (also one that no longer opens), a chat, a review that came back, or a set-up whose step of the model was finished
  * (older versions had one). With such a sign a missing login was lost, and a person must hear of it. Without one nobody gave Madison a
@@ -26,7 +29,7 @@ export async function hadModel(getDb: () => MadisonDb, workspaceId: string): Pro
       db
         .select({ id: madisonSecrets.name })
         .from(madisonSecrets)
-        .where(and(eq(madisonSecrets.workspaceId, workspaceId), inArray(madisonSecrets.name, Object.values(KEY_ROW))))
+        .where(and(eq(madisonSecrets.workspaceId, workspaceId), inArray(madisonSecrets.name, KEY_ROWS)))
         .limit(1),
       db.select({ id: madisonChatSessions.id }).from(madisonChatSessions).where(eq(madisonChatSessions.workspaceId, workspaceId)).limit(1),
       db

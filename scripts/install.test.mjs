@@ -1192,7 +1192,7 @@ function missingPaths(dir) {
       if (/^\s*(\/\/|\*|\/\*|#)/.test(line)) continue;
       for (const [name] of line
         .replace(/\s\/\/ .*$/, '')
-        .matchAll(/(?<![\w/.-])(docs\/[\w/-]+\.md|scripts\/(?:setup|backup|restore|new-owner)\b)/g))
+        .matchAll(/(?<![\w/.-])(docs\/[\w/-]+\.md|scripts\/(?:setup|backup|restore|new-owner|stop-rules)\b)/g))
         named.add(name);
     }
   assert.ok(named.has('docs/user/claude-login.md') && named.has('scripts/setup'), [...named].join(' '));

@@ -19,6 +19,7 @@ const PEOPLE = {
 const LINK = `https://madison.example/?invite=${'T'.repeat(43)}`;
 
 const calls: { method: string; url: string; body?: unknown }[] = [];
+let membersChooseModel: boolean | undefined;
 function serve(you: 'owner' | 'member', ways?: Record<string, string[]>) {
   vi.stubGlobal(
     'fetch',
@@ -27,8 +28,9 @@ function serve(you: 'owner' | 'member', ways?: Record<string, string[]>) {
       calls.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : undefined });
       if (method === 'POST') return Response.json({ invite: { id: 'hash-2', email: 'ana@a.example' }, link: LINK }, { status: 201 });
       if (method === 'DELETE') return Response.json({});
+      if (method === 'PUT') return Response.json({ membersChooseModel: (membersChooseModel = JSON.parse(String(init!.body)).on) });
       const members = PEOPLE.members.map((member) => (ways ? { ...member, signedInWith: ways[member.userId] } : member));
-      return Response.json({ ...PEOPLE, members, you });
+      return Response.json({ ...PEOPLE, members, you, membersChooseModel });
     }),
   );
 }
@@ -41,6 +43,7 @@ const show = (props: { canInvite?: boolean } = {}) =>
 
 beforeEach(() => {
   calls.length = 0;
+  membersChooseModel = undefined;
   vi.stubGlobal('confirm', () => true);
 });
 afterEach(() => {
@@ -49,6 +52,28 @@ afterEach(() => {
 });
 
 describe('the Members panel', () => {
+  it('has the switch of the model for an owner alone, not in the set-up, and saves a press', async () => {
+    const theSwitch = () => screen.queryByRole('switch', { name: 'Members can choose the model' });
+    membersChooseModel = true;
+    serve('owner');
+    show();
+    expect((await screen.findByRole('switch', { name: 'Members can choose the model' })).getAttribute('aria-checked')).toBe('true');
+    await userEvent.click(theSwitch()!);
+    await waitFor(() => expect(theSwitch()!.getAttribute('aria-checked')).toBe('false'));
+    expect(calls.filter(({ method }) => method === 'PUT')).toEqual([
+      { method: 'PUT', url: '/api/settings/member-model', body: { on: false } },
+    ]);
+    cleanup();
+    show({ canInvite: false });
+    await screen.findByText('max@a.example');
+    expect(theSwitch()).toBeNull();
+    cleanup();
+    serve('member');
+    membersChooseModel = undefined;
+    show();
+    await screen.findByText('max@a.example');
+    expect(theSwitch()).toBeNull();
+  });
   it('says how each member has logged in, when the answer has it', async () => {
     serve('owner', { u1: ['google', 'zernio'], u2: [] });
     show();

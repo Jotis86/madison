@@ -22,8 +22,8 @@ export const GET = withApiErrors('chat/image', async (_req: Request, segment: Im
   const staff = await requireStaffApi();
   const { messageId, index } = await segment.params;
   const sessionId = await parseSessionId(segment as unknown as IdSegment);
-  // The agent's ids are 24 lowercase hex characters, and a message has at most five images.
-  if (!/^[0-9a-f]{24}$/.test(messageId) || !/^[0-4]$/.test(index)) throw imageNotFound();
+  // The agent's ids are 24 lowercase hex characters, and a message has at most twenty images.
+  if (!/^[0-9a-f]{24}$/.test(messageId) || !/^1?[0-9]$/.test(index)) throw imageNotFound();
   await requireChatSession({ workspaceId: staff.workspaceId, sessionId });
   const upstream = await agentBackend().openImage({ sessionId, messageId, index: Number(index) });
   const type = upstream.headers.get('Content-Type') ?? '';

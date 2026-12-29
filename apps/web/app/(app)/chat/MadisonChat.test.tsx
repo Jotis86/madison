@@ -9,6 +9,7 @@ import { ChatApiError } from './chat-api';
 import { applyEvent, emptyTranscript, type Transcript } from './transcript';
 import type { ChatState } from './chat-state';
 import type { MessageEdit } from './ChatThread';
+import type { ModelButtonProps } from './ModelButton';
 import type { Attention } from './conversation-attention';
 import type { MessageDraft } from './chat-api';
 
@@ -43,6 +44,7 @@ const h = vi.hoisted(() => ({
       onPlanMode?: unknown;
       onFollowUp?: unknown;
       sendNow: string | null;
+      model: ModelButtonProps;
     },
   },
   active: { current: '65f0000000000000000000ab' as string | null },
@@ -67,6 +69,18 @@ const h = vi.hoisted(() => ({
   sendMessage: vi.fn(),
   createSession: vi.fn(),
   rewindToMessage: vi.fn(),
+  draft: vi.fn(),
+  models: {
+    menu: undefined as
+      | { current: { provider: string; model: string | null } | null; chosen: boolean; groups: object[]; connectable: string[] }
+      | undefined,
+    failed: false,
+    refresh: vi.fn(async () => {}),
+    choose: vi.fn(async (_choice: object, _options?: object) => {}),
+    settled: vi.fn(async () => {}),
+    forNewChat: vi.fn(async (): Promise<object | undefined> => undefined),
+    adopt: vi.fn(),
+  },
 }));
 vi.mock('../setup/use-setup', () => ({ SETUP_KEY: ['setup'], useSetup: () => ({ data: h.setup }) }));
 vi.mock('../settings/CloudKeysNotice', () => ({ AskOwner: ({ to }: { to: string }) => <>Ask an owner to {to}.</> }));
@@ -77,6 +91,7 @@ vi.mock('../model-provider/ModelPanel', () => ({
   },
 }));
 vi.mock('./use-chat-session', () => ({ useChatSession: () => h.session.current }));
+vi.mock('./use-chat-models', () => ({ useChatModels: () => h.models }));
 vi.mock('./use-conversations', () => ({
   useConversations: () => ({
     conversations: h.listed.current,
@@ -86,7 +101,7 @@ vi.mock('./use-conversations', () => ({
     error: null,
     select: vi.fn(),
     refresh: vi.fn(async () => {}),
-    draft: vi.fn(),
+    draft: h.draft,
     adopt: vi.fn(),
     rename: vi.fn(),
     remove: vi.fn(),
@@ -199,6 +214,7 @@ beforeEach(() => {
   h.active.current = SESSION_ID;
   h.keys = undefined;
   h.setup = undefined;
+  h.models.menu = undefined;
   h.sendMessage.mockResolvedValue(undefined);
   h.session.current = { transcript: play([]), liveSince: 0, connection: 'live', error: null, assumeMode: vi.fn() };
 });
@@ -213,6 +229,64 @@ describe('MadisonChat in the cloud', () => {
       expect(h.thread.current.edit).not.toBeNull();
       cleanup();
     }
+  });
+});
+
+describe('MadisonChat and the model of the chat', () => {
+  const OPUS = { provider: 'claude', model: 'claude-opus-5-5' } as const;
+  const SONNET = { provider: 'claude', model: 'claude-sonnet-5-5' } as const;
+  const FLASH = { provider: 'gemini', model: 'gemini-3.8-flash' } as const;
+  beforeEach(() => {
+    h.models.menu = { current: OPUS, chosen: true, groups: [], connectable: ['codex'] };
+  });
+
+  it('starts a chat with the choice of the person, and its first message comes after it', async () => {
+    h.active.current = null;
+    h.models.forNewChat.mockResolvedValue(FLASH);
+    h.createSession.mockResolvedValue({ id: SESSION_ID });
+    show();
+    expect(h.composer.current.model).toMatchObject({ inChat: false, answered: null });
+    await act(async () => void (await h.composer.current.onSend({ text: 'Check spend', images: [] })));
+    expect(h.createSession).toHaveBeenCalledExactlyOnceWith({ title: undefined, choice: FLASH });
+    expect(h.models.adopt).toHaveBeenCalledExactlyOnceWith(SESSION_ID);
+    expect(h.sendMessage).toHaveBeenCalledOnce();
+  });
+
+  it('changes the open chat for a model of its provider, and starts a new one for another provider', async () => {
+    show();
+    await act(async () => h.composer.current.model.onChoose(SONNET));
+    expect(h.models.choose).toHaveBeenLastCalledWith(SONNET, { forNewChat: false });
+    expect(h.draft).not.toHaveBeenCalled();
+    await act(async () => h.composer.current.model.onChoose(FLASH));
+    expect(h.models.choose).toHaveBeenLastCalledWith(FLASH, { forNewChat: true });
+    expect(h.draft).toHaveBeenCalledOnce();
+  });
+
+  it('says why a choice was refused', async () => {
+    show();
+    h.models.choose.mockRejectedValueOnce(new Error('Madison cannot use this model now.'));
+    await act(async () => h.composer.current.model.onChoose(SONNET));
+    expect(screen.getByText('Madison cannot use this model now.')).toBeTruthy();
+  });
+
+  it('lets a member change the model that a chat chose and that does not work, and an owner not in Settings', async () => {
+    h.keys = { canChange: false, model: { provider: 'claude', model: null } };
+    const failed = [
+      stored(1, 'user.message', { messageId: '65f0000000000000000000cd', text: 'Hi', images: [], userEmail: 'staff@example.com' }),
+      stored(2, 'error', { code: 'cloud_notice', message: 'No such model.', kind: 'model', provider: 'claude' }),
+      stored(3, 'turn.completed', { status: 'error', result: null }),
+    ];
+    const rerender = show(true);
+    stream(failed);
+    rerender();
+    const fix = h.thread.current.fix as { label: string; onOpen?: () => void } | null;
+    expect(fix?.label).toBe('Change model');
+    expect(h.composer.current.model.open).toBe(false);
+    await act(async () => fix!.onOpen!());
+    expect(h.composer.current.model.open).toBe(true);
+    h.models.menu = { ...h.models.menu!, chosen: false };
+    rerender();
+    expect(h.thread.current.fix).toBeNull();
   });
 });
 
@@ -979,7 +1053,7 @@ describe('MadisonChat after a turn that failed', () => {
 describe('MadisonChat after the model is used up for today', () => {
   const FAILED_ID = '65f0000000000000000000cd';
   const LITE = { model: 'gemini-3.5-flash-lite', name: 'Gemini 3.5 Flash-Lite' };
-  const LINE = 'All chats now use Gemini 3.5 Flash-Lite. Change it in Settings.';
+  const LINE = 'The model of this workspace is now Gemini 3.5 Flash-Lite. Change it in Settings.';
   const failed = ({ between = [] as ChatEvent[], didNothing = true, otherModel = LITE as object | null } = {}) => [
     stored(1, 'user.message', { messageId: FAILED_ID, text: 'Check spend', images: [], userEmail: 'staff@example.com' }),
     ...between,
@@ -1011,6 +1085,18 @@ describe('MadisonChat after the model is used up for today', () => {
     expect(h.sendMessage.mock.calls.map(([call]) => call.draft.text)).toEqual(['Check spend']);
     expect(h.saveModel.mock.invocationCallOrder[0]).toBeLessThan(h.sendMessage.mock.invocationCallOrder[0]!);
     expect(h.thread.current.note).toEqual({ after: 9, message: LINE });
+  });
+
+  it('changes this chat alone when it has a model of its own', async () => {
+    h.models.menu = { current: { provider: 'gemini', model: 'gemini-3.8-flash' }, chosen: true, groups: [], connectable: [] };
+    h.keys = keys({ canChange: false, model: { provider: 'claude', model: null } });
+    const { fix } = open();
+    expect(fix!.label).toBe('Switch to Gemini 3.5 Flash-Lite');
+    await act(async () => fix!.onPress!());
+    expect(h.models.choose).toHaveBeenCalledExactlyOnceWith({ provider: 'gemini', model: LITE.model });
+    expect(h.saveModel).not.toHaveBeenCalled();
+    expect(h.sendMessage).toHaveBeenCalledOnce();
+    expect(h.thread.current.note).toBeNull();
   });
 
   it('has the button only when the page is connected, so that a press always sends the message', () => {
@@ -1085,7 +1171,7 @@ describe('MadisonChat after the model is used up for today', () => {
     expect(fix!.label).toBe('Switch to Gemini 3.8 Flash');
     await act(async () => fix!.onPress!());
     expect(h.saveModel).toHaveBeenCalledExactlyOnceWith({ provider: 'gemini', model: null });
-    expect(h.thread.current.note?.message).toBe('All chats now use Gemini 3.8 Flash. Change it in Settings.');
+    expect(h.thread.current.note?.message).toBe('The model of this workspace is now Gemini 3.8 Flash. Change it in Settings.');
     cleanup();
     // It runs on the default already.
     expect(open(failed({ otherModel })).fix).toBeNull();

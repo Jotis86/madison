@@ -20,6 +20,7 @@ import { MADISON_PLATFORM_LABELS } from '../platform';
 import { chooseAdAccount, DoInZernioFirst, forgetAdAccount, makeUsualAlerts, startConnect, ZernioChanged } from './connect-api';
 import { followAdAccounts } from './follow-ad-accounts';
 import { browserInstead } from './in-app-browser';
+import { loginOpens, loginOpensNoMore } from './login-opens';
 import { forgetNewLogin, newLoginOf, notePicker } from './new-login';
 import { rememberLogin } from './started-login';
 
@@ -109,11 +110,12 @@ export function useConnectAds({
     const back = (event: PageTransitionEvent) => {
       if (!event.persisted) return;
       starts.current = false;
+      loginOpensNoMore(platform);
       setStep((now) => (now.kind === 'opening' ? { kind: 'idle' } : now));
     };
     window.addEventListener('pageshow', back);
     return () => window.removeEventListener('pageshow', back);
-  }, []);
+  }, [platform]);
 
   const label = MADISON_PLATFORM_LABELS[platform];
   /** The number of the last look at the list of ad accounts. */
@@ -146,14 +148,17 @@ export function useConnectAds({
       return;
     }
     starts.current = true;
+    loginOpens(platform);
     setProblem(null);
     setStep({ kind: 'opening' });
     try {
       const { url, state } = await startConnect(platform, from, again || hasLogin);
       rememberLogin({ state, platform, again, hasLogin });
+      loginOpens(platform, LEAVES_MS);
       window.location.assign(url);
     } catch (error) {
       starts.current = false;
+      loginOpensNoMore(platform);
       setStep({ kind: 'idle' });
       const page = error instanceof DoInZernioFirst ? error.page : undefined;
       setProblem({ text: reasonOf(error), retry: () => void connect(again, here), overWith: 'login', page });

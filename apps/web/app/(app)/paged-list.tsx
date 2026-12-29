@@ -116,9 +116,19 @@ class RefusedError extends Error {
 }
 
 /** `limitMs` and `next`: a time limit of its own, and what the person does when it passes (libs/timed-fetch.ts). */
-export async function postJson<T = void>(url: string, body: unknown, limit: { limitMs?: number; next?: string } = {}): Promise<T> {
+export const postJson = <T = void,>(url: string, body: unknown, limit: { limitMs?: number; next?: string } = {}): Promise<T> =>
+  sendJson<T>('POST', url, body, limit);
+
+export const putJson = <T = void,>(url: string, body: unknown): Promise<T> => sendJson<T>('PUT', url, body);
+
+async function sendJson<T>(
+  method: 'POST' | 'PUT',
+  url: string,
+  body: unknown,
+  limit: { limitMs?: number; next?: string } = {},
+): Promise<T> {
   const response = await timedFetch(url, {
-    method: 'POST',
+    method,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
     ...limit,

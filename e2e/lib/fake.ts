@@ -83,6 +83,8 @@ export interface Scenario {
   refuseNextWrite?: { message: string; code?: string; param?: string | null; issues?: { path: string; message: string }[] } | null;
   /** The next that many `POST /api/v1/ads/rules` (a rule of Madison that it makes) are refused with a 400. */
   refuseRuleCreates?: number;
+  /** The storage refuses the first upload of the file with this name. */
+  uploadFails?: string | null;
 }
 
 export const fake = {

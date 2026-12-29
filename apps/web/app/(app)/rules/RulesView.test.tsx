@@ -1189,6 +1189,7 @@ describe('a rule that changes ads', () => {
     const dialog = within(await screen.findByRole('dialog'));
     expect(await dialog.findByText('No person approves each change')).toBeTruthy();
     for (const text of [
+      /It runs in Zernio, also when Madison is off\.$/,
       /Raises the daily budget by 20%, stopping at 80/,
       /At most 3 changes a day in total, and 1 day between/,
       '1 of 3 match: Brand.',

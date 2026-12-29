@@ -85,7 +85,7 @@ export CERT="$WORK/server.pem" KEY="$WORK/server-key.pem"
 HOST="$GOOGLE_AT" HEALTH_PORT=8080 nohup node .github/fake-google/server.mjs > "$WORK/logs/fake-google.log" 2>&1 &
 HOST="$INTERNET_AT" R2_LOCAL="$BETTER_AUTH_URL" nohup node .github/fake-internet/server.mjs > "$WORK/logs/fake-internet.log" 2>&1 &
 PORT=4020 CLOUD=1 nohup node .github/fake-model/server.mjs > "$WORK/logs/fake-model.log" 2>&1 &
-PORT=4010 HOST=127.0.0.1 KEY="$FAKE_ZERNIO_KEY" nohup node .github/fake-zernio/server.mjs > "$WORK/logs/fake-zernio.log" 2>&1 &
+PORT=4010 HOST=127.0.0.1 KEY="$FAKE_ZERNIO_KEY" STORAGE_URL=https://storage.example.com nohup node .github/fake-zernio/server.mjs > "$WORK/logs/fake-zernio.log" 2>&1 &
 
 # Each must answer before the Workers start: a fake that could not take its port would show much later, as a login or a chat that hangs.
 fake_answers() { # <log> <curl arguments>

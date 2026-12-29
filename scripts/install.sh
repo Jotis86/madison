@@ -33,7 +33,7 @@ REPO=zernio-dev/madison
 MARKER=.madison-release
 # What an install takes from the archive: these files, and everything under these folders. `--list-files` prints them, and
 # scripts/release/release-assets makes the archive from the same list.
-FILES='compose.yaml .env.example LICENSE NOTICE scripts/setup scripts/backup scripts/restore scripts/backup-lib.sh scripts/backup_files.py scripts/new-owner scripts/new-owner.sql'
+FILES='compose.yaml .env.example LICENSE NOTICE scripts/setup scripts/backup scripts/restore scripts/backup-lib.sh scripts/backup_files.py scripts/new-owner scripts/new-owner.sql scripts/stop-rules'
 FOLDERS='examples/company defaults docs/user'
 # Without these the archive is not a Madison release.
 REQUIRED='compose.yaml scripts/setup examples/company/madison.yaml'
@@ -200,7 +200,7 @@ provider_now() {
 
 # The model provider of this run is codex or gemini: no Claude login is needed then.
 other_provider() {
-  case $(provider_now) in codex | gemini) return 0 ;; esac
+  case $(provider_now) in codex | gemini | openrouter) return 0 ;; esac
   return 1
 }
 
@@ -573,7 +573,7 @@ sign_in() {
   # is the one setup wrote in .env (a value there wins over --provider on a second run), else the one asked for.
   now_provider=$(provider_now)
   case $now_provider in
-    codex | gemini) say "Model provider: $now_provider. No Claude login is needed; setup said what it still needs." ;;
+    codex | gemini | openrouter) say "Model provider: $now_provider. No Claude login is needed; setup said what it still needs." ;;
     *) claude_line ;;
   esac
 }
@@ -666,7 +666,7 @@ main() {
   # Setup decides which provider key counts (only the chosen provider's): it gets them as they are, and no other program does.
   OPENAI_FROM_ENV=${OPENAI_API_KEY:-}
   GEMINI_FROM_ENV=${GEMINI_API_KEY:-}
-  unset OPENAI_API_KEY GEMINI_API_KEY
+  unset OPENAI_API_KEY GEMINI_API_KEY OPENROUTER_API_KEY
 
   need_tools
   # The questions of setup come from the terminal, because the input of this script is the script.

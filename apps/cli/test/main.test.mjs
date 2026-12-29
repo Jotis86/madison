@@ -455,6 +455,115 @@ test('start, stop and uninstall run Docker Compose in the folder, never in a way
   assert.match(text(c), /docker volume rm madison_postgres/)
 })
 
+const downs = (c) => c.calls().filter((call) => call.startsWith('compose down')).length
+
+test('uninstall settles the rules in Zernio first, and removes nothing when that says no', async (t) => {
+  const c = computer(t)
+  assert.equal(await main(base(c, ['--yes', '--company', 'Acme Co']), c.ctx), 0)
+  for (const [options, given] of [
+    [[], []],
+    [
+      ['--rules', 'pause-automatic', '--yes'],
+      ['--rules', 'pause-automatic', '--no-questions'],
+    ],
+    [
+      ['--rules', 'keep'],
+      ['--rules', 'keep'],
+    ],
+  ])
+    for (const code of [1, 0]) {
+      const asked = []
+      const before = downs(c)
+      const show = (cmd, args, more) => (args[0] === 'scripts/stop-rules' ? (asked.push(args.slice(1)), code) : c.ctx.show(cmd, args, more))
+      assert.equal(await main(['uninstall', '--dir', c.dir, ...options], { ...c.ctx, show }), code)
+      assert.deepEqual(asked, [given])
+      assert.equal(downs(c) - before, code === 0 ? 1 : 0)
+    }
+})
+
+test('uninstall of a version that cannot read the rules: the person cancels or goes on, and a script needs --rules keep', async (t) => {
+  const c = computer(t)
+  assert.equal(await main(base(c, ['--yes', '--company', 'Acme Co']), c.ctx), 0)
+  rmSync(join(c.dir, 'scripts/stop-rules'))
+  const uninstall = async ({ options = [], terminal = true, answer = null }) => {
+    c.said.length = 0
+    const before = downs(c)
+    const ask = async () => (answer === null ? assert.fail('it asks nobody') : answer)
+    const code = await main(['uninstall', '--dir', c.dir, ...options], { ...c.ctx, terminal: () => terminal, ask })
+    assert.match(
+      text(c),
+      /cannot read your rules\. Update first, or turn them off in Zernio: https:\/\/zernio\.com\/dashboard\/automations/,
+    )
+    assert.equal(downs(c) - before, code === 0 ? 1 : 0)
+    return code
+  }
+  for (const answer of ['', '1', 'yes']) assert.equal(await uninstall({ answer }), 1, answer)
+  assert.match(text(c), /Cancelled\. Nothing was stopped or deleted\./)
+  assert.equal(await uninstall({ answer: '2' }), 0)
+  for (const options of [[], ['--rules', 'pause-automatic']]) assert.equal(await uninstall({ options, terminal: false }), 1)
+  assert.match(text(c), /add --rules keep/)
+  assert.equal(await uninstall({ options: ['--yes'] }), 1)
+  assert.equal(await uninstall({ options: ['--rules', 'keep'], terminal: false }), 0)
+})
+
+test('--fresh in the folder of an older version speaks of the rules before its setup starts', async (t) => {
+  const c = computer(t)
+  assert.equal(await main(base(c, ['--yes', '--company', 'Acme Co']), c.ctx), 0)
+  const fresh = async (answer, terminal = true) => {
+    c.said.length = 0
+    const setups = []
+    const show = (cmd, args) => (setups.push(args.join(' ')), 0)
+    const more = { terminal: () => terminal, ask: async () => answer ?? assert.fail('it asks nobody'), show }
+    const code = await main(base(c, ['--fresh', '--terminal']), { ...c.ctx, ...more })
+    return { code, setups: setups.filter((args) => args.startsWith('scripts/setup')) }
+  }
+  // The setup of this version asks by itself.
+  assert.equal((await fresh(null)).setups.length, 1)
+  rmSync(join(c.dir, 'scripts/stop-rules'))
+  assert.deepEqual(await fresh(''), { code: 1, setups: [] })
+  assert.match(text(c), /cannot read your rules/)
+  assert.equal((await fresh('2')).setups.length, 1)
+  // With no terminal the setup itself refuses, and says why.
+  assert.equal((await fresh(null, false)).setups.length, 1)
+  assert.doesNotMatch(text(c), /--rules/)
+})
+
+test('stop says in one line that rules go on in Zernio, and stops also when nobody can say it', async (t) => {
+  const c = computer(t)
+  assert.equal(await main(base(c, ['--yes', '--company', 'Acme Co']), c.ctx), 0)
+  const line = '2 rules change your ads without asking, and go on in Zernio.'
+  for (const [answer, said] of [
+    [{ status: 0, stdout: `${line}\n` }, [line]],
+    [{ status: 0, stdout: '' }, []],
+    [{ status: 1, stdout: 'some fault' }, []],
+    // The time was over.
+    [{ status: null, stdout: null }, []],
+  ]) {
+    c.said.length = 0
+    const limits = []
+    const run = (cmd, args, more) =>
+      args.at(-1) === 'brief' ? (limits.push(more.timeout, more.killSignal), answer) : c.ctx.run(cmd, args, more)
+    const before = c.calls().filter((call) => call === 'compose stop').length
+    assert.equal(await main(['stop', '--dir', c.dir], { ...c.ctx, run }), 0)
+    assert.deepEqual(c.said, said)
+    assert.deepEqual(limits, [10_000, 'SIGKILL'])
+    assert.equal(c.calls().filter((call) => call === 'compose stop').length, before + 1)
+  }
+})
+
+test('uninstall gives no key of the shell to scripts/stop-rules', async (t) => {
+  const c = computer(t)
+  assert.equal(await main(base(c, ['--yes', '--company', 'Acme Co']), c.ctx), 0)
+  const seen = join(c.root, 'seen')
+  writeFileSync(
+    join(c.dir, 'scripts/stop-rules'),
+    `echo "$* \${ANTHROPIC_API_KEY:-none} \${ZERNIO_API_KEY:-none} \${CLAUDE_CODE_OAUTH_TOKEN:-none}" > '${seen}'\nexit 1\n`,
+  )
+  Object.assign(c.ctx.env, { ANTHROPIC_API_KEY: API_KEY, ZERNIO_API_KEY: KEY, CLAUDE_CODE_OAUTH_TOKEN: TOKEN })
+  assert.equal(await main(['uninstall', '--dir', c.dir, '--rules', 'pause-automatic'], c.ctx), 1)
+  assert.equal(readFileSync(seen, 'utf8'), '--rules pause-automatic none none none\n')
+})
+
 test('start goes on without the Claude login of the page when only all of it together does not start', async (t) => {
   const c = computer(t)
   assert.equal(await main(base(c, ['--yes', '--company', 'Acme Co']), c.ctx), 0)

@@ -82,6 +82,11 @@ const overApp = () => (
 const leftFor = () => [...h.router.push.mock.calls, ...h.router.replace.mock.calls, ...h.load.mock.calls].map(([href]) => href);
 const skipCookie = () => document.cookie.includes('madison-setup-skip=1');
 const open = (view = page(), client = new QueryClient()) => render(<QueryClientProvider client={client}>{view}</QueryClientProvider>);
+/** The person comes back into the window, and the look that this starts has ended. */
+const comeBack = async () => {
+  fireEvent.focus(window);
+  await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+};
 
 beforeEach(() => {
   // The step is in the address: each test starts with none.
@@ -107,7 +112,8 @@ describe('the data of an earlier Madison', () => {
   it('says it was kept; "Start fresh" asks in a modal for the typed word, names what goes, and only then sends the choice', async () => {
     let state: SetupAnswer['earlierData'] = { setupWaits: true, choice: null };
     fetchMock.mockImplementation(async (url, init) => {
-      if (String(url).endsWith('/api/setup/earlier-data') && init?.method === 'POST') {
+      if (String(url).endsWith('/api/setup/earlier-data')) {
+        if (init?.method !== 'POST') return Response.json({ state: 'never-connected' });
         state = { setupWaits: true, choice: 'fresh' };
         return Response.json({ earlierData: state });
       }
@@ -118,14 +124,17 @@ describe('the data of an earlier Madison', () => {
     expect(card.textContent).toContain('kept it');
     fireEvent.click(within(card).getByRole('button', { name: 'Start fresh' }));
     const modal = screen.getByRole('dialog', { name: 'Delete the earlier data?' });
-    expect(modal.textContent).toContain('the database (the chats, reports, rules and findings');
+    expect(modal.textContent).toContain('the database (the chats, reports and findings');
     expect(modal.textContent).toContain('Your company folder and the settings file (.env) stay');
+    expect(within(modal).getByText(/^This deletes for good the database/).className).toContain('text-left');
     const go = within(modal).getByRole('button', { name: 'Delete' }) as HTMLButtonElement;
     expect(go.disabled).toBe(true);
     fireEvent.change(within(modal).getByLabelText('Type delete to confirm'), { target: { value: 'yes' } });
     expect(go.disabled).toBe(true);
     expect(fresh()).toHaveLength(0);
     fireEvent.change(within(modal).getByLabelText('Type delete to confirm'), { target: { value: 'delete' } });
+    await vi.waitFor(() => expect(go.disabled).toBe(false));
+    expect(within(modal).queryByRole('radio')).toBeNull();
     fireEvent.click(go);
     expect(await within(card).findByRole('status')).toBeTruthy();
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -136,7 +145,8 @@ describe('the data of an earlier Madison', () => {
   it('the modal: Cancel, the X and Escape close it and send nothing; a refusal shows in it, and Delete works again', async () => {
     let refuse = true;
     fetchMock.mockImplementation(async (url, init) => {
-      if (String(url).endsWith('/api/setup/earlier-data') && init?.method === 'POST') {
+      if (String(url).endsWith('/api/setup/earlier-data')) {
+        if (init?.method !== 'POST') return Response.json({ state: 'read', on: 2, automatic: 0, complete: true, readOnly: false });
         if (refuse) return Response.json({ error: 'Setup does not wait any more.' }, { status: 409 });
         return Response.json({ earlierData: { setupWaits: true, choice: 'fresh' } });
       }
@@ -159,6 +169,7 @@ describe('the data of an earlier Madison', () => {
     start();
     const modal = screen.getByRole('dialog');
     fireEvent.change(within(modal).getByLabelText('Type delete to confirm'), { target: { value: 'delete' } });
+    await vi.waitFor(() => expect((within(modal).getByRole('button', { name: 'Delete' }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(within(modal).getByRole('button', { name: 'Delete' }));
     expect(await within(modal).findByText('Setup does not wait any more.')).toBeTruthy();
     expect(screen.getByRole('dialog')).toBe(modal);
@@ -192,6 +203,33 @@ describe('the data of an earlier Madison', () => {
     const card = await screen.findByRole('group', { name: 'Earlier data' });
     expect(within(card).queryByRole('button', { name: 'Start fresh' })).toBeNull();
     expect(within(card).getByText('scripts/setup --fresh').tagName).toBe('CODE');
+  });
+  it('when setup stops waiting under the open window: the names of the rules that are still on stay there', async () => {
+    let setupWaits = true;
+    fetchMock.mockImplementation(async (url) => {
+      const path = String(url);
+      if (path.endsWith('/api/setup/earlier-data'))
+        return Response.json({ state: 'read', on: 2, automatic: 2, complete: true, readOnly: false });
+      if (path.endsWith('/api/rules/stop-automatic')) return Response.json({ stopped: ['Night stop'], failed: ['Budget'], unsure: null });
+      return Response.json(setup({ earlierData: { setupWaits, choice: null } }));
+    });
+    const client = new QueryClient();
+    open(page(), client);
+    fireEvent.click(await screen.findByRole('button', { name: 'Start fresh' }));
+    const modal = screen.getByRole('dialog');
+    fireEvent.change(within(modal).getByLabelText('Type delete to confirm'), { target: { value: 'delete' } });
+    await vi.waitFor(() => expect((within(modal).getByRole('button', { name: 'Delete' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(within(modal).getByRole('button', { name: 'Delete' }));
+    expect((await within(modal).findByRole('alert')).textContent).toContain('Budget');
+    setupWaits = false;
+    await act(() => client.refetchQueries({ queryKey: SETUP_KEY }));
+    expect(await screen.findByText('scripts/setup --fresh')).toBeTruthy();
+    expect(within(modal).getByText(/Turned off 1 automatic rule\./).textContent).toContain('Budget');
+    // Only setup deletes: a press now would turn rules off for nothing.
+    expect(within(modal).getByText('The set-up in your terminal does not wait any more, so nothing was deleted.')).toBeTruthy();
+    expect((within(modal).getByRole('button', { name: 'Delete' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(within(modal).queryByRole('radio')).toBeNull();
+    expect(fresh()).toHaveLength(0);
   });
   it('shows over the open app too, for a Madison that was set up before', async () => {
     answer(setup({ earlierData: { setupWaits: true, choice: null } }));
@@ -684,17 +722,157 @@ describe('the address of the connect step, opened in another browser (/setup?ste
 });
 
 describe('a set-up that another window can finish', () => {
-  it('asks the server for its frame when the person comes back, only until it is finished', async () => {
+  it('asks the server for its frame when the person comes back and it is finished, only until this page has that frame', async () => {
     answer(setup());
     const { unmount } = open(page({ firstRun: true }));
     await screen.findByRole('heading', { name: 'Set up Madison' });
-    h.router.refresh.mockClear();
-    fireEvent.focus(window);
+    await comeBack();
+    expect(h.router.refresh).not.toHaveBeenCalled();
+    answer(setup({ finished: true }));
+    await comeBack();
     expect(h.router.refresh).toHaveBeenCalledTimes(1);
     unmount();
     open(page({ firstRun: false }));
-    fireEvent.focus(window);
+    await comeBack();
     expect(h.router.refresh).toHaveBeenCalledTimes(1);
+  });
+  it('asks for no frame after a look that failed, or that ended after the page was gone', async () => {
+    answer(setup());
+    const { unmount } = open(page({ firstRun: true }));
+    await screen.findByRole('heading', { name: 'Set up Madison' });
+    answer({ error: 'no database' }, 500);
+    await comeBack();
+    let end = (_: Response) => {};
+    fetchMock.mockImplementation(() => new Promise((resolve) => (end = resolve)));
+    fireEvent.focus(window);
+    unmount();
+    end(Response.json(setup({ finished: true })));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(h.router.refresh).not.toHaveBeenCalled();
+  });
+});
+
+describe.each([
+  ['Google Ads', 'google'],
+  ['Meta Ads', 'meta'],
+] as const)('while the login of %s opens', (label, platform) => {
+  const assign = vi.fn();
+  let start: () => Response | Promise<Response>;
+  const opens = () => Response.json({ url: 'https://login.example/start', state: 'a'.repeat(32) });
+  const press = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }));
+  const comesFromMemory = () => act(async () => void window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+  /** The set-up was finished in another window, so each time that the person comes back asks for the new frame. */
+  const show = async () => {
+    const none = { state: 'missing', customerId: null, name: null } as const;
+    const seen = setup({ finished: true, complete: false, ads: [ads('google', none), ads('meta', none)] });
+    fetchMock.mockImplementation(async (url) => (String(url).endsWith('/api/setup/connect') ? start() : Response.json(seen)));
+    const { location } = window;
+    const read = (_: object, key: string) => (key === 'assign' ? assign : location[key as keyof Location]);
+    vi.stubGlobal('location', new Proxy({}, { get: read }));
+    open();
+    await screen.findByRole('button', { name: `Connect ${label}` });
+  };
+  const refreshes = async () => {
+    h.router.refresh.mockClear();
+    await comeBack();
+    return h.router.refresh.mock.calls.length;
+  };
+  beforeEach(() => {
+    localStorage.clear();
+    assign.mockReset();
+    start = opens;
+  });
+  // A login that still opens would hold the next test too.
+  afterEach(comesFromMemory);
+
+  it('asks for no frame from the press on: before the start has its answer, and on the way to the login page', async () => {
+    let end = (_: Response) => {};
+    start = () => new Promise((resolve) => (end = resolve));
+    await show();
+    expect(await refreshes()).toBe(1);
+    press(`Connect ${label}`);
+    expect(await refreshes()).toBe(0);
+    await act(async () => end(opens()));
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledOnce());
+    expect(await refreshes()).toBe(0);
+    cleanup();
+    await show();
+    expect(await refreshes()).toBe(0);
+  });
+  it('asks for none either when the person came back just before the press, and the look ends after it', async () => {
+    await show();
+    const seen = fetchMock.getMockImplementation()!;
+    let end = () => {};
+    fetchMock.mockImplementation(async (url, init) => {
+      if (url === '/api/setup') await new Promise<void>((resolve) => (end = resolve));
+      return seen(url, init);
+    });
+    h.router.refresh.mockClear();
+    fireEvent.focus(window);
+    press(`Connect ${label}`);
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledOnce());
+    end();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(h.router.refresh).not.toHaveBeenCalled();
+  });
+  it('asks again after Back, when the browser shows the page from its memory', async () => {
+    await show();
+    press(`Connect ${label}`);
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledOnce());
+    await act(async () => void window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: false })));
+    expect(await refreshes()).toBe(0);
+    await comesFromMemory();
+    expect(await refreshes()).toBe(1);
+  });
+  it.each([
+    ['the start failed', { error: 'Zernio did not answer' }, 502],
+    [
+      'the person has something to do in Zernio first',
+      { error: 'Zernio needs a card check first.', details: { zernioPage: 'cardCheck' } },
+      409,
+    ],
+  ])('asks again when %s', async (_, body, status) => {
+    start = () => Response.json(body, { status });
+    await show();
+    press(`Connect ${label}`);
+    await screen.findByText(new RegExp(body.error));
+    expect(assign).not.toHaveBeenCalled();
+    expect(await refreshes()).toBe(1);
+  });
+  it('asks again when the login page did not open, and not before', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await show();
+    press(`Connect ${label}`);
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledOnce());
+    await act(() => vi.advanceTimersByTimeAsync(25_000));
+    expect(await refreshes()).toBe(0);
+    await act(() => vi.advanceTimersByTimeAsync(6000));
+    expect(screen.getByRole('alert').textContent).toContain(`The ${label} login did not open.`);
+    expect(await refreshes()).toBe(1);
+  });
+  it('asks as before in the browser inside another app, where no login starts', async () => {
+    const inApp =
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/22B83 Instagram 361.0';
+    const agent = vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(inApp);
+    await show();
+    press(`Connect ${label}`);
+    await screen.findByText(`Open Madison in Safari to connect ${label}.`);
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/api/setup/connect'))).toHaveLength(0);
+    expect(await refreshes()).toBe(1);
+    agent.mockRestore();
+  });
+  it('a start of the other platform that failed does not end the wait of this one', async () => {
+    const other = platform === 'google' ? 'Meta Ads' : 'Google Ads';
+    let fail = (_: Response) => {};
+    start = () => new Promise((resolve) => (fail = resolve));
+    await show();
+    press(`Connect ${other}`);
+    start = opens;
+    press(`Connect ${label}`);
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledOnce());
+    await act(async () => fail(Response.json({ error: 'Zernio did not answer' }, { status: 502 })));
+    await screen.findByText(/Zernio did not answer/);
+    expect(await refreshes()).toBe(0);
   });
 });
 

@@ -26,6 +26,8 @@ export type TurnResult = {
   error: string | null
   /** `error` is Madison's own words for the person (a key that is missing), not a provider's or a program's. */
   ownWords?: boolean
+  /** The chat does not go on at all: `error` says so, and nothing is said of a message that was edited. */
+  chatOver?: boolean
   numTurns: number
   durationMs: number
   /** What the process spent so far, in total: Claude Code reports a running total per process. */
@@ -78,6 +80,8 @@ export interface AgentProcess extends AsyncIterable<AgentEvent[]> {
   setPermissionMode(mode: string): Promise<void>
   /** The MCP servers the process has, with their status. */
   mcpServerStatus(): Promise<{ name: string; status: string }[]>
+  /** It did not open its conversation now, and never will: a new process can. The answer to a message says it (runtime/codex.ts). */
+  unopened?(): boolean
   /** Ends the input and the process. */
   close(): void
 }

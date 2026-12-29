@@ -5,6 +5,7 @@ import { logger } from '@madison/core/logger';
 import { getDb } from '@madison/core/db';
 import { agentBackend, createChatSession, replaceBrainRun, saveBrainRun, sendChatMessage } from '@madison/core/madison';
 import { deleteChatSession } from '@madison/core/madison/repositories/chat.repository';
+import { PROVIDER_LABELS } from '@madison/core/madison/providers/providers';
 import { requireModel } from '@madison/core/madison/services/require-model';
 import { hasModel, loginNeeded } from '@madison/core/madison/setup/contract';
 import { MODEL_NEEDED } from '@madison/core/madison/setup/model-needed';
@@ -45,7 +46,7 @@ export async function startBrainBuild(
       message: 'Madison could not read which model it has, so the build did not start. Try again.',
     });
   if (needed) {
-    const name = model?.runtime === 'codex' ? 'OpenAI (Codex)' : model?.runtime === 'gemini' ? 'Gemini' : 'Claude';
+    const name = model?.runtime === 'codex' ? 'OpenAI (Codex)' : PROVIDER_LABELS[model?.runtime ?? 'claude'];
     throw new ApiError({
       code: ErrorCodes.INVALID_RESOURCE_STATE,
       status: 409,

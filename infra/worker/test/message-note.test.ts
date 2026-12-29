@@ -221,3 +221,24 @@ for (const kept of [true, false])
     assert.equal((await send(noteWith(DONE))).includes(DONE), !kept);
     assert.equal(await send(noteWith(DONE)), 'And now?');
   });
+
+test('after a change of the model the agent hears an end again only in a new session', async () => {
+  const h = harness();
+  h.container.programs = Array.from({ length: 4 }, () => answers);
+  const send = talk(h);
+  const choose = (model: string) =>
+    assert.deepEqual(h.workspace.setChatModel({ chatId: 'chat-1', provider: 'claude', model }), { ok: true });
+  const last = () => h.container.execs.filter(({ argv }) => argv[0] === 'claude').at(-1)!.argv;
+  await send(noteWith(DONE));
+  // The other model goes on in the same session, which has the note.
+  choose('claude-other');
+  assert.equal(await send(noteWith(DONE)), 'And now?');
+  assert.ok(last().includes('claude-other') && last().includes('--resume'));
+  // The session is lost with this turn: the next model starts a new one.
+  h.backups.failBackup = true;
+  await send(null);
+  h.backups.failBackup = false;
+  choose('claude-third');
+  assert.ok((await send(noteWith(DONE))).includes(noteWith(DONE)));
+  assert.ok(last().includes('claude-third') && !last().includes('--resume'));
+});

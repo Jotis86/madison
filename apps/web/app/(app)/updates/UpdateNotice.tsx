@@ -33,7 +33,7 @@ function Command({ command }: { command: string }) {
     );
   return (
     <div className="space-y-2">
-      {/* It wraps inside its box: a clone has a command longer than the panel. */}
+      {/* It wraps inside its box: the name of a folder can be longer than the panel. */}
       <code className="block rounded-md border border-border bg-muted px-3 py-2.5 font-mono text-xs leading-5 text-foreground select-all [overflow-wrap:anywhere]">
         {command}
       </code>

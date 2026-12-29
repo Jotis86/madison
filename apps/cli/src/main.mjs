@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { constants, homedir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
 import {
   brainIsExample,
   brandProblem,
@@ -67,6 +68,19 @@ export const real = {
     } finally {
       // After the signal that came while the program ran has been taken.
       setTimeout(() => process.off('SIGINT', keep), 500).unref()
+    }
+  },
+  terminal: () => Boolean(process.stdin.isTTY),
+  /** One question in the terminal. An input that ends is an empty answer. */
+  ask: async (question) => {
+    const lines = createInterface({ input: process.stdin, output: process.stdout })
+    try {
+      return await new Promise((done) => {
+        lines.once('close', () => done(''))
+        lines.question(question, done)
+      })
+    } finally {
+      lines.close()
     }
   },
   fetch: (...args) => fetch(...args),
@@ -352,6 +366,9 @@ async function install(ctx, opts) {
     if (state === 'release' && have && have !== version)
       ctx.out(`This folder has Madison ${have}. Run \`${again(ctx, dir, 'update')}\` to change it to the newest release.`)
   }
+  // The setup of an older version deletes the data and asks nothing about the rules. With no terminal it refuses by itself.
+  if (opts.fresh && ctx.terminal() && !has(dir, join('scripts', 'stop-rules')) && !(await rulesAreSettled(ctx, opts, dir)))
+    throw new Stop('The set-up did not start.')
   runSetup(ctx, opts, dir, secrets)
   // The web flow: setup said where Madison is, and opened the browser.
   if (opts.web) return
@@ -480,6 +497,38 @@ function psRows(text) {
   }
 }
 
+/** Runs apps/scheduler/src/stop-rules.ts in the container that has the Zernio key. */
+const RULES_IN_SHORT = 'compose exec -T -w /app/apps/scheduler scheduler node --import tsx src/stop-rules.ts brief'.split(' ')
+
+/** One line when rules that change ads without asking go on in Zernio. It never holds a stop back: no answer in 10 seconds says nothing. */
+function sayRulesGoOn(ctx, dir) {
+  const limit = { timeout: 10_000, killSignal: 'SIGKILL' }
+  const { status: code, stdout } = ctx.run('docker', RULES_IN_SHORT, { cwd: dir, env: withoutSecrets(ctx.env), ...limit })
+  const line = code === 0 ? String(stdout ?? '').trim() : ''
+  if (line) ctx.out(line)
+}
+
+/** Whether `uninstall` goes on: the person, or --rules, says what happens to the rules, which go on in Zernio without Madison. */
+async function rulesAreSettled(ctx, opts, dir) {
+  if (has(dir, join('scripts', 'stop-rules'))) {
+    const args = ['scripts/stop-rules', ...(opts.rules ? ['--rules', opts.rules] : []), ...(opts.yes ? ['--no-questions'] : [])]
+    return ctx.show('bash', args, { cwd: dir, env: withoutSecrets(ctx.env) }) === 0
+  }
+  // An install of an older version, which this program is newer than.
+  ctx.out(
+    'This version of Madison cannot read your rules. Update first, or turn them off in Zernio: https://zernio.com/dashboard/automations',
+  )
+  if (opts.rules === 'keep') return true
+  if (opts.yes || !ctx.terminal()) {
+    ctx.err('Nothing was stopped or deleted. To go on and leave the rules as they are, add --rules keep.')
+    return false
+  }
+  ctx.out('  1. Cancel (default)\n  2. Go on')
+  if ((await ctx.ask('Your choice [1]: ')).trim() === '2') return true
+  ctx.err('Cancelled. Nothing was stopped or deleted.')
+  return false
+}
+
 /** One line for each service; exit code 0 only when all of Madison runs and is healthy, and the web app answers. */
 async function status(ctx, opts, dir) {
   const ps = ctx.run('docker', ['compose', 'ps', '--all', '--format', 'json'], { cwd: dir, env: withoutSecrets(ctx.env) })
@@ -529,14 +578,17 @@ export async function main(argv, ctx = real) {
       if (opts.verb === 'start') {
         startAll(ctx, dir)
         openIt(ctx, opts, webAddress(ctx, dir))
-      } else if (opts.verb === 'stop') compose(ctx, dir, ['stop'])
-      else if (opts.verb === 'claude-login') {
+      } else if (opts.verb === 'stop') {
+        sayRulesGoOn(ctx, dir)
+        compose(ctx, dir, ['stop'])
+      } else if (opts.verb === 'claude-login') {
         // Anthropic's own sign-in, in the agent's container, by the scripts/setup of that install. It talks to the person itself, and
         // says what went wrong.
         const code = ctx.show('bash', ['scripts/setup', '--claude-login'], { cwd: dir, env: withoutSecrets(ctx.env) })
         if (code !== 0) return code
       } else if (opts.verb === 'status') await status(ctx, opts, dir)
       else if (opts.verb === 'uninstall') {
+        if (!(await rulesAreSettled(ctx, opts, dir))) return 1
         compose(ctx, dir, ['down'])
         ctx.out(
           `Madison is stopped and its containers are gone. Your data is still there.\nTo delete it too: docker volume rm madison_postgres madison_data madison_claude-code madison_claude-agent-sdk\nThe files are in ${dir}. Delete that folder yourself when you do not need .env and company/ any more.`,

@@ -8,16 +8,19 @@
 // reported as chosen, and Claude runs: the model of another provider never goes to Claude.
 
 import type { CallbackTarget, Config } from './config.ts'
+import { openRouterOn } from './features.ts'
 
-const PROVIDERS = ['claude', 'codex', 'gemini'] as const
+const PROVIDERS = ['claude', 'codex', 'gemini', 'openrouter'] as const
 export type Provider = (typeof PROVIDERS)[number]
 
 /** The providers that a page's choice runs with no MCP proxy: Codex and Gemini need it (runtime/proxy-runtime). */
 const AVAILABLE_PROVIDERS: readonly Provider[] = ['claude']
 /** The providers that a page's choice runs with the MCP proxy on (runtime/switch.ts starts them on the first choice). */
 export const RUNTIME_PROVIDERS: readonly Provider[] = ['claude', 'codex', 'gemini']
+/** The same with the switch of OpenRouter on (features.ts `openRouterOn`). */
+export const WITH_OPENROUTER: readonly Provider[] = [...RUNTIME_PROVIDERS, 'openrouter']
 /** The providers that run when MADISON_PROVIDER of the settings names them (a missing MCP proxy stops the service then). */
-const SETTINGS_PROVIDERS: readonly Provider[] = ['claude', 'codex', 'gemini']
+const SETTINGS_PROVIDERS: readonly Provider[] = PROVIDERS
 
 const isProvider = (value: unknown): value is Provider => typeof value === 'string' && (PROVIDERS as readonly string[]).includes(value)
 
@@ -27,6 +30,9 @@ const ENDPOINT_URL_MAX = 2048
 
 export type ModelChoice = { provider: Provider; model: string | null; endpointUrl: string | null }
 
+/** OpenRouter is in it only with its switch on: with it off, `GET /health` does not name it. */
+type ByProvider<T> = Record<Exclude<Provider, 'openrouter'>, T> & { openrouter?: T }
+
 /** What `GET /health` says (field `provider`). Never a key, a URL or a line that a program printed. */
 export type ProviderReport = {
   chosen: Provider
@@ -35,8 +41,10 @@ export type ProviderReport = {
   available: Provider[]
   model: string | null
   modelFrom: 'settings' | 'app' | null
-  /** OPENAI_API_KEY, GEMINI_API_KEY and OPENAI_BASE_URL (the custom endpoint) of the settings, which win over the page. */
-  keysInSettings: { openai: boolean; gemini: boolean; endpoint: boolean }
+  /** The model that the settings fix for each provider (null: none): it wins over the page and over the choice of a chat. */
+  modelsInSettings: ByProvider<string | null>
+  /** The keys of the settings, and OPENAI_BASE_URL (the custom endpoint), which win over the page. */
+  keysInSettings: { openai: boolean; gemini: boolean; endpoint: boolean; openrouter?: boolean }
   /** Whether a choice of the page can start another provider; else switchNeeds says why, in one plain line for the page. */
   canSwitch: boolean
   switchNeeds: string | null
@@ -49,7 +57,9 @@ export type ProviderReport = {
   starting: Provider | null
 }
 
-const NAMES: Record<Provider, string> = { claude: 'Claude', codex: 'OpenAI (Codex)', gemini: 'Gemini' }
+const NAMES: Record<Provider, string> = { claude: 'Claude', codex: 'OpenAI (Codex)', gemini: 'Gemini', openrouter: 'OpenRouter' }
+/** A provider's name in a line for a person. */
+export const providerName = (provider: Provider): string => NAMES[provider]
 
 const NEEDS_PROXY = 'OpenAI and Gemini need AGENT_MCP_PROXY=on and AGENT_USER in .env (docs/user/agent-user.md).'
 const NEEDS_NO_SETTING = 'MADISON_PROVIDER in .env chooses the provider: remove it there to choose in this page.'
@@ -68,6 +78,18 @@ export function parseChoice(value: unknown): ModelChoice | null {
 }
 
 const set = (value: string | undefined): string | null => value?.trim() || null
+
+/** Each provider's own model setting: DEFAULT_MODEL is Claude's, CODEX_MODEL is Codex's, GEMINI_MODEL is Gemini's. */
+const settingsModels = (env: NodeJS.ProcessEnv): ByProvider<string | null> => ({
+  claude: set(env.DEFAULT_MODEL),
+  codex: set(env.CODEX_MODEL),
+  gemini: set(env.GEMINI_MODEL),
+  ...(openRouterOn(env) ? { openrouter: set(env.OPENROUTER_MODEL) } : {}),
+})
+
+/** Whether a chat can run on `provider`, beside the provider of new work: it is available, and MADISON_PROVIDER names no other one. */
+export const chatCanRunOn = (provider: Provider, { available, chosen, chosenFrom }: ProviderReport): boolean =>
+  chosenFrom === 'settings' ? chosen === provider : available.includes(provider)
 
 /**
  * The provider that this service runs, and the Claude models of new chats and jobs, from the settings and the page's choice.
@@ -89,8 +111,8 @@ export function resolveChoice(
   // The page's model is for the provider it was chosen with, and only while that provider is the chosen one. While the settings
   // choose Codex, its runtime reads CODEX_MODEL only, so the page's model is not reported as the one that runs.
   const appModel = choice && choice.provider === chosen && (chosen === 'claude' || !settingsProvider) ? choice.model : null
-  // Each provider's own model setting: DEFAULT_MODEL is Claude's, CODEX_MODEL is Codex's, GEMINI_MODEL is Gemini's.
-  const settingsModel = set(chosen === 'claude' ? env.DEFAULT_MODEL : chosen === 'codex' ? env.CODEX_MODEL : env.GEMINI_MODEL)
+  const modelsInSettings = settingsModels(env)
+  const settingsModel = modelsInSettings[chosen] ?? null
   const model = settingsModel ?? appModel
   // The Claude models of new chats and jobs: DEFAULT_MODEL, else the page's model when Claude is the chosen one. A model of
   // another provider never goes to Claude, also while Claude only stands in.
@@ -107,10 +129,12 @@ export function resolveChoice(
       available: [...available],
       model,
       modelFrom: settingsModel ? 'settings' : appModel ? 'app' : null,
+      modelsInSettings,
       keysInSettings: {
         openai: Boolean(set(env.OPENAI_API_KEY)),
         gemini: Boolean(set(env.GEMINI_API_KEY)),
         endpoint: Boolean(set(env.OPENAI_BASE_URL)),
+        ...(openRouterOn(env) ? { openrouter: Boolean(set(env.OPENROUTER_API_KEY)) } : {}),
       },
       canSwitch: !settingsProvider && others,
       switchNeeds: settingsProvider ? NEEDS_NO_SETTING : others ? null : NEEDS_PROXY,
@@ -143,6 +167,8 @@ export class ModelChoiceWatch {
   private log: Log
   private fetchImpl: typeof fetch
   private onChange: () => void
+  /** Until the first answer. */
+  private onFirst: ((choice: ModelChoice | null) => void) | null
   private onProvider: (provider: Provider, retry: boolean) => void
   private runningNow: (() => Provider) | null
   /** Why the provider the choice names does not run (ran into its check), until it runs or another is chosen. */
@@ -168,6 +194,8 @@ export class ModelChoiceWatch {
     env?: NodeJS.ProcessEnv
     fetchImpl?: typeof fetch
     onChange?: () => void
+    /** With the first answer of the web app, before the choice counts. */
+    onFirst?: (choice: ModelChoice | null) => void
     /**
      * After the provider the choice names changed (`wanted()`): new chats, jobs, titles and drafts are to go to it. `retry`: the
      * same one again, which does not run yet (its check failed); each answer of the web app tries it again.
@@ -184,6 +212,7 @@ export class ModelChoiceWatch {
     this.log = opts.log
     this.fetchImpl = opts.fetchImpl ?? fetch
     this.onChange = opts.onChange ?? (() => {})
+    this.onFirst = opts.onFirst ?? null
     this.onProvider = opts.onProvider ?? (() => {})
     this.runningNow = opts.runningNow ?? null
     this.available = opts.available ?? AVAILABLE_PROVIDERS
@@ -231,15 +260,18 @@ export class ModelChoiceWatch {
 
   /**
    * The wanted provider did not pass its start check (runtime/switch.ts): /health says so until it runs or another is chosen. The
-   * next answer of the web app tries it again.
+   * next answer of the web app tries it again. `line`: other words, for a choice that waits for the person (runtime/openrouter-choice.ts).
    */
-  failed(): void {
+  failed(line?: string): void {
     const wanted = this.current.report.running
     const now = this.runningNow ? this.runningNow() : 'claude'
     if (now === wanted) return
     this.retryRuns = false
-    this.failedLine = `${NAMES[wanted]} did not pass its start check, so Madison keeps ${NAMES[now]}. Madison tries it again by itself; the service log says why.`
-    this.log(`model choice: ${wanted} did not start, ${now} runs`)
+    const before = this.failedLine
+    this.failedLine = line
+      ? `${line} Madison keeps ${NAMES[now]}.`
+      : `${NAMES[wanted]} did not pass its start check, so Madison keeps ${NAMES[now]}. Madison tries it again by itself; the service log says why.`
+    if (!line || before !== this.failedLine) this.log(`model choice: ${wanted} did not start, ${now} runs`)
   }
 
   /** The custom endpoint chosen in the page with Codex, or null. Never in a report: an address can name a private gateway. */
@@ -288,6 +320,8 @@ export class ModelChoiceWatch {
         choice = parseChoice(((await res.json()) as Record<string, unknown>).choice)
         if (!choice) throw new Error('answered in an unknown form')
       }
+      this.onFirst?.(choice)
+      this.onFirst = null
       this.take(choice)
       this.saidNoAnswer = false
       return true

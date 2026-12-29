@@ -39,10 +39,14 @@ const VALUE_FLAGS = [
   '--brain-website',
   '--brand',
   '--starter-rules',
+  '--rules',
 ]
 
 /** The choices of --starter-rules. */
 const STARTER_RULES = ['accept-all', 'skip']
+
+/** The choices of --rules: what `uninstall` does with the rules that change ads without asking. */
+const RULES = ['pause-automatic', 'keep']
 
 /** The choices of --provider (docs/user/model-providers.md). */
 const PROVIDERS = ['claude', 'codex', 'gemini']
@@ -51,7 +55,7 @@ const PROVIDERS = ['claude', 'codex', 'gemini']
  * `madison [verb] [--dir <folder>] [--company <name>] [--no-open] [--yes] [--web] [--terminal] [--fresh] [--zernio-key-file <path>]
  * [--claude-api-key-file <path>] [--claude-token-file <path>] [--provider claude|codex|gemini] [--openai-api-key-file <path>]
  * [--brain-zip <path> | --brain-website <url> [--brand <name>]]
- * [--starter-rules accept-all|skip]`
+ * [--starter-rules accept-all|skip] [--rules pause-automatic|keep]`
  * The browser asks for everything (`web`) unless --terminal (the questions of setup in the terminal) or --yes (no questions at all).
  * `--from <file.tar.gz>` is for the tests: it uses that archive in place of the download.
  * Returns `{ error }` for a word that it does not know, and for a secret in the command line.
@@ -76,6 +80,7 @@ export function parseArgs(argv) {
     brainWebsite: null,
     brand: null,
     starterRules: null,
+    rules: null,
     help: false,
     version: false,
   }
@@ -126,6 +131,9 @@ export function parseArgs(argv) {
     return { error: '--starter-rules takes accept-all (save every suggested rule, turned on) or skip.' }
   if (out.starterRules && (!out.yes || out.verb !== 'install'))
     return { error: '--starter-rules goes with install --yes. In the browser, the set-up page has the Starter rules step.' }
+  if (out.rules && !RULES.includes(out.rules))
+    return { error: '--rules takes pause-automatic (pause the rules that change ads without asking) or keep.' }
+  if (out.rules && out.verb !== 'uninstall') return { error: `--rules goes with uninstall only: ${COMMAND} uninstall` }
   if (out.provider && !PROVIDERS.includes(out.provider)) return { error: '--provider takes claude, codex (OpenAI) or gemini.' }
   out.web = !out.yes && !out.terminal
   if (out.web && (out.company || out.zernioKeyFile || out.claudeApiKeyFile || out.claudeTokenFile))
@@ -154,6 +162,8 @@ export const HELP = `Madison: install and run it on your computer.
   update               back up, get the newest release, and start it
   uninstall            stop Madison and remove its containers (your data stays: it says how to delete it)
 
+  --rules <choice>     with uninstall: pause-automatic pauses the rules in Zernio that change your ads without asking,
+                       and keep leaves them on. Without it, uninstall asks.
   --dir <folder>       where Madison lives (default: ~/madison, or MADISON_DIR)
   --company <name>     your company's name, with --yes or --terminal (or MADISON_COMPANY_NAME)
   --no-open            do not open the browser

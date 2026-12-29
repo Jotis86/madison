@@ -175,7 +175,7 @@ const answerOf = (path: string, query: URLSearchParams, of: Workspace): unknown 
   const own = zernio.answers[path]?.(query);
   if (own) return own;
   const gaql = query.get('query') ?? '';
-  if (gaql.includes('negative = TRUE') || gaql.includes('shared_criterion')) return { data: [] };
+  if (gaql.includes('negative = TRUE') || gaql.includes('shared_')) return { data: [] };
   if (gaql.includes('FROM keyword_view'))
     return {
       data: [

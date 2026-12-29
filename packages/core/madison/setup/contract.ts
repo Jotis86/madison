@@ -139,6 +139,8 @@ export type SetupAnswer = SetupStatus & {
   story: SetupStory | null;
   /** On the last step: each ad account had its first check already. Missing when not, and when the database does not say. */
   checked?: true;
+  /** The person finished the set-up, in this window or another. Missing when not, and when the database does not say. */
+  finished?: true;
   nextRuns: NextRuns | null;
 };
 
@@ -156,7 +158,7 @@ export const hasModel = ({ claude, model }: Pick<SetupStatus, 'claude' | 'model'
 export const hasNoLogin = ({ claude, model }: Pick<SetupStatus, 'claude' | 'model'>): boolean => {
   if (!loginNeeded({ claude, model })) return false;
   if (model?.runtime === 'codex') return !model.refused && !model.endpointKeyMissing && !model.programMissing;
-  return model?.runtime === 'gemini' || claude?.kind === null;
+  return model?.runtime === 'gemini' || model?.runtime === 'openrouter' || claude?.kind === null;
 };
 
 /** An ad account is chosen in the settings, and it works or Madison cannot check it now. The set-up page's rule too (story.ts). */

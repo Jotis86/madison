@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { modelErrorFix, modelErrorKind, modelErrorText, noKeyText, ownerText, refusesOnlyContextManagement } from '../src/index.ts';
+import {
+  modelErrorFix,
+  modelErrorKind,
+  modelErrorKindOf,
+  modelErrorText,
+  noKeyText,
+  OPENROUTER_KEY_LIMIT,
+  ownerText,
+  refusesOnlyContextManagement,
+} from '../src/index.ts';
 import { fakeProviderError, leaksIn } from '../src/leaks.ts';
 
 const QUOTA =
@@ -136,7 +145,7 @@ describe('modelErrorText', () => {
   ] as const;
 
   it('says in full sentences what to do, with nothing private, for each provider, kind and run', () => {
-    for (const provider of ['claude', 'codex', 'gemini'] as const)
+    for (const provider of ['claude', 'codex', 'gemini', 'openrouter'] as const)
       for (const run of ['chat', 'job', 'draft'] as const)
         for (const kind of KINDS) {
           const text = modelErrorText({ provider, kind, run });
@@ -145,6 +154,37 @@ describe('modelErrorText', () => {
           expect(text).not.toMatch(/\b\d{3}\b/);
           if (run === 'draft') expect(text).not.toMatch(/message|\bchats?\b/i);
         }
+  });
+
+  it('says what OpenRouter refused: the limit of the key, the credit, a rule, or no host', () => {
+    const said = (signal: Parameters<typeof modelErrorKind>[0], run: 'chat' | 'job' = 'chat') =>
+      modelErrorText({ provider: 'openrouter', kind: modelErrorKindOf('openrouter', signal), run });
+    expect(said({ text: 'unexpected status 401 Unauthorized: User not found.' })).toBe(
+      'OpenRouter refused the key that Madison uses. The owner can change it in Settings.',
+    );
+    for (const text of [
+      `unexpected status 402 Payment Required: {"limit_source":"${OPENROUTER_KEY_LIMIT}"}`,
+      `unexpected status 403 Forbidden: x ${OPENROUTER_KEY_LIMIT}`,
+      '403 {"error":{"message":"Key limit exceeded (total limit)"}}',
+    ])
+      expect(said({ text })).toBe('The key reached its limit at OpenRouter. The owner can raise this limit there.');
+    expect(said({ text: 'unexpected status 402 Payment Required: This request requires more credits' })).toBe(
+      'OpenRouter refused the call for its credit. Try again in a minute, or the owner can add credit at OpenRouter.',
+    );
+    expect(said({ text: 'Insufficient credits' }, 'job')).toBe(
+      'OpenRouter refused the call for its credit. The owner can add credit at OpenRouter. Later checks run as planned.',
+    );
+    expect(said({ status: 403 })).toMatch(/^OpenRouter refused this request: a rule of the account, the region or the content\./);
+    for (const text of [
+      'unexpected status 404 Not Found: x',
+      'unexpected status 503 Service Unavailable: x',
+      'No endpoints found that support tool use.',
+    ])
+      expect(said({ text })).toBe('No host at OpenRouter offers this model now. The owner can choose another model in Settings.');
+    expect(said({ status: 429 })).toBe('OpenRouter got too many calls from your key in a short time. Wait a minute, then try again.');
+    // The other providers keep the meaning that their own statuses have.
+    expect(modelErrorKindOf('codex', { status: 403 })).toBe('limit');
+    expect(modelErrorKindOf('openrouter', { text: 'invalid_json_schema 403' })).toBe('request');
   });
 
   it('says which limit of Google it is', () => {
@@ -163,7 +203,7 @@ describe('modelErrorText', () => {
   });
 
   it('says to a chat of all members that the owner changes the key, the account and the model', () => {
-    for (const provider of ['claude', 'codex', 'gemini'] as const)
+    for (const provider of ['claude', 'codex', 'gemini', 'openrouter'] as const)
       for (const run of ['chat', 'job', 'draft'] as const)
         for (const kind of KINDS) {
           const text = modelErrorText({ provider, kind, run });
@@ -172,7 +212,7 @@ describe('modelErrorText', () => {
   });
 
   it('says to the owner what to do with their key, and not who can do it', () => {
-    for (const provider of ['claude', 'codex', 'gemini'] as const)
+    for (const provider of ['claude', 'codex', 'gemini', 'openrouter'] as const)
       for (const kind of KINDS) {
         const text = ownerText(modelErrorText({ provider, kind, run: 'chat' }));
         expect(text).not.toMatch(/\bowner\b|the key that Madison uses/i);

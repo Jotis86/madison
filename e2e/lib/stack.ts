@@ -48,8 +48,12 @@ export const waitHealthy = () => compose('up', '-d', '--wait', '--wait-timeout',
 /**
  * The state of a new install, as it was when `e2e/start.sh` ended: the database empty, the company folder as setup made it, the
  * services started again (the web app keeps its wrong-key count and its settings in memory), and the fake Zernio API in its usual world.
+ *
+ * The services stop first: a check that still runs would store what it read after the database is empty. They start last, so that they
+ * never meet what the fake said in the test before.
  */
 export async function freshMadison(scenario = usual()): Promise<void> {
+  compose('stop', 'web', 'scheduler', 'agent');
   sql(EMPTY_DATABASE);
   const baseline = existsSync(resolve(ROOT, 'e2e/.baseline')) ? readFileSync(resolve(ROOT, 'e2e/.baseline'), 'utf8').trim() : null;
   if (baseline) {
@@ -59,10 +63,9 @@ export async function freshMadison(scenario = usual()): Promise<void> {
     git('reset', '--hard', '-q', baseline);
     git('clean', '-fdq');
   }
-  compose('restart', 'web', 'scheduler', 'agent');
-  waitHealthy();
   await fake.reset();
   await fake.scenario(scenario);
+  waitHealthy();
 }
 
 /** Stops and starts the stack with its volumes kept. */

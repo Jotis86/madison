@@ -7,13 +7,14 @@ import { toast } from 'sonner';
 import {
   CLOUD_KEY_LABELS,
   CLOUD_PROVIDER_KEYS,
-  CLOUD_PROVIDER_LABELS,
   CLOUD_PROVIDERS,
   type CloudProvider,
 } from '@madison/core/madison/setup/cloud-keys-contract';
 
+import { type ModelProvider, PROVIDER_LABELS } from '@madison/core/madison/providers/providers';
+
 import { ProviderLogo } from '@/components/shell/AgentLogo';
-import { CHOICE_TILE, CHOSEN_TILE } from '@/components/ui/choice-tile';
+import { CHOICE_TILE, CHOSEN_TILE, tileColumns } from '@/components/ui/choice-tile';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { cn } from '@/libs/utils/cn';
@@ -52,16 +53,58 @@ export function useModelKey({ enabled, only = null }: { enabled: boolean; only?:
   return { provider, onProvider: setPicked, save, canChange: keys?.canChange === true };
 }
 
+/** One tile for each provider, with its logo. */
+export function ProviderTiles<Provider extends ModelProvider>({
+  provider,
+  providers,
+  onProvider,
+  disabled = false,
+}: {
+  provider: Provider;
+  providers: readonly Provider[];
+  onProvider: (provider: Provider) => void;
+  disabled?: boolean;
+}) {
+  return (
+    <fieldset>
+      <legend className="sr-only">Model</legend>
+      <div className={cn('grid gap-2', tileColumns(providers.length))}>
+        {providers.map((id) => (
+          <label
+            key={id}
+            className={cn(CHOICE_TILE, provider === id && CHOSEN_TILE, 'has-focus-visible:outline-2 has-focus-visible:outline-ring')}
+          >
+            <input
+              type="radio"
+              name="provider"
+              value={id}
+              checked={provider === id}
+              disabled={disabled}
+              onChange={() => onProvider(id)}
+              className="sr-only"
+            />
+            <ProviderLogo provider={id} />
+            {PROVIDER_LABELS[id]}
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
 /**
  * The model and its key, inside the form of the model panel: the choice changes the key
  * field at once, and the form's own button saves both. The key is read from the form when it is sent (`takeModelKey`), never kept.
  */
 export function ModelKeyFields({
   provider,
+  providers = CLOUD_PROVIDERS,
   onProvider,
   disabled,
 }: {
   provider: CloudProvider;
+  /** The ones to choose from; every one when absent. */
+  providers?: readonly CloudProvider[];
   /** Absent: the provider is given, and only its key is asked for. */
   onProvider?: (provider: CloudProvider) => void;
   disabled: boolean;
@@ -69,31 +112,7 @@ export function ModelKeyFields({
   const key = CLOUD_PROVIDER_KEYS[provider];
   return (
     <div className="space-y-5">
-      {onProvider ? (
-        <fieldset>
-          <legend className="sr-only">Model</legend>
-          <div className="grid grid-cols-3 gap-2">
-            {CLOUD_PROVIDERS.map((id) => (
-              <label
-                key={id}
-                className={cn(CHOICE_TILE, provider === id && CHOSEN_TILE, 'has-focus-visible:outline-2 has-focus-visible:outline-ring')}
-              >
-                <input
-                  type="radio"
-                  name="provider"
-                  value={id}
-                  checked={provider === id}
-                  disabled={disabled}
-                  onChange={() => onProvider(id)}
-                  className="sr-only"
-                />
-                <ProviderLogo provider={id} />
-                {CLOUD_PROVIDER_LABELS[id]}
-              </label>
-            ))}
-          </div>
-        </fieldset>
-      ) : null}
+      {onProvider ? <ProviderTiles provider={provider} providers={providers} onProvider={onProvider} disabled={disabled} /> : null}
       <div className="space-y-1">
         <div className="flex items-center justify-between gap-2">
           <Label htmlFor="model-key">{CLOUD_KEY_LABELS[key]}</Label>

@@ -5,10 +5,18 @@ import type { MadisonDb } from '@madison/core/madison/types';
 import { workspaceContext } from '@madison/core/madison/workspace-context';
 import { runInWorkspaceContext } from '@madison/core/madison/workspace-context-store';
 
-const h = vi.hoisted(() => ({ runDueRoutines: vi.fn(), isMemberEmail: vi.fn(), hasDue: vi.fn(), startJobs: vi.fn(), modelOf: vi.fn() }));
+const h = vi.hoisted(() => ({
+  runDueRoutines: vi.fn(),
+  isMemberEmail: vi.fn(),
+  isHeld: vi.fn(),
+  hasDue: vi.fn(),
+  startJobs: vi.fn(),
+  modelOf: vi.fn(),
+}));
 vi.mock('../run-routines', () => ({ runDueRoutines: h.runDueRoutines }));
 vi.mock('@madison/core/madison/repositories/chat-routines.repository', () => ({ hasDueChatRoutine: h.hasDue }));
 vi.mock('@madison/core/madison/members/members', () => ({ isMemberEmail: h.isMemberEmail }));
+vi.mock('@madison/core/madison/members/workspace-model', () => ({ isHeldToWorkspaceModel: h.isHeld }));
 
 const { objectRoutines, runCloudRoutines } = await import('./routines');
 type RoutineObject = import('./routines').RoutineObject;
@@ -24,7 +32,7 @@ const inWorkspace = (workspaceId: string, run: () => Promise<void>) =>
 const MESSAGE = { chatId: 'c1', messageId: 'm1', text: 'Report CPA', userEmail: 'mia@example.com' };
 const modelOf = vi.fn(async (_provider?: string) => 'ready' as 'ready' | 'none' | 'lost' | 'unknown');
 const routinesOf = (one: RoutineObject, clock?: () => number) =>
-  objectRoutines({ object: one, workspaceId: 'acme', isMember: async () => true, modelOf, clock });
+  objectRoutines({ object: one, workspaceId: 'acme', isMember: async () => true, isHeld: h.isHeld, modelOf, clock });
 const refused = (status: 400 | 404 | 409 | 429 | 503) => ({ ok: false as const, status, message: 'a text of the object' });
 
 describe("a workspace's routines in its object", () => {
@@ -32,12 +40,21 @@ describe("a workspace's routines in its object", () => {
     vi.clearAllMocks();
     h.hasDue.mockResolvedValue(true);
     h.startJobs.mockResolvedValue(undefined);
+    h.isHeld.mockResolvedValue(false);
   });
 
   it('sends in the workspace of the run', async () => {
     const one = object();
     expect(await routinesOf(one).send(MESSAGE)).toBeNull();
     expect(one.sendMessage).toHaveBeenCalledWith('acme', MESSAGE);
+  });
+
+  it('holds a run to the model of the workspace when its maker is held to it', async () => {
+    const one = object();
+    h.isHeld.mockResolvedValue(true);
+    expect(await routinesOf(one).send(MESSAGE)).toBeNull();
+    expect(h.isHeld).toHaveBeenCalledWith(MESSAGE.userEmail);
+    expect(one.sendMessage).toHaveBeenCalledWith('acme', { ...MESSAGE, onWorkspaceModel: true });
   });
 
   it('waits 5 minutes for another chat and an hour for a limit; another refusal is an error', async () => {
@@ -284,13 +301,15 @@ describe("a workspace's routines in its object", () => {
     expect(firsts.size).toBe(10);
   });
 
-  it('asks in the workspace itself whether the maker is still there', async () => {
+  it('asks in the workspace itself whether the maker is still there, and is held to its model', async () => {
     h.isMemberEmail.mockResolvedValue(false);
     h.runDueRoutines.mockImplementation(async ({ agent }) => {
       expect(await agent.isMember('mia@example.com')).toBe(false);
+      await agent.send(MESSAGE);
     });
     await cron(['one']);
     expect(h.isMemberEmail).toHaveBeenCalledWith('db-one', 'one', 'mia@example.com');
+    expect(h.isHeld).toHaveBeenCalledWith('db-one', 'one', { email: 'mia@example.com' });
   });
 
   it('logs no text of a customer when a workspace fails', async () => {

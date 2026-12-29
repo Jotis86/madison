@@ -1,7 +1,8 @@
 import { namedMoment, withLocalMoments } from '@madison/core/limits/retry-time';
+import { openRouterPageOf } from '@madison/core/madison/providers/openrouter';
 import { CLOUD_PROVIDERS, type CloudProvider } from '@madison/core/madison/setup/cloud-keys-contract';
 import { modelErrorFix } from '@madison/errors';
-import type { ChatContentBlock, ChatEvent, ChatRequest, ChatSession } from '@madison/core/madison';
+import type { ChatContentBlock, ChatEvent, ChatFile, ChatRequest, ChatSession } from '@madison/core/madison';
 import { agentLoginSchema, LOGIN_NEEDED, type AgentLogin } from '@madison/core/madison/agent-login';
 import { answerBlocks, failedStepText, keepsResult, publishErrorText, turnErrorText } from '@madison/core/madison/chat/event-errors';
 import { reportEventSchema, type ReportEvent } from '@madison/core/madison/chart-spec';
@@ -69,7 +70,16 @@ export interface Subagents {
 }
 
 export type TranscriptItem =
-  | { kind: 'user'; seq: number; messageId: string; text: string; images: ChatImage[]; userEmail: string | null; planMode: boolean }
+  | {
+      kind: 'user';
+      seq: number;
+      messageId: string;
+      text: string;
+      images: ChatImage[];
+      files?: ChatFile[];
+      userEmail: string | null;
+      planMode: boolean;
+    }
   | { kind: 'assistant'; seq: number; messageId: string; blocks: ChatContentBlock[] }
   | { kind: 'request'; seq: number; request: ChatRequest; outcome: RequestOutcome | null }
   | {
@@ -101,6 +111,8 @@ export interface Transcript {
   place: number | null;
   permissionMode: ChatSession['permissionMode'];
   model: string | null;
+  /** The last entry that changed the model of the chat; 0 when nothing did. */
+  modelChangedAt: number;
   mcpServers: McpServer[];
   /** The tools madison-agentd itself gives Madison, by their own names, as the session reported them. */
   customTools: string[];
@@ -194,6 +206,7 @@ export function emptyTranscript({
     place: null,
     permissionMode,
     model,
+    modelChangedAt: 0,
     mcpServers: [],
     customTools: [],
     staged: [],
@@ -228,12 +241,16 @@ export function loginFailure({
 
 /** What an owner can change so that the provider takes the next message. `provider`: the one of the chat. */
 export type ModelFix = {
-  what: 'add-key' | 'login' | 'key' | 'model';
+  what: 'add-key' | 'login' | 'key' | 'model' | 'page';
   provider: CloudProvider | null;
-  /** The key has used up the chat's model for today, and not this one of the same provider. `model`: null for the default. `name`: for a person. */
-  otherModel?: { model: string | null; name: string };
+  /** The key has used up the chat's model for today, and not this one of the same provider. `model`: null for the default, whose id is `id`. `name`: for a person. */
+  otherModel?: { model: string | null; id: string; name: string };
+  /** With `page`: the one of OpenRouter where the owner ends the error. */
+  page?: { label: string; href: string };
 };
 function fixOf({ kind, provider, otherModel }: Record<string, unknown>): { fix?: ModelFix } {
+  const page = provider === 'openrouter' ? openRouterPageOf(kind) : null;
+  if (page) return { fix: { what: 'page', provider: null, page } };
   const what = kind === 'no-key' ? 'add-key' : kind === 'login' ? 'login' : modelErrorFix(kind);
   if (!what) return {};
   const { model, name, isDefault } = (otherModel ?? {}) as Record<string, unknown>;
@@ -242,7 +259,7 @@ function fixOf({ kind, provider, otherModel }: Record<string, unknown>): { fix?:
       what,
       provider: CLOUD_PROVIDERS.find((id) => id === provider) ?? null,
       ...(what === 'model' && text(model) && text(name)
-        ? { otherModel: { model: isDefault === true ? null : text(model), name: text(name) } }
+        ? { otherModel: { model: isDefault === true ? null : text(model), id: text(model), name: text(name) } }
         : {}),
     },
   };
@@ -351,6 +368,7 @@ function applyStored(
           messageId: text(payload.messageId),
           text: text(payload.text),
           images: list(payload.images) as ChatImage[],
+          ...(list(payload.files).length > 0 ? { files: list(payload.files) as ChatFile[] } : {}),
           userEmail: text(payload.userEmail) || null,
           planMode: transcript.permissionMode === 'plan',
         }),
@@ -421,6 +439,9 @@ function applyStored(
       return { subagents: subagentsOf(payload) };
     case 'mode.changed':
       return isMode(payload.permissionMode) ? { permissionMode: payload.permissionMode } : {};
+    case 'model.changed':
+      // With the provider's default, the next `session.init` says which model that is.
+      return { model: text(payload.model) || null, modelChangedAt: seq };
     case 'session.status':
       return STATUSES.includes(payload.status as ChatSession['status'])
         ? { status: payload.status as ChatSession['status'], place: amount(payload.position) }

@@ -1,4 +1,5 @@
 import { z, type ZodType } from 'zod';
+import { CUSTOM_LIMITS, CUSTOM_PROBLEMS } from '@madison/chat-tools';
 import { relayedText, relayedWords, reportError } from '@madison/errors';
 import { ApiError } from '@madison/core/api/errors';
 import { ErrorCodes, type ErrorCode } from '@madison/core/api/error-codes';
@@ -25,6 +26,7 @@ import {
 } from '../agent-transport';
 import type { CompanyFile } from '../brain/company-files-types';
 import { brainSchema, type Brain } from '../brain/contract';
+import type { ChatModelChoice } from '../providers/chat-models';
 import { MODEL_PROVIDERS, type ModelProvider } from '../providers/providers';
 import {
   agentProviderAnswerSchema,
@@ -52,6 +54,7 @@ import {
   type ChatImageType,
   type ChatResolution,
 } from '../chat/contract';
+import type { ChatFile } from '@madison/chat-tools';
 import type { MadisonPlatform } from '../config';
 import { agentJobSchema, type AgentJob } from '../jobs/contract';
 
@@ -68,6 +71,8 @@ const RELAYED: Record<string, { code: ErrorCode; status: number }> = {
   invalid_request: { code: ErrorCodes.INVALID_FIELD_VALUE, status: 400 },
   conflict: { code: ErrorCodes.INVALID_RESOURCE_STATE, status: 409 },
   busy: { code: ErrorCodes.TEMPORARILY_UNAVAILABLE, status: 503 },
+  // The runtime of the chat still starts: the message was not taken.
+  starting: { code: ErrorCodes.TEMPORARILY_UNAVAILABLE, status: 503 },
   // POST /rules/draft: no Claude login, a run that took too long, a run that failed. The message is a line for the person.
   login_needed: { code: ErrorCodes.INVALID_RESOURCE_STATE, status: 409 },
   timeout: { code: ErrorCodes.TEMPORARILY_UNAVAILABLE, status: 504 },
@@ -198,9 +203,9 @@ async function callJson<T>(
 
 const sessionPath = (sessionId: string) => `/sessions/${sessionId}`;
 
-/** madison-agentd's title for a chat whose first message is `text` (`POST /titles`); it may be longer than the sidebar shows. */
-export async function writeAgentTitle({ text }: { text: string }): Promise<string> {
-  return (await callJson({ ...agentTitleRequest({ text }), timeoutMs: TITLE_TIMEOUT_MS }, titleSchema)).title;
+/** madison-agentd's title for a chat whose first message is `text` (`POST /titles`), on the provider of that chat; it may be longer than the sidebar shows. */
+export async function writeAgentTitle(message: { text: string; sessionId: string }): Promise<string> {
+  return (await callJson({ ...agentTitleRequest(message), timeoutMs: TITLE_TIMEOUT_MS }, titleSchema)).title;
 }
 
 const ruleDraftAnswerSchema = z.union([
@@ -228,7 +233,9 @@ export async function createAgentSession(session: {
   id: string;
   userEmail: string;
   permissionMode: AgentSession['permissionMode'];
-  model?: string;
+  /** Chosen for this chat; without it the chat follows the service. */
+  provider?: ModelProvider;
+  model?: string | null;
 }): Promise<AgentSession> {
   const app = requireAgentEndpoint().callbackApp;
   return (await callJson(agentSessionRequest(app ? { ...session, app } : session), sessionEnvelopeSchema)).session;
@@ -241,6 +248,10 @@ export async function sendAgentMessage(message: {
   text: string;
   /** `data` is base64 with no `data:` prefix. */
   images: Array<{ data: string; mediaType: ChatImageType }>;
+  /** The files that the person added, their list as the agent reads it, and the stills of its videos, which the agent does not get. */
+  files?: ChatFile[];
+  filesNote?: string;
+  stills?: Array<{ data: string; mediaType: ChatImageType }>;
   /** What the app tells the agent with this message; the chat does not show it. */
   note?: string;
   userEmail: string;
@@ -323,14 +334,25 @@ export async function getAgentOpenRequests({ sessionId }: { sessionId: string })
 }
 
 // A service from before the field, or a runtime that this app does not know, gives null.
-const sessionRuntimeSchema = z.object({ runtime: z.enum(MODEL_PROVIDERS).nullable().optional().catch(null) });
+const sessionRuntimeSchema = z.object({
+  runtime: z.enum(MODEL_PROVIDERS).nullable().optional().catch(null),
+  session: z
+    .object({ provider: z.enum(MODEL_PROVIDERS), model: z.string().nullable() })
+    .optional()
+    .catch(undefined),
+});
 
 /**
  * The runtime that a chat's next turn runs on (`GET /sessions/:id`, field `runtime`): a chat keeps the runtime its conversation started
- * on. Null from a service that does not say.
+ * on. Null from a service that does not say. `chosen`: the provider and the model that a person chose for this chat.
  */
-export async function readAgentSessionRuntime({ sessionId }: { sessionId: string }): Promise<ModelProvider | null> {
-  return (await callJson({ path: sessionPath(sessionId), method: 'GET' }, sessionRuntimeSchema)).runtime ?? null;
+export async function readAgentSessionRuntime({
+  sessionId,
+}: {
+  sessionId: string;
+}): Promise<{ runtime: ModelProvider | null; chosen: ChatModelChoice | null }> {
+  const { runtime, session } = await callJson({ path: sessionPath(sessionId), method: 'GET' }, sessionRuntimeSchema);
+  return { runtime: runtime ?? null, chosen: session ? { provider: session.provider, model: session.model } : null };
 }
 
 export async function resolveAgentRequest({
@@ -361,6 +383,11 @@ export async function setAgentMode({
 }): Promise<AgentSession> {
   return (await callJson({ path: `${sessionPath(sessionId)}/mode`, method: 'POST', body: { permissionMode } }, sessionEnvelopeSchema))
     .session;
+}
+
+/** The provider and the model of a chat from its next message on; a 409 when the chat has a conversation on another provider. */
+export async function setAgentModel({ sessionId, provider, model }: { sessionId: string } & ChatModelChoice): Promise<void> {
+  await callJson({ path: `${sessionPath(sessionId)}/model`, method: 'POST', body: { provider, model } }, sessionEnvelopeSchema);
 }
 
 /**
@@ -786,17 +813,45 @@ export async function tellAgentAnthropicKeyChanged(): Promise<boolean> {
   return (await callJson({ path: '/anthropic-key/changed', method: 'POST', timeoutMs: KEY_TAKE_TIMEOUT_MS }, takenSchema)).taken;
 }
 
+/** Has madison-agentd ask this app for the person's own MCP servers again. False when it did not take them. */
+export async function tellAgentMcpServersChanged(): Promise<boolean> {
+  return (await callJson({ path: '/mcp-servers/changed', method: 'POST', timeoutMs: KEY_TAKE_TIMEOUT_MS }, takenSchema)).taken;
+}
+
+const mcpTestSchema = z.union([
+  z.object({
+    ok: z.literal(true),
+    tools: z.array(
+      z.object({ name: z.string(), remote: z.string(), description: z.string(), inputSchema: z.record(z.string(), z.unknown()) }),
+    ),
+  }),
+  z.object({ ok: z.literal(false), problem: z.enum(CUSTOM_PROBLEMS) }),
+]);
+
+/** The tools of a person's own MCP server, or a fixed word for what is wrong. madison-agentd makes the connection, and keeps nothing of this. */
+export async function testAgentMcpServer(server: {
+  url: string;
+  headers: Record<string, string>;
+  ownNetwork: boolean;
+}): Promise<z.infer<typeof mcpTestSchema>> {
+  // The service ends the test itself after CUSTOM_LIMITS.testMs.
+  return callJson(
+    { path: '/mcp-servers/test', method: 'POST', body: server, timeoutMs: CUSTOM_LIMITS.testMs + REQUEST_TIMEOUT_MS / 2 },
+    mcpTestSchema,
+  );
+}
+
 /**
  * What madison-agentd says of its model provider and of the Codex sign-in (`GET /health`). Each is null from a service that does
  * not say.
  */
 export async function readAgentProvider(): Promise<{ provider: AgentProvider | null } & AgentCodexState> {
-  const { provider, codexLogin, codexLoginRefused, codexKeyRefused, codexEndpoint, codexKey, geminiKey, lastCall } = await callJson(
-    { path: '/health', method: 'GET', timeoutMs: LOGIN_READ_TIMEOUT_MS },
-    agentProviderAnswerSchema,
-  );
+  const answer = await callJson({ path: '/health', method: 'GET', timeoutMs: LOGIN_READ_TIMEOUT_MS }, agentProviderAnswerSchema);
+  const { provider, defaultModels, codexLogin, codexLoginRefused, codexKeyRefused, codexEndpoint, codexKey, geminiKey, lastCall } = answer;
+  const { openrouterKey, openrouterTest } = answer;
   return {
     provider: provider ?? null,
+    defaultModels: defaultModels ?? {},
     codexLogin: codexLogin ?? null,
     codexLoginRefused: codexLogin === 'refused' ? (codexLoginRefused ?? null) : null,
     codexKeyRefused: codexKeyRefused === true,
@@ -804,8 +859,18 @@ export async function readAgentProvider(): Promise<{ provider: AgentProvider | n
     codexEndpoint: codexEndpoint === true ? true : null,
     codexSendsNoKey: codexKey === null ? true : codexKey === undefined ? null : false,
     geminiSendsNoKey: geminiKey === null ? true : geminiKey === undefined ? null : false,
+    openRouterSendsNoKey: openrouterKey === null ? true : openrouterKey === undefined ? null : false,
+    openRouterTest: openrouterTest ?? null,
     lastCall: lastCall ?? {},
   };
+}
+
+/**
+ * The tool test of a model of OpenRouter: starts it again, or lets a model that did not pass it work with reads only. The state comes with
+ * `readAgentProvider`. False when the service has no such model to test.
+ */
+export async function tellAgentOpenRouterModel(input: { action: 'test' | 'read-only'; model: string }): Promise<boolean> {
+  return (await callJson({ path: '/openrouter/model', method: 'POST', body: input, timeoutMs: KEY_TAKE_TIMEOUT_MS }, takenSchema)).taken;
 }
 
 /**

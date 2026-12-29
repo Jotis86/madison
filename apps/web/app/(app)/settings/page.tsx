@@ -1,6 +1,7 @@
 import { notFound } from 'next/navigation';
 
 import { logger } from '@madison/core/logger';
+import { customMcpOn } from '@madison/core/madison';
 
 import { type StaffSession, withStaffWorkspace } from '@/libs/auth';
 import { isCloudMode } from '@/libs/auth/cloud-staff';
@@ -29,6 +30,6 @@ export default async function SettingsPage() {
   return withStaffWorkspace(async (staff) => {
     if (isCloudMode()) return <CloudSettingsView exit={await exitOf(staff)} />;
     if (!isSelfHosted()) notFound();
-    return <SettingsView />;
+    return <SettingsView mcpServers={customMcpOn()} />;
   });
 }

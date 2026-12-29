@@ -21,12 +21,12 @@ The command checks Docker, downloads the files of the release that it belongs to
 
 The page answers on this computer only (127.0.0.1). The secrets that Madison's services share are made by the install and kept in `.env`, mode 600. The command never prints them.
 
-| Command                                         | What it does                                                                                                                                                       |
-| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `npx @zernio/madison`                           | Installs (the first time) and starts. Run it again at any time: it asks only for what is missing.                                                                  |
-| `npx @zernio/madison start` / `stop` / `status` | Starts Madison, stops it (your data stays), or shows what runs (exit code 0 when it is all healthy).                                                               |
-| `npx @zernio/madison@latest update`             | Makes a backup, gets the newest release, and starts it. `company/` is not touched, and the settings of `.env` stay (setup adds new ones). It refuses a git clone.  |
-| `npx @zernio/madison uninstall`                 | Removes the containers. Your data stays. It prints the command that deletes it. In Zernio, [Madison's rules and its access](#madison-in-your-zernio-account) stay. |
+| Command                                         | What it does                                                                                                                                                                                                                       |
+| ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npx @zernio/madison`                           | Installs (the first time) and starts. Run it again at any time: it asks only for what is missing.                                                                                                                                  |
+| `npx @zernio/madison start` / `stop` / `status` | Starts Madison, stops it (your data stays), or shows what runs (exit code 0 when it is all healthy).                                                                                                                               |
+| `npx @zernio/madison@latest update`             | Makes a backup, gets the newest release, and starts it. `company/` is not touched, and the settings of `.env` stay (setup adds new ones). It refuses a git clone.                                                                  |
+| `npx @zernio/madison uninstall`                 | Asks what happens to rules that change ads without asking, then removes the containers. Your data stays. It prints the command that deletes it. In Zernio, [Madison's rules and its access](#madison-in-your-zernio-account) stay. |
 
 Options: `--dir <folder>`, `--no-open`, `--terminal`, `--fresh`, `--yes`, and with `--yes` or `--terminal` `--company "<name>"`.
 
@@ -55,11 +55,11 @@ The checksum finds a broken or cut download. It does not find a release that was
 Get the files of a release. [The list of releases](https://github.com/zernio-dev/madison/releases) has the newest one:
 
 ```sh
-git clone --branch v0.1.8 https://github.com/zernio-dev/madison
+git clone --branch v0.1.9 https://github.com/zernio-dev/madison
 cd madison
 ```
 
-To use the newest code, leave out `--branch v0.1.8`. The steps are the same: your computer then builds the images itself.
+To use the newest code, leave out `--branch v0.1.9`. The steps are the same: your computer then builds the images itself.
 
 Run these in that folder.
 
@@ -141,7 +141,7 @@ Run both again after you add an ad account to `company/madison.yaml` or change a
 
 ### Madison in your Zernio account
 
-Zernio runs the rules, not your computer. So after you stop or uninstall Madison, these stay in your Zernio account until you remove them there: Madison's own rules, the rules that you made (also one that changes ads without asking), and the access of Madison or its API key. Before you uninstall, press **Stop all automatic rules** on the **Rules** page. The button is there while such a rule is on, or when Madison cannot read all rules. With a key that can only read there is no button: pause the rules in Zernio. Then delete the rules that you do not need, and remove Madison's access or the key in Zernio. The button pauses the rules on the ad accounts that Madison has now: look in Zernio for rules on an ad account that you used before.
+Zernio runs the rules, not your computer. So after you stop or uninstall Madison, these stay in your Zernio account until you remove them there: Madison's own rules, the rules that you made (also one that changes ads without asking), and the access of Madison or its API key. `npx @zernio/madison uninstall` and `--fresh` look for rules that change ads without asking, on the ad accounts that Madison has now. If one is on, you choose: pause these rules, or keep them on. Rules that only alert, and rules that ask first, stay on. If Madison cannot read the rules (it is off, or Zernio does not answer), it says so, and you cancel or go on. In a script, choose with `--rules pause-automatic` or `--rules keep`: without it, `uninstall` ends with an error and changes nothing while such a rule is on, or when Madison cannot read the rules. `pause-automatic` also ends with an error, and leaves Madison there, when a rule could not be paused, or when Madison is off or not sure that all are paused. It names the rules that are paused and the ones that are still on. `--rules keep` always goes on. `npx @zernio/madison stop` asks nothing: it only says that such rules go on. There is no question when you remove the containers with Docker (`docker compose down`) or delete the folder: press **Stop all automatic rules** on the **Rules** page first. The button is there while such a rule is on, or when Madison cannot read all rules. With a key that can only read, pause the rules in Zernio. Then delete the rules that you do not need, and remove Madison's access or the key in Zernio. The button and the command pause the rules on the ad accounts that Madison has now: look in Zernio for rules on an ad account that you used before.
 
 On this computer, the volumes stay (your data; `npx @zernio/madison uninstall` prints the command that deletes them), the Docker images (`docker image ls` shows them), and Madison's folder, with `.env`, `company/` and `backups/`. They hold your keys and your chats: delete them yourself when you do not need them.
 
@@ -251,13 +251,21 @@ Madison runs on Claude by default. In **Settings > Connections**, and in the pan
 
 ## Update
 
-A release is a version, such as 0.1.8. [The list of releases](https://github.com/zernio-dev/madison/releases) says what changed.
+A release is a version, such as 0.1.9. [The list of releases](https://github.com/zernio-dev/madison/releases) says what changed.
 
-**Madison tells you.** When there is a newer release, the side menu has the button **Update to** with its number. It opens the command for your install, which you copy and run in a terminal, or this guide when the computer has no Node.js: Madison never updates by itself. For this, Madison asks `https://github.com/zernio-dev/madison/releases/latest` for the number of the newest release, at most once in 24 hours, and only while you have a page of Madison open. The request has no version, no id, no cookie and no other data of your install: only the name `Madison`, and the same general headers as every program that uses this kind of request. GitHub sees the internet address of your computer, as when you install or update. When GitHub cannot be reached, nothing happens. To turn it off, go to **Settings > Check for new versions**: then Madison asks nothing.
+**Madison tells you.** When there is a newer release, the side menu has the button **Update to** with its number. It opens the command for your install, which you copy and run in a terminal, or this guide when the computer has no Node.js: Madison never updates by itself. For this, Madison asks `https://github.com/zernio-dev/madison/releases/latest` for the number of the newest release, at most once in 24 hours, and only while you have a page of Madison open. The request has no version, no id, no cookie and no other data of your install: only the name `Madison`, and the same general headers as every program that uses this kind of request. GitHub sees the internet address of your computer, as when you install or update. When GitHub cannot be reached, nothing happens. To turn it off, go to **Settings > Check for new versions**: then Madison asks nothing. A clone of another repository, such as your own copy, gets its new versions from there: then Madison asks nothing, and Settings has no such switch.
 
 **Installed with `npx` or `curl`:** run `npx @zernio/madison@latest update` (with `--dir <folder>` when Madison is not in `~/madison`). It needs Node.js 20 or later: when you installed with `curl` and have no Node, [install Node](https://nodejs.org/en/download) first. It backs up first, and prints the name of the backup. Keep that name: [Go back](#go-back) needs it.
 
-**In a clone:**
+**In a clone:** run `scripts/update` in Madison's folder. It works on a release and on `main`, and it needs Docker and `curl`:
+
+1. It checks that this is a clone of `zernio-dev/madison` with no changed files of Madison, and that there is a newer release. `.env` and `company/` are yours, and do not count as changed.
+2. It backs up, with `scripts/backup`. When that fails, it stops there.
+3. It gets the files of the newest release (on `main`: `git pull`), and starts it with `scripts/setup`.
+
+When step 3 fails, it says how things are. If the files are still the old ones, there is nothing to undo. If git stopped half way, it prints the command that gets the old files back. If `scripts/setup` fails, it prints the commands of [Go back](#go-back), with your version and the name of the backup. It does not go back by itself.
+
+**In a clone by hand,** when it has no `scripts/update` yet (0.1.8 and older), or when you work on another branch:
 
 1. Back up. An update can change the database, and there is no way back without a backup:
 
@@ -267,10 +275,10 @@ A release is a version, such as 0.1.8. [The list of releases](https://github.com
 
    Go on only when it gives no error. Write down the file, and the last line: that is the version you run now. [`backup.md`](backup.md) says what is in the file.
 
-2. Get the files of the new release, and start it. On `main`, use `git pull` in place of `git checkout v0.1.8`:
+2. Get the files of the new release, and start it. On `main`, use `git pull` in place of `git checkout v0.1.9`:
 
    ```sh
-   git fetch --tags && git checkout v0.1.8 &&
+   git fetch --tags && git checkout v0.1.9 &&
      scripts/setup
    ```
 
@@ -288,7 +296,7 @@ A release is a version, such as 0.1.8. [The list of releases](https://github.com
 
 The volumes have fixed names, so every clone of Madison on one computer uses the same ones. A new clone next to an earlier install (a test, an older version) therefore finds its data.
 
-**In the browser** (the one command, or `scripts/setup --web`): setup finds the folder of the earlier Madison from its containers, copies its `.env` and its company folder as **k** below does, and starts Madison with the data. Nothing is deleted. The first page says that it kept the data, and offers **Start fresh**: a window says what goes, and you type `delete`. Then setup, which waits in the terminal, deletes the volumes as **d** below does and starts Madison again, empty. Only the logged-in owner can choose, and only while setup waits: setup reads the choice from the web app on this computer with a key that it makes for this one run and then removes. When setup does not wait (you pressed Ctrl-C, or there is no terminal), the page says the data stays, and shows `scripts/setup --fresh`. When setup cannot find that folder, it asks in the terminal as below; with no terminal, it stops and deletes nothing.
+**In the browser** (the one command, or `scripts/setup --web`): setup finds the folder of the earlier Madison from its containers, copies its `.env` and its company folder as **k** below does, and starts Madison with the data. Nothing is deleted. The first page says that it kept the data, and offers **Start fresh**: a window says what goes, and you type `delete`. When [rules in Zernio](#madison-in-your-zernio-account) change ads without asking, the window says how many. Madison turns them off first, or you choose to keep them running. When one of them stays on, the window names it, and nothing is deleted. When Madison cannot read the rules, or its key can only read, you can go on only after you choose to keep them running. Then setup, which waits in the terminal, deletes the volumes as **d** below does and starts Madison again, empty. Only the logged-in owner can choose, and only while setup waits: setup reads the choice from the web app on this computer with a key that it makes for this one run and then removes. When setup does not wait (you pressed Ctrl-C, or there is no terminal), the page says the data stays, and shows `scripts/setup --fresh`. When setup cannot find that folder, it asks in the terminal as below; with no terminal, it stops and deletes nothing.
 
 **In the terminal:** when `.env` of the new clone has no `MADISON_POSTGRES_PASSWORD`, `scripts/setup` stops and asks:
 
@@ -298,7 +306,7 @@ Keep it (you need its .env and its company folder) or delete it and start fresh?
 ```
 
 - **k** keeps it. Setup asks for the folder of that Madison (you can drag the folder into the terminal), and copies its `.env` and its company folder here, with the git history. You edit no file. In a script, or to skip the question, run `scripts/setup --from <that folder>` (it works with `--yes` too). The new clone keeps its own lines for the images, and gets the password of the database, the secret key that opens the stored Zernio key, and the other settings of the old `.env`. The data needs that company folder: every row carries the `workspace.id` of its `madison.yaml`, and with a new company folder Madison shows none of it (the sign-in page then says that the data is of another company folder). When the old `.env` names a company folder by a full path (`MADISON_COMPANY_DIR`), that folder stays where it is, and the new clone uses it there. It also copies the old `.env.claude` (the Claude login of a team) when the new clone has none, and it keeps the settings of the new `.env` that the old one does not have. Setup changes nothing in the old folder. A database that started without a password has the password `madison`: if the old `.env` has no `MADISON_POSTGRES_PASSWORD`, write `MADISON_POSTGRES_PASSWORD=madison` in the old `.env`, and run setup again. Note that `docker compose up` in the new clone replaces the containers of the earlier one, because every clone has the project name `madison`.
-- **d** deletes it. Setup lists the volumes and asks you to type `delete`. Then it stops and removes all containers of the project `madison` (`docker compose down --remove-orphans`), also those of another clone that runs, and deletes those four volumes, by their names in `compose.yaml`: the chats and their files, the Claude Code files, and the database last. No other volume, image or container is touched. If a container still uses a volume, or Docker cannot delete one, setup stops and says which. Back up first if you may want the data (`scripts/backup`, in the clone that runs it): there is no way back.
+- **d** deletes it. Setup first asks about [the rules in Zernio](#madison-in-your-zernio-account) that change ads without asking, because they go on. Then it lists the volumes and asks you to type `delete`. Then it stops and removes all containers of the project `madison` (`docker compose down --remove-orphans`), also those of another clone that runs, and deletes those four volumes, by their names in `compose.yaml`: the chats and their files, the Claude Code files, and the database last. No other volume, image or container is touched. If a container still uses a volume, or Docker cannot delete one, setup stops and says which. Back up first if you may want the data (`scripts/backup`, in the clone that runs it): there is no way back.
 
 `scripts/setup --fresh` asks the same **d** question at once, also when the data was kept before. `scripts/setup --yes`, or a run with no terminal, never deletes: it stops with the same reason. To run two Madisons at the same time, see **Names** above.
 
@@ -345,6 +353,8 @@ It is done only when it says that Madison is back. It stops at the first error, 
 3. **Anything else.** Your data of now is still there. Do not start the older version: it would use the newer database. Correct what it said and run the same commands again. Or go back to the new version. In a clone: `git checkout` of it, `scripts/setup`, and `docker compose up -d --build --wait`. Installed with `npx` or `curl`: run the lines with `curl`, `tar` and `echo "$version"` again, with the number of the new version in `version=`, and then `docker compose up -d --wait`.
 
 If you use `main`, the version is a commit, and `git checkout main` goes to the newest code again. If that older version has no file `compose.build.yaml`, delete the line `COMPOSE_FILE` from `.env` first: it always builds its images.
+
+A version before 0.1.9 has no `scripts/update`. After you go back to one, Madison can still show that command: use the steps under "In a clone by hand" of [Update](#update).
 
 ## Build from source
 

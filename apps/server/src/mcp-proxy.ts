@@ -23,7 +23,9 @@
 
 import { randomBytes } from 'node:crypto'
 import type { McpServerConfig } from '@anthropic-ai/claude-agent-sdk'
+import { isCustomServerName, isCustomTool } from '@madison/chat-tools'
 import { AGENT_WRITE_TOOLS, isUnattendedTurn, siteRefusalOf, writeHookDecision } from './agent-actions.ts'
+import type { CustomMcp } from './custom-mcp.ts'
 import {
   jobToolDecision,
   ZERNIO_GATEWAY,
@@ -36,6 +38,7 @@ import {
 } from './guard.ts'
 import { type BrainFolder, HARNESS_READ_TOOLS, HARNESS_WRITE_TOOL, harnessTools } from './harness-tools.ts'
 import { listedTools, serveTools, type ToolDefinition } from './madison-mcp.ts'
+import { readOnlyRefusal } from './read-only-gate.ts'
 import {
   callKey,
   CHAT_METHODS,
@@ -68,7 +71,7 @@ export type ProxyScope = { kind: 'chat'; sessionId: string } | { kind: 'job'; jo
  */
 type Entry =
   | { scope: ProxyScope; lastUsed: number; threads?: undefined }
-  | { scope: null; lastUsed: number; threads: Map<string, Bound>; threadHeader: boolean }
+  | { scope: null; lastUsed: number; threads: Map<string, Bound>; threadHeader: boolean; gated: boolean }
 /**
  * The request header that names the thread of a call, for an agent whose MCP client cannot put it in each call (the Gemini
  * CLI): Madison sets it in the client's config of one session, where the model cannot change it. Never sent upstream.
@@ -76,7 +79,15 @@ type Entry =
 export const THREAD_HEADER = 'x-madison-thread'
 
 /** One thread of an agent process: its scope, and the calls of it that wait for a card (aborted when the thread ends). */
-type Bound = { scope: ProxyScope & { kind: 'chat' | 'job' }; holds: Set<AbortController> }
+type Bound = { scope: ProxyScope & { kind: 'chat' | 'job' }; holds: Set<AbortController>; gate: ReadOnlyGate | null }
+
+/**
+ * Read at each call of a thread: why its model can only read now (read-only-gate.ts), or null when it passed the tool test. The one who
+ * binds the thread knows its model.
+ */
+export type ReadOnlyGate = () => string | null
+/** A thread that came with no gate, on a key whose threads all need one. */
+const NO_GATE = 'Madison does not know what this model may do.'
 
 /** One call that waits in the proxy for staff's Allow. `toolUseId` names the call on its card. */
 export type HeldCall = { sessionId: string; toolName: string; input: Record<string, unknown>; toolUseId: string; signal: AbortSignal }
@@ -137,12 +148,6 @@ export function proxyDecision(scope: ProxyScope, toolName: string, args: Record<
   return { behavior: 'allow' }
 }
 
-/** The rule for one JSON-RPC message, as `canonical()` rebuilt it. */
-function messageDecision(scope: ProxyScope, server: string, m: Record<string, unknown>): Decision {
-  const rule = methodRule(scope.kind, server, m)
-  return rule.behavior === 'tool' ? proxyDecision(scope, rule.toolName, rule.args) : rule
-}
-
 /** The thread a message names in `params._meta.threadId`, as the agent sent it; null when there is none. */
 function threadOf(m: Record<string, unknown>): string | null {
   const meta = isMessage(m.params) ? m.params._meta : undefined
@@ -152,7 +157,7 @@ function threadOf(m: Record<string, unknown>): string | null {
 
 export class McpProxy {
   /** Calls that staff allowed and that have not run yet, by chat. */
-  private approvals = new Map<string, { call: string; at: number }[]>()
+  private approvals = new Map<string, { call: string; at: number; server: string | null }[]>()
   private upstreams = new Map<string, { url: string; headers: Record<string, string> }>()
   private keys = new Map<string, Entry>()
   private baseUrl: string
@@ -160,6 +165,8 @@ export class McpProxy {
   private fetchFn: typeof fetch
   private now: () => number
   private host: ProxyHost | null = null
+  /** The person's own MCP servers (custom-mcp.ts); null when the feature is off. */
+  private custom: CustomMcp | null = null
   private holdMs: number
   /** askBeforeCalls(): the tools a chat calls without a card, as Claude Code's allowedTools; null when nothing asks. */
   private askExempt: (() => readonly string[]) | null = null
@@ -211,6 +218,27 @@ export class McpProxy {
     }
   }
 
+  setCustom(custom: CustomMcp | null): void {
+    this.custom = custom
+  }
+
+  private isProxied(name: string): boolean {
+    return this.upstreams.has(name) || (isCustomServerName(name) && this.custom?.has(name) === true)
+  }
+
+  /** The rule for one tool call: `proxyDecision`, and for a person's own server the rule of custom-mcp.ts. */
+  decide(scope: ProxyScope, toolName: string, args: Record<string, unknown>): Decision {
+    if (scope.kind !== 'chat' || !isCustomTool(toolName) || !this.custom || toolNameProblem(toolName, RULED_TOOLS))
+      return proxyDecision(scope, toolName, args)
+    return this.custom.decide(scope.sessionId, toolName)
+  }
+
+  /** The rule for one JSON-RPC message, as `canonical()` rebuilt it. */
+  private messageDecision(scope: ProxyScope, server: string, m: Record<string, unknown>): Decision {
+    const rule = methodRule(scope.kind, server, m)
+    return rule.behavior === 'tool' ? this.decide(scope, rule.toolName, rule.args) : rule
+  }
+
   setLog(log: (msg: string) => void): void {
     this.log = log
   }
@@ -229,13 +257,16 @@ export class McpProxy {
     this.keys.set(key, { scope, lastUsed: this.now() })
     const servers: Record<string, McpServerConfig> = {}
     for (const [name, def] of Object.entries(all)) {
-      servers[name] = this.upstreams.has(name)
+      servers[name] = this.isProxied(name)
         ? { type: 'http', url: `${this.baseUrl}${PROXY_PATH}/${encodeURIComponent(name)}`, headers: { Authorization: `Bearer ${key}` } }
         : def
     }
     const release = () => {
       this.keys.delete(key)
-      if (scope.kind === 'chat') this.approvals.delete(scope.sessionId)
+      if (scope.kind === 'chat') {
+        this.approvals.delete(scope.sessionId)
+        this.custom?.processEnded(scope.sessionId)
+      }
     }
     return { servers, release }
   }
@@ -248,23 +279,30 @@ export class McpProxy {
    */
   processServers(
     all: Record<string, McpServerConfig>,
-    opts: { threadHeader?: boolean } = {},
+    /** `gated`: a thread of this key that comes with no gate can only read (`bindThread`). */
+    opts: { threadHeader?: boolean; gated?: boolean } = {},
   ): { servers: Record<string, McpServerConfig>; key: string; release: () => void } {
     if (!this.host) throw new Error('the MCP proxy has no host: an agent process needs it for the chats’ tools and cards')
     const key = randomBytes(32).toString('hex')
     const threads = new Map<string, Bound>()
-    this.keys.set(key, { scope: null, lastUsed: this.now(), threads, threadHeader: opts.threadHeader === true })
+    this.keys.set(key, {
+      scope: null,
+      lastUsed: this.now(),
+      threads,
+      threadHeader: opts.threadHeader === true,
+      gated: opts.gated === true,
+    })
     const through = (name: string): McpServerConfig => ({
       type: 'http',
       url: `${this.baseUrl}${PROXY_PATH}/${encodeURIComponent(name)}`,
       headers: { Authorization: `Bearer ${key}` },
     })
     const servers: Record<string, McpServerConfig> = {}
-    for (const name of Object.keys(all)) if (this.upstreams.has(name) && name !== MADISON_SERVER) servers[name] = through(name)
+    for (const name of Object.keys(all)) if (this.isProxied(name) && name !== MADISON_SERVER) servers[name] = through(name)
     servers[MADISON_SERVER] = through(MADISON_SERVER)
     // Only HTTP servers go through the proxy: another kind (a command) runs only with Claude Code. Said once
     // for each set: Gemini starts a process for each chat and job.
-    const left = Object.keys(all).filter((name) => name !== MADISON_SERVER && !this.upstreams.has(name))
+    const left = Object.keys(all).filter((name) => name !== MADISON_SERVER && !this.isProxied(name))
     const said = left.join(', ')
     if (left.length > 0 && said !== this.saidLeft)
       this.log(
@@ -280,18 +318,20 @@ export class McpProxy {
     return { servers, key, release }
   }
 
-  /** From now on, a call of the process with `key` that names `threadId` gets the rules of `scope`. */
-  bindThread(key: string, threadId: string, scope: ProxyScope): void {
-    const threads = this.keys.get(key)?.threads
-    if (!threads) throw new Error('bindThread: not a key of an agent process')
+  /** From now on, a call of the process with `key` that names `threadId` gets the rules of `scope`, and `gate` on top. */
+  bindThread(key: string, threadId: string, scope: ProxyScope, gate: ReadOnlyGate | null = null): void {
+    const entry = this.keys.get(key)
+    if (!entry?.threads) throw new Error('bindThread: not a key of an agent process')
+    const { threads } = entry
     if (!THREAD_ID.test(threadId)) throw new Error('bindThread: a thread id is printable ASCII without spaces, at most 200 characters')
     if (scope.kind !== 'chat' && scope.kind !== 'job') throw new Error('bindThread: a thread belongs to a chat or a job')
     const bound = threads.get(threadId)
+    const gateOf = gate ?? (entry.gated ? () => NO_GATE : null)
     if (bound) {
-      if (sameScope(bound.scope, scope)) return
+      if (sameScope(bound.scope, scope)) return void (bound.gate = gateOf)
       throw new Error(`bindThread: thread ${threadId} is bound to another ${bound.scope.kind}`)
     }
-    threads.set(threadId, { scope: { ...scope }, holds: new Set() })
+    threads.set(threadId, { scope: { ...scope }, holds: new Set(), gate: gateOf })
   }
 
   /** The thread ended: its calls are refused from now on, the ones that wait for a card too. */
@@ -300,13 +340,22 @@ export class McpProxy {
     const bound = threads?.get(threadId)
     if (!threads || !bound) return
     threads.delete(threadId)
+    if (bound.scope.kind === 'chat') this.custom?.processEnded(bound.scope.sessionId)
     for (const hold of bound.holds) hold.abort()
   }
 
-  /** A staff member allowed this tool call on the chat's card: it may run once. Calls that need no approval are not kept. */
-  approve(sessionId: string, toolName: string, input: Record<string, unknown>): void {
-    if (proxyDecision({ kind: 'chat', sessionId }, toolName, input).behavior !== 'ask') return
-    this.approvals.set(sessionId, [...(this.approvals.get(sessionId) ?? []), { call: callKey(toolName, input), at: this.now() }])
+  /** A staff member allowed this tool call on the chat's card: it may run once. Calls that need no approval are not kept. `server`: `serverOf` when the card opened. */
+  approve(sessionId: string, toolName: string, input: Record<string, unknown>, server: string | null = this.serverOf(toolName)): void {
+    // One for a person's own server is kept also when its rule is Allow by now: the rule can be of another server (useApproval).
+    const { behavior } = this.decide({ kind: 'chat', sessionId }, toolName, input)
+    if (behavior === 'deny' || (behavior === 'allow' && server === null)) return
+    const approval = { call: callKey(toolName, input), at: this.now(), server }
+    this.approvals.set(sessionId, [...(this.approvals.get(sessionId) ?? []), approval])
+  }
+
+  /** Which of the person's own servers a tool is of now (`CustomMcp.serverOf`); null for every other tool. */
+  private serverOf(toolName: string): string | null {
+    return this.custom?.serverOf(toolName) ?? null
   }
 
   /** The turn was stopped: a call that staff allowed and that did not run yet needs a new card. */
@@ -314,15 +363,18 @@ export class McpProxy {
     this.approvals.delete(sessionId)
   }
 
-  /** Uses up the approval of this call; false when there is none. */
-  private useApproval(scope: ProxyScope, server: string, params: unknown): boolean {
-    if (scope.kind !== 'chat' || !isMessage(params)) return false
+  /** Uses up the approval of this call: `other` when its card was for another own server of the same name. */
+  private useApproval(scope: ProxyScope, server: string, params: unknown): 'yes' | 'none' | 'other' {
+    if (scope.kind !== 'chat' || !isMessage(params)) return 'none'
     const fresh = (this.approvals.get(scope.sessionId) ?? []).filter(({ at }) => this.now() - at <= APPROVAL_MS)
-    const call = callKey(`mcp__${server}__${String(params.name)}`, params.arguments)
-    const index = fresh.findIndex((approval) => approval.call === call)
+    const toolName = `mcp__${server}__${String(params.name)}`
+    const call = callKey(toolName, params.arguments)
+    const now = this.serverOf(toolName)
+    const right = fresh.findIndex((approval) => approval.call === call && approval.server === now)
+    const index = right >= 0 ? right : fresh.findIndex((approval) => approval.call === call)
     if (index >= 0) fresh.splice(index, 1)
     this.approvals.set(scope.sessionId, fresh)
-    return index >= 0
+    return right >= 0 ? 'yes' : index >= 0 ? 'other' : 'none'
   }
 
   get liveKeys(): number {
@@ -349,13 +401,16 @@ export class McpProxy {
     if (!entry) return error(401, 'unauthorized', 'missing or invalid proxy key')
     // Madison's own tools, served here, for an agent process only (Claude Code has them in-process).
     const own = entry.threads !== undefined && server === MADISON_SERVER
-    const upstream = own ? undefined : this.upstreams.get(server)
-    if (!own && !upstream) return error(404, 'not_found', `no MCP server ${server}`)
+    // A person's own server: this service answers for it, and makes the calls (custom-mcp.ts).
+    const custom = isCustomServerName(server) && this.custom?.has(server) ? this.custom : null
+    const here = own || custom !== null
+    const upstream = here ? undefined : this.upstreams.get(server)
+    if (!here && !upstream) return error(404, 'not_found', `no MCP server ${server}`)
     // Streamable HTTP: POST sends messages, GET opens the server's event stream, DELETE ends the session.
     if (req.method !== 'POST' && req.method !== 'GET' && req.method !== 'DELETE')
       return error(405, 'method_not_allowed', `${req.method} is not used by MCP`)
     // Madison's server keeps no session and sends nothing unasked.
-    if (own && req.method !== 'POST') return error(405, 'method_not_allowed', `${server} answers POST only`)
+    if (here && req.method !== 'POST') return error(405, 'method_not_allowed', `${server} answers POST only`)
 
     const headers: Record<string, string> = {}
     for (const name of FORWARD_REQUEST) {
@@ -370,6 +425,9 @@ export class McpProxy {
       const checked = await this.check(entry, server, bytes, req.signal, named !== null && THREAD_ID.test(named) ? named : null)
       if (checked instanceof Response) return checked
       if (own) return this.serveOwn(checked)
+      if (custom && checked.batch) return error(400, 'invalid_request', 'send one JSON-RPC message per request')
+      const chat = checked.scope?.kind === 'chat' ? { sessionId: checked.scope.sessionId, checked: checked.customServer ?? null } : null
+      if (custom) return custom.serve(server, checked.message, chat, req.signal)
       body = checked.body
       headers['content-type'] = 'application/json'
     }
@@ -455,12 +513,17 @@ export class McpProxy {
         denied.set(m, clash)
         continue
       }
-      const d = messageDecision(scope, server, m)
+      const d = this.messageDecision(scope, server, m)
       if (d.behavior === 'deny') denied.set(m, d.message)
-      if (d.behavior === 'ask' && !this.useApproval(scope, server, m.params))
+      if (d.behavior === 'deny' || (d.behavior === 'allow' && !(this.custom && isCustomServerName(server)))) continue
+      const approval = this.useApproval(scope, server, m.params)
+      if (approval === 'other' || (d.behavior === 'ask' && approval === 'none'))
         denied.set(m, 'A staff member must allow this call on its card in the chat first. An Allow counts for one call.')
     }
-    if (denied.size === 0) return { body: JSON.stringify(batch ? messages : messages[0]), message: messages[0]!, scope }
+    if (denied.size === 0) {
+      const customServer = this.serverOf(`mcp__${server}__${String(isMessage(messages[0]!.params) ? messages[0]!.params.name : '')}`)
+      return { body: JSON.stringify(batch ? messages : messages[0]), message: messages[0]!, scope, batch, customServer }
+    }
     return this.refuse(scope, server, messages, denied, batch)
   }
 
@@ -495,7 +558,18 @@ export class McpProxy {
     const params = isMessage(m.params) ? m.params : {}
     if (method === 'tools/call' && params.task !== undefined) return deny('Tool calls as tasks are not used by this agent.')
     if (method !== 'tools/call' && TASK_METHODS.has(String(method))) return deny(`${String(method)} is not used by this agent.`)
-    let d = messageDecision(scope, server, m)
+    // A model that did not pass the tool test only reads: before any card is shown.
+    const readOnly = bound.gate?.() ?? null
+    if (readOnly !== null) {
+      const refused = readOnlyRefusal(
+        readOnly,
+        method,
+        `mcp__${server}__${String(params.name)}`,
+        isMessage(params.arguments) ? params.arguments : {},
+      )
+      if (refused !== null) return deny(refused)
+    }
+    let d = this.messageDecision(scope, server, m)
     // A job reads the brain with Madison's file tools, as Claude's job does with Read (JOB_CLI_TOOLS).
     if (method === 'tools/call' && scope.kind === 'job' && server === MADISON_SERVER && HARNESS_READ_TOOLS.includes(String(params.name)))
       d = { behavior: 'allow' }
@@ -510,6 +584,8 @@ export class McpProxy {
     if (askedForAll) d = { behavior: 'ask', message: 'Madison asks staff before each tool call in this install.' }
     const toolName = `mcp__${server}__${String(params.name)}`
     const input = isMessage(params.arguments) ? params.arguments : {}
+    // Before the card: what the card shows is what runs, also when the owner changes the servers while it waits.
+    const customServer = this.serverOf(toolName)
     if (method === 'tools/call' && scope.kind === 'chat' && d.behavior !== 'deny') {
       const ctx = this.host?.chat(scope.sessionId)
       if (!ctx) return deny('This chat is not open on the agent service.')
@@ -556,7 +632,7 @@ export class McpProxy {
       if (server === MADISON_SERVER)
         m = { ...m, params: { ...params, _meta: { ...(isMessage(params._meta) ? params._meta : {}), 'claudecode/toolUseId': toolUseId } } }
     }
-    return { body: JSON.stringify(m), message: m, scope }
+    return { body: JSON.stringify(m), message: m, scope, customServer }
   }
 
   /** Waits for staff's answer on the call's card; null when they allowed it, else why it is refused. */
@@ -628,8 +704,14 @@ export class McpProxy {
   }
 }
 
-/** What passed the check: the body to send on, the one message (of an agent process) and its scope. */
-type Checked = { body: string; message: Record<string, unknown>; scope: ProxyScope | null }
+/** What passed the check: the body to send on, the one message (of an agent process), its scope, and which own server it was checked for. */
+type Checked = {
+  body: string
+  message: Record<string, unknown>
+  scope: ProxyScope | null
+  batch?: boolean
+  customServer?: string | null
+}
 
 const sameScope = (a: ProxyScope, b: ProxyScope): boolean =>
   a.kind === 'chat'
@@ -638,13 +720,14 @@ const sameScope = (a: ProxyScope, b: ProxyScope): boolean =>
       ? b.kind === 'job' && a.jobId === b.jobId
       : a.kind === b.kind
 
-/** The servers for one CLI process: through the proxy when it is on, else the configured ones as before. */
+/** The servers for one CLI process: through the proxy when it is on, else the configured ones as before. `custom`: a person's own (chats only). */
 export function mcpServersFor(
   cfg: { mcp: { servers: Record<string, McpServerConfig> }; mcpProxy?: McpProxy | null },
   scope: ProxyScope,
+  custom: Record<string, McpServerConfig> = {},
 ): { servers: Record<string, McpServerConfig>; release: () => void } {
   if (!cfg.mcpProxy) return { servers: cfg.mcp.servers, release: () => {} }
-  return cfg.mcpProxy.servers(cfg.mcp.servers, scope)
+  return cfg.mcpProxy.servers({ ...cfg.mcp.servers, ...custom }, scope)
 }
 
 /**

@@ -32,6 +32,7 @@ import type {
   ZernioReply,
   ZernioSource,
   WorkspaceChatMore,
+  WorkspaceChatRpc,
 } from '../../../packages/core/madison/workspace-chat-rpc.ts';
 import type { JobModel, JobResultSchema, JobRunAnswer } from '../../../packages/core/madison/workspace-job-rpc.ts';
 import {
@@ -155,6 +156,7 @@ import {
   allowedCall,
   currentEvents,
   earlierConversation,
+  filesText,
   forHistory,
   noMark,
   type OldImage,
@@ -289,6 +291,11 @@ export type WorkspaceDeps = {
   bodyWaitMs?: number;
 };
 
+/**
+ * The form of a model's name, and never an API key: the rule of `isCloudModelId` (packages/core/madison/setup/cloud-keys-contract.ts), which
+ * the type check of this package cannot import. The web app has checked that the workspace may choose the model.
+ */
+const isModelId = (value: string): boolean => /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(value) && !/^(sk[-_]|AIza|AQ\.)/i.test(value);
 const MODEL_ERROR_LOG_CHARS = 300;
 const SIGTERM = 15;
 /** While a run goes, the alarm comes this often: well under the 70 to 140 seconds after which a quiet object is put away. */
@@ -333,7 +340,7 @@ const MAX_RULE_CONTEXT = 40_000;
 const TITLE_MS = 20_000;
 const RULE_DRAFT_MS = 60_000;
 const MAX_SMALL_TURNS = 3;
-type SentMessage = { chatId: string; messageId: string; text: string; images?: Uint8Array[]; note?: string; userEmail: string };
+type SentMessage = Parameters<WorkspaceChatRpc['sendMessage']>[1];
 /** The most of an app's note that a message keeps. */
 const MAX_NOTE = 10_000;
 /** The most confirms that one call of the app names. */
@@ -401,6 +408,8 @@ type Run = {
   modelChosen: boolean;
   /** The chosen model. */
   model: string | null;
+  /** The model that was chosen for its chat (`model` null: the provider's default); null when the workspace's runs. */
+  chatModel: { model: string | null } | null;
   /** What the provider answered to the calls of a job (noteJobAnswer): the last one, the models that gave tokens, and whether it refused one. */
   last: { model: string; answer: ModelAnswer } | null;
   goodModels: Set<string>;
@@ -1042,14 +1051,17 @@ export class Workspace implements HookHost {
   }
 
   private async takeMessage(message: SentMessage): Promise<ChatAnswer<{ seq: number }>> {
-    const { chatId, messageId, text, images = [], userEmail } = message;
+    const { chatId, messageId, text, images = [], files = [], stills = [], userEmail } = message;
     if (!PLAIN_ID.test(chatId) || !PLAIN_ID.test(messageId)) return refused(400, 'Not a chat or message id.');
-    if (typeof text !== 'string' || (text.trim() === '' && images.length === 0) || text.length > MAX_MESSAGE)
+    if (typeof text !== 'string' || (text.trim() === '' && images.length === 0 && files.length === 0) || text.length > MAX_MESSAGE)
       return refused(400, 'The message is empty or too long.');
-    const types = images.map((image) => this.deps.chatImages?.typeOf(image) ?? null);
-    const imageBytes = images.reduce((total, image) => total + image.length, 0);
-    if (images.length > MAX_IMAGES || imageBytes > MAX_IMAGE_BYTES || types.includes(null))
-      return refused(400, 'A message takes at most 5 images (PNG, JPEG, GIF or WebP), 4 MB together.');
+    // The stills of videos are kept after the images. The model gets the images only.
+    const toKeep = [...images, ...stills];
+    const types = toKeep.map((image) => this.deps.chatImages?.typeOf(image) ?? null);
+    const bytesOf = (list: Uint8Array[]) => list.reduce((total, image) => total + image.length, 0);
+    const imageBytes = bytesOf(images);
+    if (toKeep.length > MAX_IMAGES || files.length > MAX_IMAGES || bytesOf(toKeep) > MAX_IMAGE_BYTES || types.includes(null))
+      return refused(400, `A message takes at most ${MAX_IMAGES} images (PNG, JPEG, GIF or WebP), 4 MB together.`);
     // A message sent again (its answer was lost; the browser keeps its id) is the one stored: no second turn.
     const known = this.store.messageSeq(chatId, messageId);
     if (known !== null) return { ok: true, seq: known };
@@ -1060,7 +1072,9 @@ export class Workspace implements HookHost {
     if (this.store.waitingCards(chatId).length > 0) return refused(409, 'Answer the open card in this chat first.');
     if (images.length > 0 && this.store.imageBytes(chatId) + imageBytes > MAX_CHAT_IMAGE_BYTES)
       return refused(400, 'This chat has no room for more images. Start a new chat to send this one.');
-    const provider = await this.choice();
+    const chosen = await this.choice();
+    // Read once: the key is looked up for the provider that the chat then starts on.
+    const provider = this.store.chatModel(chatId)?.provider ?? chosen;
     // A chat keeps the provider it started with. With no key, the message is answered here. It takes a turn all the same: it is stored too.
     const keyMissing = !(await this.hasKey(this.store.chat(chatId)?.provider ?? provider));
     // What a run cut off by a restart held goes back first: else the day can look used up.
@@ -1094,17 +1108,17 @@ export class Workspace implements HookHost {
     // The caps have room again beside the runs that go: staff raised one.
     if (turn.ok && !keyMissing) this.full = false;
     // A message that no model reads (no key) has nothing kept.
-    const kept = images.length > 0 && !keyMissing;
+    const kept = toKeep.length > 0 && !keyMissing;
     if (kept) {
       const { chatImages } = this.deps;
       try {
         if (!chatImages) throw new Error('no place for images');
         // Counted before the save: one that is late or fails may still have written.
-        this.countToday('stored_day', imageBytes);
+        this.countToday('stored_day', bytesOf(toKeep));
         // A save that is late may still write: the chat is held until it ends.
         await withDeadline(this.deps.imageMs ?? IMAGE_MS, 'image save', () => {
           const release = this.holdChat(chatId);
-          return this.writes(chatImages.save(this.workspaceId, chatId, messageId, images).finally(release));
+          return this.writes(chatImages.save(this.workspaceId, chatId, messageId, toKeep).finally(release));
         });
       } catch (error) {
         // The same message, sent twice, may have run with its images: they stay.
@@ -1129,10 +1143,17 @@ export class Workspace implements HookHost {
     const waits = !keyMissing && (!counted || this.mustWait);
     if (waits && this.store.line().length >= MAX_LINE) return refused(429, LINE_FULL);
     this.store.addChat(chatId, provider, this.now());
+    // Only with a message that is taken: one that was refused leaves the chat as it is.
+    const own = message.onWorkspaceModel === true ? this.store.chatModel(chatId) : null;
+    if (own) {
+      this.store.dropChatModel(chatId);
+      this.emit(chatId, 'model.changed', { provider: own.provider, model: null });
+    }
     const stored = this.emit(chatId, 'user.message', {
       messageId,
       text,
       images: images.map((image, i) => ({ mediaType: types[i], bytes: image.length, ...(kept ? { stored: true } : {}) })),
+      ...(files.length > 0 ? { files: kept ? files : files.map((file) => ({ ...file, image: null })) } : {}),
       ...(typeof message.note === 'string' && message.note ? { note: message.note.slice(0, MAX_NOTE) } : {}),
       userEmail: String(userEmail ?? '').slice(0, 320),
     });
@@ -1478,10 +1499,15 @@ export class Workspace implements HookHost {
     }
   }
 
-  /** A title for a new chat from its first message. The chat has its first line until then, and keeps it when this fails. */
-  async writeTitle({ text }: { text: string }): Promise<ChatAnswer<{ title: string }>> {
+  /**
+   * A title for a new chat from its first message, on the provider of that chat: its words go to no other company. The chat has its first
+   * line until then, and keeps it when this fails. An older app gives no `chatId`: then the workspace's provider writes it.
+   */
+  async writeTitle({ chatId, text }: { chatId?: string; text: string }): Promise<ChatAnswer<{ title: string }>> {
     if (typeof text !== 'string' || text.trim() === '' || text.length > MAX_TITLE_TEXT) return refused(400, 'No text to name a chat from.');
-    const turn = await this.smallTurn({ instructions: TITLE_PROMPT, text: titlePrompt(text), small: true }, TITLE_MS);
+    if (chatId !== undefined && !PLAIN_ID.test(chatId)) return refused(400, 'Not a chat id.');
+    const own = chatId === undefined ? null : (this.store.chat(chatId)?.provider ?? this.store.chatModel(chatId)?.provider ?? null);
+    const turn = await this.smallTurn({ instructions: TITLE_PROMPT, text: titlePrompt(text), small: true }, TITLE_MS, own);
     if (!turn.ok) return refused(503, turn.message ?? 'The title was not written.');
     const title = cleanTitle(turn.text);
     return title ? { ok: true, title } : refused(503, 'The model answered no title.');
@@ -1507,10 +1533,14 @@ export class Workspace implements HookHost {
     return { ok: true, draft: ruleDraftAnswer(output, customerId, (line) => this.log(`workspace ${this.workspaceId}: ${line}`)) };
   }
 
-  /** One model call of this object, by the hook: the workspace's key and its tokens per day. `message`: Madison's own reason, for the person. */
+  /**
+   * One model call of this object, by the hook: the workspace's key and its tokens per day. `on`: a provider other than the workspace's.
+   * `message`: Madison's own reason, for the person.
+   */
   private async smallTurn(
     turn: SmallTurn,
     ms: number,
+    on: Provider | null = null,
   ): Promise<{ ok: true; text: string } | { ok: false; message: string | null; late: boolean }> {
     if (this.smallTurns.size >= MAX_SMALL_TURNS)
       return { ok: false, message: 'Madison is writing other texts now. Try again in a minute.', late: false };
@@ -1522,7 +1552,7 @@ export class Workspace implements HookHost {
     };
     this.smallTurns.set(token, entry);
     try {
-      const provider = await this.choice();
+      const provider = on ?? (await this.choice());
       const call = smallTurnCall(provider, this.store.meta('model'), turn);
       return await withDeadline(ms, 'short model call', async (signal) => {
         const request = new Request(`http://${AI_HOST}/t/${token}/${call.provider}${call.path}`, {
@@ -1555,6 +1585,26 @@ export class Workspace implements HookHost {
     if (!PLAIN_ID.test(chatId)) return refused(400, 'Not a chat id.');
     if (permissionMode !== 'default' && permissionMode !== 'plan') return refused(400, 'Not a mode of a chat.');
     this.changeMode(chatId, permissionMode === 'plan');
+    return { ok: true };
+  }
+
+  /**
+   * The provider and the model of a chat from its next message on; also before its first one. A turn that runs, or waits on a card, ends on the
+   * model that it has. A chat that had a message keeps its provider: its history goes to no other company. The app checked the model against
+   * the workspace's list; here it is only a name that is safe in an argument and in a path.
+   */
+  setChatModel({ chatId, provider, model }: { chatId: string; provider: Provider; model: string | null }): ChatAnswer {
+    if (!PLAIN_ID.test(chatId)) return refused(400, 'Not a chat id.');
+    if (!PROVIDERS.includes(provider) || (model !== null && (typeof model !== 'string' || !isModelId(model))))
+      return refused(400, 'Not a model.');
+    if (this.closed) return refused(409, DELETED);
+    if (this.purging.has(chatId)) return refused(409, 'This chat is being deleted.');
+    const known = this.store.chat(chatId);
+    if (known && known.provider !== provider) return refused(409, 'This chat stays with its provider. Start a new chat for another one.');
+    const now = this.store.chatModel(chatId);
+    if (now?.provider === provider && now.model === model) return { ok: true };
+    this.store.setChatModel(chatId, provider, model);
+    this.emit(chatId, 'model.changed', { provider, model });
     return { ok: true };
   }
 
@@ -1673,9 +1723,19 @@ export class Workspace implements HookHost {
     return time ? { ok: true, ...time } : refused(503, 'Madison could not read the agent time of today. Try again in a minute.');
   }
 
-  /** The runtime of a chat (null before its first turn) and that of new chats. */
-  async chatRuntime(chatId: string): Promise<{ runtime: Provider | null; newChats: Provider }> {
-    return { runtime: PLAIN_ID.test(chatId) ? (this.store.chat(chatId)?.provider ?? null) : null, newChats: await this.choice() };
+  /**
+   * The runtime of a chat (null before its first turn, when nobody chose one for it) and that of new chats. `chosen`: the model that was chosen
+   * for this chat.
+   */
+  async chatRuntime(chatId: string): Promise<{
+    runtime: Provider | null;
+    newChats: Provider;
+    chosen: { provider: Provider; model: string | null } | null;
+  }> {
+    const newChats = await this.choice();
+    const plain = PLAIN_ID.test(chatId);
+    const chosen = plain ? this.store.chatModel(chatId) : null;
+    return { runtime: (plain ? this.store.chat(chatId)?.provider : null) ?? chosen?.provider ?? null, newChats, chosen };
   }
 
   /**
@@ -1754,6 +1814,7 @@ export class Workspace implements HookHost {
       this.store.chat(chatId)?.provider ?? this.provider(),
     );
     run.resumed = message === null;
+    run.chatModel = this.store.turnModel(chatId, message !== null);
     run.answered = answered;
     run.message = message?.text ?? '';
     run.messageSeq = message?.seq ?? null;
@@ -1780,6 +1841,11 @@ export class Workspace implements HookHost {
   private noteOf(chatId: string, seq: number): string {
     const { note } = this.store.eventsAfter(chatId, seq - 1, 1)[0]?.payload ?? {};
     return typeof note === 'string' ? note : '';
+  }
+
+  /** The files that the person added to a stored message, as the agent reads them. */
+  private filesOf(chatId: string, seq: number): string {
+    return filesText(this.store.eventsAfter(chatId, seq - 1, 1)[0]?.payload ?? {}, this.now());
   }
 
   /**
@@ -1938,6 +2004,7 @@ export class Workspace implements HookHost {
       busyCalls: 0,
       modelChosen: true,
       model: null,
+      chatModel: null,
       last: null,
       goodModels: new Set(),
       refusedCall: false,
@@ -2263,8 +2330,10 @@ export class Workspace implements HookHost {
     // After the folder: it can say that the session is gone.
     const resume = chatId ? (this.store.chat(chatId)?.cliSession ?? null) : null;
     const again = chatId && !resume ? await this.imagesAgain(chatId, run) : [];
-    // The model goes with the provider it was chosen for: a chat that keeps an older provider runs its default model.
-    const model = run.provider === this.provider() ? (this.store.meta('model') ?? undefined) : undefined;
+    // The chat's own model, else the workspace's. That one goes with the provider it was chosen for: a chat that keeps an older provider runs
+    // its default model.
+    const ofWorkspace = run.provider === this.provider() ? this.store.meta('model') : null;
+    const model = (run.chatModel ? run.chatModel.model : ofWorkspace) ?? undefined;
     run.modelChosen = model !== undefined;
     run.model = model ?? null;
     run.geminiModel = run.provider === 'gemini' ? (model ?? GEMINI_DEFAULT_MODEL) : null;
@@ -2309,7 +2378,8 @@ export class Workspace implements HookHost {
     const heard = chatId && resume ? this.store.heardNote(chatId) : null;
     const told = news && heard !== null ? withoutHeard(news, this.noteOf(chatId!, heard)) : news;
     run.hasNews = news !== '';
-    const full = [history, whose, ...allowed, told, prompt, note, says].filter(Boolean).join('\n\n');
+    const files = chatId && run.messageSeq !== null ? this.filesOf(chatId, run.messageSeq) : '';
+    const full = [history, whose, ...allowed, told, files, prompt, note, says].filter(Boolean).join('\n\n');
     const input = cli.input?.(full) ?? full;
     // Counted when the CLI has them: its session sends them with each later message.
     run.imageBytes = [...again, ...run.images].reduce((total, { base64 }) => total + (base64.length * 3) / 4, 0);
@@ -4088,7 +4158,7 @@ export class Workspace implements HookHost {
   }
 
   private history(chatId: string, resumed: boolean, again: OldImage[]): string | null {
-    return earlierConversation(this.before(chatId, resumed), this.store.adChangeIds(chatId), again);
+    return earlierConversation(this.before(chatId, resumed), this.store.adChangeIds(chatId), again, this.now());
   }
 
   /**

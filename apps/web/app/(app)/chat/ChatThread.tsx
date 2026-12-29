@@ -30,6 +30,7 @@ import { MessageEditor } from './MessageEditor';
 import { RequestCard } from './RequestCard';
 import { isStep, ToolSteps } from './ToolCall';
 import { sentImagePreviews } from './sent-images';
+import { SentFiles } from './SentFiles';
 import { SubagentsMarker } from './SubagentsMarker';
 import { WorkingMark } from './WorkingMark';
 import {
@@ -46,7 +47,7 @@ import {
   type TranscriptItem,
 } from './transcript';
 
-export type OutgoingMessage = Pick<Extract<TranscriptItem, { kind: 'user' }>, 'messageId' | 'text' | 'images' | 'planMode'>;
+export type OutgoingMessage = Pick<Extract<TranscriptItem, { kind: 'user' }>, 'messageId' | 'text' | 'images' | 'files' | 'planMode'>;
 
 /** Editing a sent message: only while Madison is not answering and nothing waits to go out. */
 export interface MessageEdit {
@@ -73,6 +74,10 @@ function describeImage({ mediaType, bytes }: ChatImage): string {
 /** Where a chat's image is shown from: a signed-in route of this app, which asks madison-agentd on this computer for it. */
 const chatImageUrl = ({ sessionId, messageId, index }: { sessionId: string; messageId: string; index: number }) =>
   `/api/chat/sessions/${encodeURIComponent(sessionId)}/images/${encodeURIComponent(messageId)}/${index}`;
+
+/** An image that Madison kept, once the message is in the chat. */
+const keptImage = (sessionId: string | null, { messageId, seq }: { messageId: string; seq: number }, index: number) =>
+  sessionId && Number.isFinite(seq) ? chatImageUrl({ sessionId, messageId, index }) : null;
 
 /**
  * Whoever attached the images still sees them in this tab. Otherwise an image that Madison kept (`stored`) comes
@@ -160,14 +165,16 @@ type TryAgain = () => Promise<void>;
 /** A failure that an owner can repair: the field of the key opens here, the model in Settings, or the button does it (`onPress`). */
 export type ChatFix =
   | { label: string; onOpen: () => void }
-  | { label: string; href: string }
+  | { label: string; href: string; /** A page of another site. */ opensTab?: boolean }
   | { label: string; onPress: () => Promise<void> };
 
 function FixButton({ fix }: { fix: ChatFix }) {
   if ('href' in fix)
     return (
       <Button asChild size="sm" variant="outline">
-        <Link href={fix.href}>{fix.label}</Link>
+        <Link href={fix.href} {...(fix.opensTab ? { target: '_blank', rel: 'noopener noreferrer' } : {})}>
+          {fix.label}
+        </Link>
       </Button>
     );
   if ('onPress' in fix) return <WaitButton onPress={fix.onPress}>{fix.label}</WaitButton>;
@@ -266,6 +273,7 @@ function UserEntry({
         <MessageEditor
           text={item.text}
           imageCount={item.images.length}
+          fileCount={item.files?.length}
           onCancel={() => setEditing(false)}
           onSave={(text) => edit.save(item.messageId, text)}
         />
@@ -286,7 +294,14 @@ function UserEntry({
           </p>
         ) : null}
         {item.text ? <CatalogText text={item.text} className="whitespace-pre-wrap break-words" /> : null}
-        {item.images.length > 0 ? <UserImages sessionId={sessionId} messageId={item.messageId} images={item.images} /> : null}
+        {item.files ? (
+          <SentFiles
+            files={item.files}
+            imageUrl={(index) => sentImagePreviews(item.messageId)[index] ?? keptImage(sessionId, item, index)}
+          />
+        ) : item.images.length > 0 ? (
+          <UserImages sessionId={sessionId} messageId={item.messageId} images={item.images} />
+        ) : null}
       </MessageContent>
       {edit && editable && edit.allowed ? (
         <Button
@@ -592,7 +607,15 @@ export function ChatThread({
   // Only while the turn runs: a list the log left behind (a turn that never ended) is not shown on an idle chat.
   const subagents = state === 'working' || state === 'waiting' ? transcript.subagents : null;
   if (entries.length === 0 && !state) {
-    return <ConversationEmptyState icon={<LiveCat className="size-14" />} title="Start a conversation with Madison" description="" />;
+    // Takes only the height that the message box leaves: with many files the box is tall, and its Send must stay on the page.
+    return (
+      <ConversationEmptyState
+        icon={<LiveCat className="size-14" />}
+        title="Start a conversation with Madison"
+        description=""
+        className="min-h-0 flex-1 overflow-hidden"
+      />
+    );
   }
 
   return (

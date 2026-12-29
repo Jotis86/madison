@@ -8,7 +8,7 @@ import { useUpdates, useUpdateSwitch } from './use-updates';
 
 const TITLE = 'Check for new versions';
 
-/** One row of Settings: the version that runs, and whether Madison looks for newer ones. */
+/** One row of Settings: the version that runs, and whether Madison looks for newer ones, where the public releases are for this install. */
 export function UpdateSwitch() {
   const { data } = useUpdates();
   const change = useUpdateSwitch();
@@ -18,17 +18,19 @@ export function UpdateSwitch() {
     });
   return (
     <SettingsPanel
-      title={TITLE}
+      title={data?.on === null ? 'Version' : TITLE}
       action={
         data ? (
           <div className="flex items-center gap-3">
             <span className="text-sm text-muted-foreground">Madison {data.version}</span>
-            <Switch
-              aria-label={TITLE}
-              checked={change.isPending ? change.variables : data.on}
-              disabled={change.isPending}
-              onCheckedChange={press}
-            />
+            {data.on === null ? null : (
+              <Switch
+                aria-label={TITLE}
+                checked={change.isPending ? change.variables : data.on}
+                disabled={change.isPending}
+                onCheckedChange={press}
+              />
+            )}
           </div>
         ) : null
       }

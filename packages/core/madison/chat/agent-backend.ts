@@ -6,6 +6,7 @@ import { currentWorkspaceId } from '@madison/core/db/client';
 import { logger } from '@madison/core/logger';
 import { reportError } from '@madison/errors';
 import { cloudMode } from '../install-mode';
+import type { ChatModelChoice } from '../providers/chat-models';
 import type { ModelProvider } from '../providers/providers';
 import {
   closeAgentSession,
@@ -34,11 +35,13 @@ import {
   rewindAgentSession,
   sendAgentMessage,
   setAgentMode,
+  setAgentModel,
   writeAgentRuleDraft,
   writeAgentTitle,
 } from '../services/agent-client';
 import { chatStagedChange, compareStaged, MASTER_FILE, type SeenConflict, type StagedConflict } from '../brain/store/chat-staged';
 import { brainStore } from '../brain/store';
+import { CLOUD_PROVIDERS } from '../setup/cloud-keys-contract';
 import type {
   AgentTime,
   ChatAnswer,
@@ -49,6 +52,7 @@ import type {
   WorkspaceChatRpc,
 } from '../workspace-chat-rpc';
 import { readChatSession } from './list-sessions';
+import { type ChatFile, describeChatFiles } from '@madison/chat-tools';
 import { agentEventSchema, type AgentSession, type ChatImageType, type ChatResolution } from './contract';
 
 /**
@@ -60,15 +64,25 @@ import { agentEventSchema, type AgentSession, type ChatImageType, type ChatResol
 export interface AgentBackend {
   readonly kind: 'self-hosted' | 'cloud';
   /** Tells the backend of a new chat, whose row exists. The cloud object learns a chat at its first message. */
-  createSession(session: { id: string; userEmail: string; permissionMode: AgentSession['permissionMode']; model?: string }): Promise<void>;
+  createSession(session: {
+    id: string;
+    userEmail: string;
+    permissionMode: AgentSession['permissionMode'];
+    choice?: ChatModelChoice;
+  }): Promise<void>;
   /** Starts a turn; the seq of the stored message. A 409 while the chat's (or, in the cloud, the workspace's) turn runs. */
   sendMessage(message: {
     sessionId: string;
     messageId: string;
     text: string;
     images: Array<{ data: string; mediaType: ChatImageType }>;
+    /** The files that the person added. `stills`: a picture of each video that has one, kept after the images; the model does not get them. */
+    files?: ChatFile[];
+    stills?: Array<{ data: string; mediaType: ChatImageType }>;
     /** What the app tells the agent with this message; the chat does not show it. */
     note?: string;
+    /** The person is held to the workspace's model: the chat drops a model of its own with this message. Only the cloud has it. */
+    onWorkspaceModel?: boolean;
     userEmail: string;
   }): Promise<{ seq: number }>;
   /** The chat's events after `after` and then the live ones, as madison-agentd's SSE (`text/event-stream`). */
@@ -77,8 +91,10 @@ export interface AgentBackend {
   openImage(image: { sessionId: string; messageId: string; index: number }): Promise<Response>;
   /** Plan mode on or off: the mode that the chat has then. */
   setMode(chat: { sessionId: string; permissionMode: AgentSession['permissionMode'] }): Promise<AgentSession['permissionMode']>;
-  /** A title for a new chat from its first message. */
-  writeTitle(message: { text: string }): Promise<string>;
+  /** The provider and the model of the chat from its next message on. A 409: the chat has messages and is on another provider. */
+  setModel(chat: { sessionId: string } & ChatModelChoice): Promise<void>;
+  /** A title for a new chat from its first message, written on the provider of that chat. */
+  writeTitle(message: { sessionId: string; text: string }): Promise<string>;
   /** One rule from a person's words, as a draft in propose_rule's shape, or why there is none. Saves nothing. */
   draftRule(words: Parameters<typeof writeAgentRuleDraft>[0]): ReturnType<typeof writeAgentRuleDraft>;
   /** Takes the chat back to just before one of its messages, to send it again edited. */
@@ -92,8 +108,13 @@ export interface AgentBackend {
     userEmail: string;
     userId: string;
   }): Promise<void>;
-  /** The runtime of the chat's next turn, and that of new chats; each null when the backend does not say. */
-  readRuntimes(input: { sessionId: string }): Promise<{ runtime: ModelProvider | null; newChats: ModelProvider | null }>;
+  /**
+   * The runtime of the chat's next turn, and that of new chats; each null when the backend does not say. `chosen`: what a person chose for this
+   * chat; null when it follows the workspace.
+   */
+  readRuntimes(input: {
+    sessionId: string;
+  }): Promise<{ runtime: ModelProvider | null; newChats: ModelProvider | null; chosen: ChatModelChoice | null }>;
   interrupt(input: { sessionId: string }): Promise<void>;
   /** A chat moved to Deleted, and back. */
   closeSession(input: { sessionId: string }): Promise<void>;
@@ -198,26 +219,28 @@ const pageIsOld = () =>
 
 const selfHostedBackend: AgentBackend = {
   kind: 'self-hosted',
-  createSession: async (session) => {
-    await createAgentSession(session);
+  createSession: async ({ choice, ...session }) => {
+    await createAgentSession({ ...session, ...choice });
   },
-  sendMessage: (message) => sendAgentMessage(message),
+  sendMessage: ({ files, ...message }) =>
+    sendAgentMessage({ ...message, ...(files?.length ? { files, filesNote: describeChatFiles(files, Date.now()) } : {}) }),
   openImage: (image) => openAgentChatImage(image),
   rewind: ({ sessionId, messageId }) => rewindAgentSession({ sessionId, messageId }),
   setMode: async (chat) => (await setAgentMode(chat)).permissionMode,
+  setModel: (chat) => setAgentModel(chat),
   writeTitle: (message) => writeAgentTitle(message),
   draftRule: (words) => writeAgentRuleDraft(words),
   openEventStream: ({ sessionId, after, signal }) => openAgentEventStream({ sessionId, after, signal }),
   resolveRequest: ({ sessionId, requestId, resolution, userEmail }) => resolveAgentRequest({ sessionId, requestId, resolution, userEmail }),
   readRuntimes: async ({ sessionId }) => {
-    const [runtime, newChats] = await Promise.all([
-      readAgentSessionRuntime({ sessionId }).catch(() => null),
+    const [{ runtime, chosen }, newChats] = await Promise.all([
+      readAgentSessionRuntime({ sessionId }).catch(() => ({ runtime: null, chosen: null })),
       readAgentProvider().then(
         ({ provider }) => provider?.running ?? null,
         () => null,
       ),
     ]);
-    return { runtime, newChats };
+    return { runtime, newChats, chosen };
   },
   interrupt: ({ sessionId }) => interruptAgentSession({ sessionId }),
   closeSession: ({ sessionId }) => closeAgentSession({ sessionId }),
@@ -489,13 +512,22 @@ function cloudBackend(object: WorkspaceChatObject, workspaceId: string): AgentBa
     taken(await inTime('changing the mode', () => object.setChatMode(workspaceId, { chatId: sessionId, permissionMode })));
     return permissionMode;
   };
+  const setModel: AgentBackend['setModel'] = async ({ sessionId, provider: chosen, model }) => {
+    const provider = CLOUD_PROVIDERS.find((one) => one === chosen);
+    // chat-models.ts offers a hosted chat only these.
+    if (!provider) throw new ApiError({ code: ErrorCodes.INVALID_FIELD_VALUE, status: 400, message: 'Madison cannot use this model now.' });
+    taken(await inTime('changing the model', () => object.setChatModel(workspaceId, { chatId: sessionId, provider, model })));
+  };
   return {
     kind: 'cloud',
-    createSession: async ({ id, permissionMode }) => {
+    createSession: async ({ id, permissionMode, choice }) => {
+      if (choice) await setModel({ sessionId: id, ...choice });
       if (permissionMode === 'plan') await setMode({ sessionId: id, permissionMode });
     },
     setMode,
-    writeTitle: async ({ text }) => taken(await inTime('writing the title', () => object.writeTitle(workspaceId, { text }))).title,
+    setModel,
+    writeTitle: async ({ sessionId, text }) =>
+      taken(await inTime('writing the title', () => object.writeTitle(workspaceId, { chatId: sessionId, text }))).title,
     draftRule: async ({ text, customerId, context }) =>
       taken(
         await inTime('writing the rule', () => object.draftRule(workspaceId, { text, customerId, context }), {
@@ -511,7 +543,7 @@ function cloudBackend(object: WorkspaceChatObject, workspaceId: string): AgentBa
       );
       return { seq };
     },
-    sendMessage: async ({ sessionId, messageId, text, images, note, userEmail }) => {
+    sendMessage: async ({ sessionId, messageId, text, images, files, stills = [], note, onWorkspaceModel, userEmail }) => {
       const { seq } = taken(
         await inTime(
           'sending the message',
@@ -521,7 +553,9 @@ function cloudBackend(object: WorkspaceChatObject, workspaceId: string): AgentBa
               messageId,
               text,
               images: images.map(({ data }) => new Uint8Array(Buffer.from(data, 'base64'))),
+              ...(files?.length ? { files, stills: stills.map(({ data }) => new Uint8Array(Buffer.from(data, 'base64'))) } : {}),
               ...(note ? { note } : {}),
+              ...(onWorkspaceModel ? { onWorkspaceModel } : {}),
               userEmail,
             }),
           {
@@ -586,8 +620,8 @@ function cloudBackend(object: WorkspaceChatObject, workspaceId: string): AgentBa
     },
     readRuntimes: ({ sessionId }) =>
       inTime('reading the chat', () => object.chatRuntime(workspaceId, sessionId)).then(
-        ({ runtime, newChats }) => ({ runtime, newChats }),
-        () => ({ runtime: null, newChats: null }),
+        ({ runtime, newChats, chosen }) => ({ runtime, newChats, chosen: chosen ?? null }),
+        () => ({ runtime: null, newChats: null, chosen: null }),
       ),
     interrupt: ({ sessionId }) => inTime('stopping the turn', () => object.interruptChat(workspaceId, sessionId)),
     // A deleted chat keeps its events in the object until its purge; its turn stops and its cards close.

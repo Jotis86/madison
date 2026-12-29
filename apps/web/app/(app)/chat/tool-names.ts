@@ -13,6 +13,13 @@ const sentence = (parts: string[]): string => {
   return joined.charAt(0).toUpperCase() + joined.slice(1);
 };
 
+/** A tool of an MCP server that the owner added (CUSTOM_PREFIX of @madison/chat-tools). Its name, and what it says of itself, come from outside. */
+const OWN_TOOL = /^mcp__custom-([a-z0-9-]+)__(.+)$/;
+/** With its mark, so that a server with the name `zernio` never reads as Zernio. */
+const ownServerLabel = (name: string): string => `${name} (custom)`;
+/** The name of a server in the list of a chat: `custom-numbers` is `numbers (custom)`. */
+export const serverLabel = (name: string): string => (name.startsWith('custom-') ? ownServerLabel(name.slice('custom-'.length)) : name);
+
 /** A tool name or an operationId in words: `posts_create`, `listAdAccountCampaigns`. */
 const spaced = (name: string): string =>
   name.replace(/([a-z0-9])([A-Z])/g, (_, before: string, capital: string) => `${before}_${capital.toLowerCase()}`);
@@ -20,9 +27,11 @@ const spaced = (name: string): string =>
 /**
  * An MCP tool that runs another by name: `call_tool({ name, arguments })` of the Zernio MCP v1, and
  * `call_operation({ operation_id, arguments })` of v2, whose arguments may be left out.
- * Any other tool is not a gateway, also when its arguments have these names: a card must show the call that runs.
+ * Any other tool is not a gateway, also when its arguments have these names, or when the owner's own server names it so: a card must
+ * show the call that runs.
  */
 function gatewayCall({ name: tool, input }: ToolCallish): { name: string; arguments: Record<string, unknown> } | null {
+  if (OWN_TOOL.test(tool)) return null;
   if (tool.endsWith('__call_operation') && typeof input.operation_id === 'string' && input.operation_id)
     return { name: spaced(input.operation_id), arguments: isRecord(input.arguments) ? input.arguments : {} };
   return tool.endsWith('__call_tool') && typeof input.name === 'string' && input.name && isRecord(input.arguments)
@@ -48,6 +57,8 @@ const titleCase = (name: string): string =>
 
 /** `mcp__zernio__call_tool({ name: 'posts_create_post' })` is `{ server: 'Zernio', title: 'Create post' }`; a v2 operationId reads the same way; any other tool keeps its name. */
 export function describeTool({ name, input }: ToolCallish): { server: string | null; title: string } {
+  const own = OWN_TOOL.exec(name);
+  if (own) return { server: ownServerLabel(own[1]!), title: own[2]! };
   const [, server, tool] = /^mcp__(.+?)__(.+)$/.exec(name) ?? [];
   if (!server || !tool) return { server: null, title: name };
   return { server: titleCase(server), title: humanizeToolName(gatewayCall({ name, input })?.name ?? tool) };
@@ -158,6 +169,7 @@ const subjectOf = (name: string) => SUBJECTS.find(([pattern]) => pattern.test(na
 /** What Madison does while a tool runs, in plain words; null when they are not known. Nothing of the call itself is in them. */
 export function toolStep(call: ToolCallish): string | null {
   if (Object.hasOwn(STEPS, call.name)) return STEPS[call.name];
+  if (OWN_TOOL.test(call.name)) return null;
   const tool = /^mcp__.+?__(.+)$/.exec(call.name)?.[1];
   if (!tool) return null;
   const name = words(spaced(gatewayCall(call)?.name ?? tool))

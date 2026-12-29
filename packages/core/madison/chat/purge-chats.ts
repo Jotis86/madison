@@ -3,6 +3,7 @@ import { logger } from '@madison/core/logger';
 import { listExpiredDeletedChatIds } from '../repositories/chat.repository';
 import { madisonWorkspaces } from '../workspaces';
 import { restorableSince } from '../config';
+import { dropOldUploads } from '../repositories/chat-uploads.repository';
 import { purgeChatSession } from './edit-session';
 
 /** Chats read at a time. */
@@ -60,6 +61,9 @@ export async function purgeExpiredChats({
         stay.push(sessionId);
       }
     } while (ids.length === PURGE_BATCH);
+    await dropOldUploads(getDb(), { workspaceId: workspace.id, now }).catch((error: unknown) =>
+      logger.warn('[madison/chat] old lists of uploads not removed, tried again on the next run', { workspaceId: workspace.id, error }),
+    );
   }
   logger.info('[madison/chat] deleted chats purged', { ...total, olderThan: olderThan.toISOString() });
   return total;

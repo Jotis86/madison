@@ -12,6 +12,7 @@ import { WaitStatus } from '@/components/ui/wait-status';
 import { useWait } from '@/hooks/use-wait';
 
 import { saveCompanyName } from './connect-api';
+import { refreshAfterLogin } from './login-opens';
 import { SETUP_KEY } from './use-setup';
 
 /**
@@ -32,7 +33,7 @@ export function CompanyName() {
       await saveCompanyName(name);
       await lookAgain();
       // The layout has the name at the top.
-      router.refresh();
+      refreshAfterLogin(() => router.refresh());
     }, 'The name is not saved. Try again.');
     // A save with no answer can still be done.
     if (!saved) void lookAgain();

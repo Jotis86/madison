@@ -119,7 +119,8 @@ test('the route answers 404 for what is not there, and for every id that is not 
   assert.equal(await get(`/sessions/${'c'.repeat(24)}/images/${M1}/0`), 404, 'no such chat')
   for (const bad of ['..', '%2e%2e', '..%2f..%2fetc', `${M1}.png`, 'A'.repeat(24), `${M1}%00`, '*'])
     assert.equal(await get(`/sessions/${S}/images/${bad}/0`), 404, bad)
-  for (const index of ['5', '-1', '01', '0.png', 'a', '%2e']) assert.equal(await get(`/sessions/${S}/images/${M1}/${index}`), 404, index)
+  for (const index of ['5', '20', '-1', '01', '0.png', 'a', '%2e'])
+    assert.equal(await get(`/sessions/${S}/images/${M1}/${index}`), 404, index)
   assert.equal((await f.anonymous(`/sessions/${S}/images/${M1}/0`)).status, 401)
 })
 
@@ -133,15 +134,46 @@ test('only a self-hosted install keeps images: the other has no folder, no flag 
   assert.equal((await f.call('GET', `/sessions/${S}/images/${M1}/0`)).status, 404)
 })
 
-test('the limits stay: 4 MB, five images, PNG/JPEG/GIF/WebP by content, and a refused message leaves no file', async () => {
+test('the limits stay: 4 MB, twenty images, PNG/JPEG/GIF/WebP by content, and a refused message leaves no file', async () => {
   const f = fixture()
   const big = png(MAX_IMAGE_BYTES)
   assert.equal((await f.send(S, M1, [big])).status, 400)
   assert.equal((await f.send(S, M1, [png(), Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>')])).status, 400)
-  assert.equal((await f.send(S, M1, Array(6).fill(png()))).status, 400)
+  assert.equal((await f.send(S, M1, Array(21).fill(png()))).status, 400)
   assert.deepEqual(tree(f.dir), [], 'nothing was written, also for the png that came before the bad one')
-  assert.equal((await f.send(S, M1, Array(5).fill(png()))).status, 202)
-  assert.equal(tree(f.dir).filter((n) => n.endsWith('.png')).length, 5)
+  assert.equal((await f.send(S, M1, Array(20).fill(png()))).status, 202)
+  assert.equal(tree(f.dir).filter((n) => n.endsWith('.png')).length, 20)
+  assert.equal((await f.call('GET', `/sessions/${S}/images/${M1}/19`)).status, 200)
+})
+
+test('a message with files keeps the still of a video, and the agent gets the list and the pictures only', async () => {
+  const f = fixture()
+  const given: { text: string; images: unknown[] }[] = []
+  f.manager.submit = ((_id: string, message: { text: string; images: unknown[] }) => void given.push(message)) as typeof f.manager.submit
+  const files = [
+    { name: 'summer.mp4', type: 'video/mp4', size: 9, url: 'https://media.example.com/temp/1.mp4', until: null, image: 1 },
+    { name: 'hat.png', type: 'image/png', size: 16, url: null, until: null, image: 0 },
+  ]
+  const image = (data: Buffer) => ({ data: data.toString('base64'), mediaType: 'image/png' })
+  const body = {
+    messageId: M1,
+    text: '',
+    userEmail: 'a@example.com',
+    images: [image(png())],
+    stills: [image(jpeg())],
+    files,
+    filesNote: 'The list',
+  }
+  const res = await f.call('POST', `/sessions/${S}/messages`, body)
+  assert.equal(res.status, 202, await res.clone().text())
+  assert.deepEqual(tree(f.dir).sort(), [`${S}/`, `${S}/${M1}-0.png`, `${S}/${M1}-1.jpg`])
+  const { payload } = f.store.eventsAfter(S, 0).find((e) => e.type === 'user.message')! as { payload: any }
+  assert.equal(payload.images.length, 1)
+  assert.deepEqual(payload.files, files)
+  assert.equal(given[0]!.text, 'The list')
+  assert.equal(given[0]!.images.length, 1)
+  const bad = { ...body, messageId: M2, files: [{ ...files[0], url: 'javascript:alert(1)' }] }
+  assert.equal((await f.call('POST', `/sessions/${S}/messages`, bad)).status, 400)
 })
 
 test('a message that cannot be stored is not accepted and not logged', async () => {

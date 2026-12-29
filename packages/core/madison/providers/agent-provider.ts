@@ -20,9 +20,24 @@ const agentProviderSchema = z.object({
   available: z.array(provider).catch(['claude']),
   model: z.string().regex(MODEL_ID_PATTERN).nullable().catch(null),
   modelFrom: source,
+  /** The model that the agent's settings fix for each provider; a service from before the field gives none. */
+  modelsInSettings: z
+    .object({
+      claude: z.string().nullable().catch(null),
+      codex: z.string().nullable().catch(null),
+      gemini: z.string().nullable().catch(null),
+      openrouter: z.string().nullable().optional().catch(undefined),
+    })
+    .optional()
+    .catch(undefined),
   /** The keys of the agent's own settings (`.env`), which win over keys typed in the page. Never their value. */
   keysInSettings: z
-    .object({ openai: z.boolean().catch(false), gemini: z.boolean().catch(false), endpoint: z.boolean().catch(false) })
+    .object({
+      openai: z.boolean().catch(false),
+      gemini: z.boolean().catch(false),
+      endpoint: z.boolean().catch(false),
+      openrouter: z.boolean().optional().catch(undefined),
+    })
     .catch({ openai: false, gemini: false, endpoint: false }),
   /** Whether a choice of the page can start OpenAI or Gemini; a service from before the field gives none. */
   canSwitch: z.boolean().optional().catch(undefined),
@@ -44,8 +59,38 @@ export type CodexLogin = z.infer<typeof codexLoginSchema>;
 
 const lastCallSign = z.enum(['refused', 'credit']).optional().catch(undefined);
 
+const defaultModel = z
+  .string()
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._:/@[\]-]{0,199}$/)
+  .nullable()
+  .optional()
+  .catch(undefined);
+
+/**
+ * The tool test of one model of OpenRouter (docs/internals/agent-api.md, "OpenRouter"). `failed`: it did not pass, so the model does not run
+ * yet. `read_only`: it did not pass, and the owner lets it read and answer. `stopped`: the test has no result, for the `reason` that
+ * OpenRouter gave (a kind of `modelErrorText`).
+ */
+const openRouterTestSchema = z.object({
+  model: z.string().regex(MODEL_ID_PATTERN),
+  state: z.enum(['running', 'passed', 'failed', 'read_only', 'stopped']),
+  /** The model of new work now: another one than `model` until that one passed. Null while OpenRouter runs nothing. */
+  runs: z.string().regex(MODEL_ID_PATTERN).nullable().catch(null),
+  reason: z
+    .string()
+    .regex(/^[a-z-]{1,20}$/)
+    .nullable()
+    .catch(null),
+});
+export type OpenRouterTest = z.infer<typeof openRouterTestSchema>;
+
 export const agentProviderAnswerSchema = z.object({
   provider: agentProviderSchema.optional().catch(undefined),
+  /** The name of each provider's own default model, where the agent knows it. */
+  defaultModels: z
+    .object({ claude: defaultModel, codex: defaultModel, gemini: defaultModel, openrouter: defaultModel })
+    .optional()
+    .catch(undefined),
   codexLogin: codexLoginSchema.optional().catch(undefined),
   /** With `codexLogin: 'refused'`: the ChatGPT sign-in, or the API key that `codex login` saved. */
   codexLoginRefused: z.enum(['chatgpt', 'api_key']).optional().catch(undefined),
@@ -57,12 +102,21 @@ export const agentProviderAnswerSchema = z.object({
   codexKey: z.enum(['settings', 'app']).nullable().optional().catch(undefined),
   /** Where the key of Gemini comes from, while Gemini is started: null for none. */
   geminiKey: z.enum(['settings', 'app']).nullable().optional().catch(undefined),
+  /** Where the key of OpenRouter comes from, while its switch is on: null for none. */
+  openrouterKey: z.enum(['settings', 'app']).nullable().optional().catch(undefined),
+  /** The tool test of the chosen model of OpenRouter; null when OpenRouter is not chosen. */
+  openrouterTest: openRouterTestSchema.nullable().optional().catch(undefined),
   /** The providers that did not take the last call with the key in use: it was refused, or the account has no credit left. */
-  lastCall: z.object({ claude: lastCallSign, codex: lastCallSign, gemini: lastCallSign }).optional().catch(undefined),
+  lastCall: z
+    .object({ claude: lastCallSign, codex: lastCallSign, gemini: lastCallSign, openrouter: lastCallSign })
+    .optional()
+    .catch(undefined),
 });
 
 /** What the agent says of the Codex sign-in for the page: the kind, and what Codex refused; and whether it has a key for Gemini. */
 export type AgentCodexState = {
+  /** The name of each provider's own default model, where the agent knows it. */
+  defaultModels: Partial<Record<ModelProvider, string | null>>;
   codexLogin: CodexLogin | null;
   codexLoginRefused: 'chatgpt' | 'api_key' | null;
   codexKeyRefused: boolean;
@@ -72,6 +126,9 @@ export type AgentCodexState = {
   codexSendsNoKey: boolean | null;
   /** The same of Gemini (`geminiKey`). */
   geminiSendsNoKey: boolean | null;
+  /** The same of OpenRouter (`openrouterKey`). */
+  openRouterSendsNoKey: boolean | null;
+  openRouterTest: OpenRouterTest | null;
   /** By provider: its last call with the key in use was refused, or its account has no credit left. */
   lastCall: Partial<Record<ModelProvider, 'refused' | 'credit'>>;
 };

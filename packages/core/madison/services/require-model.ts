@@ -4,7 +4,7 @@ import { getDb } from '../../db';
 import type { AgentEndpoint } from '../agent-transport';
 import { agentBackend } from '../chat/agent-backend';
 import { cloudMode } from '../install-mode';
-import { CLOUD_KEY_LABELS, CLOUD_PROVIDER_KEYS, type CloudProvider } from '../setup/cloud-keys-contract';
+import { CLOUD_KEY_LABELS, CLOUD_PROVIDER_KEYS, CLOUD_PROVIDERS, type CloudProvider } from '../setup/cloud-keys-contract';
 import { hadModel } from '../setup/had-model';
 import { MODEL_NEEDED } from '../setup/model-needed';
 import { readModelState } from '../setup/model-state';
@@ -16,7 +16,7 @@ const ANSWER_LIMIT_MS = 2_000;
 /** The provider of a hosted chat that has a turn already: it keeps it, whatever the workspace chose since. `unknown` when the chat cannot be read. */
 async function providerOfChat(sessionId: string): Promise<CloudProvider | null | 'unknown'> {
   const { runtime, newChats } = await agentBackend().readRuntimes({ sessionId });
-  return runtime ?? (newChats ? null : 'unknown');
+  return CLOUD_PROVIDERS.find((provider) => provider === runtime) ?? (newChats ? null : 'unknown');
 }
 
 /** The agent service of the settings. Null with none: then the work says what is missing, or goes on without it. */

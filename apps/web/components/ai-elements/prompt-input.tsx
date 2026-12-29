@@ -111,6 +111,8 @@ export type PromptInputProps = Omit<HTMLAttributes<HTMLFormElement>, 'onSubmit' 
   globalDrop?: boolean;
   // Render a hidden input with given name and keep it in sync for native form posts. Default false.
   syncHiddenInput?: boolean;
+  // Takes the files that are chosen, pasted or dropped: this form then holds none, and checks none.
+  onFiles?: (files: File[]) => void;
   // Minimal constraints
   maxFiles?: number;
   // bytes
@@ -127,6 +129,7 @@ export const PromptInput = ({
   syncHiddenInput,
   maxFiles,
   maxFileSize,
+  onFiles,
   onError,
   onSubmit,
   children,
@@ -295,7 +298,8 @@ export const PromptInput = ({
 
   const clearReferencedSources = useCallback(() => setReferencedSources([]), []);
 
-  const add = usingProvider ? addWithProviderValidation : addLocal;
+  const giveAway = useCallback((fileList: File[] | FileList) => onFiles?.([...fileList]), [onFiles]);
+  const add = onFiles ? giveAway : usingProvider ? addWithProviderValidation : addLocal;
   const remove = usingProvider ? controller.attachments.remove : removeLocal;
   const openFileDialog = usingProvider ? controller.attachments.openFileDialog : openFileDialogLocal;
 

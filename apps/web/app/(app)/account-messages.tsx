@@ -5,6 +5,7 @@ import Link from 'next/link';
 import type { FeedResponse } from '@madison/core/madison';
 import type { MadisonPlatform } from '@madison/core/madison/config';
 import { type AccountMessage, firstReview, messageWords, type NoReview, reviewFix } from '@madison/core/madison/feed/account-message';
+import { openRouterPageOf } from '@madison/core/madison/providers/openrouter';
 import { CLOUD_PROVIDER_KEYS } from '@madison/core/madison/setup/cloud-keys-contract';
 import { hasModel, settingsNeedAttention, type SetupStatus } from '@madison/core/madison/setup/contract';
 
@@ -35,10 +36,16 @@ interface ShownMessage {
 const FIX_LABELS = { 'add-key': 'Add key', key: 'Change key', login: 'Open Settings', model: 'Change model' } as const;
 
 function fixOf({ reason, provider }: NoReview, { cloud }: { cloud: boolean }): ShownMessage['fix'] {
+  const page = provider === 'openrouter' ? openRouterPageOf(reason) : null;
+  if (page) return page;
   const fix = reviewFix(reason);
   if (!fix) return null;
   const ofKey = fix === 'key' || fix === 'add-key';
-  const href = !cloud ? '/settings' : ofKey && provider ? keyHref(CLOUD_PROVIDER_KEYS[provider]) : '/settings#keys';
+  const href = !cloud
+    ? '/settings'
+    : ofKey && provider && provider !== 'openrouter'
+      ? keyHref(CLOUD_PROVIDER_KEYS[provider])
+      : '/settings#keys';
   return { label: FIX_LABELS[fix], href };
 }
 

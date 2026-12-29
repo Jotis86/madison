@@ -15,7 +15,15 @@ import {
   PROVIDER_LABELS,
   type ProviderKeyName,
 } from '../providers/providers';
-import { readModelChoice, removeProviderKey, storeModelChoice, storeProviderKey, type ModelChoice } from '../secrets/provider-key';
+import { OPENROUTER_DEFAULT_MODEL, openRouterModelProblem, openRouterOn } from '../providers/openrouter';
+import {
+  type ModelChoice,
+  moveOldOpenRouterKey,
+  readModelChoice,
+  removeProviderKey,
+  storeModelChoice,
+  storeProviderKey,
+} from '../secrets/provider-key';
 import { readAgentProvider, tellAgentModelChoiceChanged } from '../services/agent-client';
 import type { MadisonDb } from '../types';
 
@@ -262,12 +270,18 @@ function openaiReasonOf(body: string): string | null {
 }
 
 /** What the page says of a key that is not saved, with the provider's reason. */
-export function refusalText(name: 'openai' | 'gemini', reason: string | null): string {
+export function refusalText(name: Exclude<ProviderKeyName, 'endpoint'>, reason: string | null): string {
   if (name === 'gemini') return geminiRefusalText(reason);
+  if (name === 'openrouter') return 'OpenRouter does not accept this key. Check it, and paste it again.';
   return reason === 'unsupported_country_region_territory'
     ? 'OpenAI does not offer its API where this server is. The key is not saved.'
     : 'OpenAI does not accept this key. Check it, and paste it again.';
 }
+
+const baseOf = (value: string | undefined, fallback: string) => (value?.trim() || fallback).replace(/\/+$/, '');
+
+/** The address of OpenRouter: fixed, but for the tests. */
+export const openRouterBase = (env: Env): string => baseOf(env.MADISON_OPENROUTER_URL, 'https://openrouter.ai');
 
 /**
  * Asks the provider whether it accepts the key: the list of models, which costs nothing. `refused`: the provider says that the key is
@@ -275,8 +289,9 @@ export function refusalText(name: 'openai' | 'gemini', reason: string | null): s
  * A 401 or a 403 alone is not clear: a good key with limited rights gets them too, because this list can be what it may not read, and
  * so does a new key of Google for its first minutes. So a body of these is read, and only for its reason, one of our own words or a word
  * in capitals (geminiReasonOf): an error text could repeat a part of the request.
- * `MADISON_OPENAI_URL` and `MADISON_GEMINI_URL` are for the tests (a fake provider). The endpoint's request goes through
- * `pinnedGet`: it connects only to a public address that its own lookup gave, and throws the address error for a private one.
+ * OpenRouter shows its models to anybody, so there the question is about the key itself, and its 401 is clear.
+ * `MADISON_OPENAI_URL`, `MADISON_GEMINI_URL` and `MADISON_OPENROUTER_URL` are for the tests (a fake provider). The endpoint's request goes
+ * through `pinnedGet`: it connects only to a public address that its own lookup gave, and throws the address error for a private one.
  */
 export async function checkProviderKey(
   name: ProviderKeyName,
@@ -298,15 +313,17 @@ export async function checkProviderKey(
     refusal?: { reason: string | null };
   } = {},
 ): Promise<Check> {
-  const base = (value: string | undefined, fallback: string) => (value?.trim() || fallback).replace(/\/+$/, '');
   let url: string;
   let headers: Record<string, string>;
   if (name === 'openai') {
-    url = `${base(env.MADISON_OPENAI_URL, 'https://api.openai.com')}/v1/models`;
+    url = `${baseOf(env.MADISON_OPENAI_URL, 'https://api.openai.com')}/v1/models`;
     headers = { authorization: `Bearer ${key}` };
   } else if (name === 'gemini') {
-    url = `${base(env.MADISON_GEMINI_URL, 'https://generativelanguage.googleapis.com')}/v1beta/models?pageSize=1`;
+    url = `${baseOf(env.MADISON_GEMINI_URL, 'https://generativelanguage.googleapis.com')}/v1beta/models?pageSize=1`;
     headers = { 'x-goog-api-key': key };
+  } else if (name === 'openrouter') {
+    url = `${openRouterBase(env)}/api/v1/key`;
+    headers = { authorization: `Bearer ${key}` };
   } else {
     if (!endpointUrl) return 'unclear';
     // The endpoint's address is the owner's: its request connects only to an address checked at the connection.
@@ -328,7 +345,7 @@ export async function checkProviderKey(
     // Google answers a key that it does not know with 400 (API_KEY_INVALID), and a place that it does not serve with 400 too: only
     // that answer's reason is read, a word in capitals.
     const { status } = response;
-    if (status === 401 || status === 403 || (name === 'gemini' && status === 400)) {
+    if (name !== 'openrouter' && (status === 401 || status === 403 || (name === 'gemini' && status === 400))) {
       const body = await bodyStart(response, MAX_ERROR_BODY);
       const reason = name === 'gemini' ? geminiReasonOf(body) : openaiReasonOf(body);
       if (refusal) refusal.reason = reason;
@@ -338,6 +355,7 @@ export async function checkProviderKey(
       return reason !== null && reason !== 'UNAUTHENTICATED' ? 'refused' : 'unclear';
     }
     await response.body?.cancel().catch(() => {});
+    if (name === 'openrouter' && status === 401) return 'refused';
     return response.ok ? 'works' : 'unclear';
   } catch {
     return 'unclear';
@@ -381,9 +399,12 @@ export async function changeModelChoice(
 ): Promise<ModelChoice> {
   if (!canStore) throw NO_SECRET();
   const parsed = choiceSchema.safeParse(input);
-  if (!parsed.success) throw fieldError('Choose Claude, OpenAI or Gemini, and a model id of letters, digits and . _ : / -.', 'provider');
+  if (!parsed.success || (parsed.data.provider === 'openrouter' && !openRouterOn(env)))
+    throw fieldError('Choose Claude, OpenAI or Gemini, and a model id of letters, digits and . _ : / -.', 'provider');
   const { provider } = parsed.data;
-  const model = parsed.data.model || null;
+  const model = parsed.data.model || (provider === 'openrouter' ? OPENROUTER_DEFAULT_MODEL : null);
+  const problem = provider === 'openrouter' && model !== null ? openRouterModelProblem(model) : null;
+  if (problem) throw fieldError(problem, 'model');
   if (model !== null && !MODEL_ID_PATTERN.test(model))
     throw fieldError('A model id has only letters, digits and . _ : / -, and at most 100 characters.', 'model');
   let endpointUrl: string | null = null;
@@ -396,6 +417,7 @@ export async function changeModelChoice(
   const choice: ModelChoice = { provider, model, endpointUrl };
   try {
     const before = await readModelChoice(db, env);
+    await moveOldOpenRouterKey(db, env);
     await storeModelChoice(db(), choice, env);
     // The endpoint's key is sealed with its address, and counts only for it (provider-key.ts): a new address (or none) also takes the
     // stored key away, so no key of an old address stays in the database.

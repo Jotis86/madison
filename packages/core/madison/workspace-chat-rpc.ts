@@ -1,4 +1,5 @@
 import type { LastCallWord, ModelProviderName } from '@madison/errors';
+import type { ChatFile } from '@madison/chat-tools';
 
 /** Today's agent time of a workspace: what its chats and jobs used of the day's hours, all added up. */
 export type AgentTime = {
@@ -31,8 +32,23 @@ export type ChatLastEvents = Array<{ type: string; payload: Record<string, unkno
 export interface WorkspaceChatRpc {
   sendMessage: (
     workspaceId: string,
-    /** `note`: what the app tells the agent with this message. The person does not see it. */
-    message: { chatId: string; messageId: string; text: string; images?: Uint8Array[]; note?: string; userEmail: string },
+    /**
+     * `note`: what the app tells the agent with this message. The person does not see it. `onWorkspaceModel`: the person is held to the
+     * workspace's model, so a chat with a model of its own follows the workspace from this message on. It keeps its provider. `files`: what the
+     * person added, with addresses that the app checked. `stills`: pictures of its videos, kept after the images; the model does not get
+     * them.
+     */
+    message: {
+      chatId: string;
+      messageId: string;
+      text: string;
+      images?: Uint8Array[];
+      files?: ChatFile[];
+      stills?: Uint8Array[];
+      note?: string;
+      onWorkspaceModel?: boolean;
+      userEmail: string;
+    },
   ) => Promise<ChatAnswer<{ seq: number }>>;
   /** An image that a person attached to a message (404: not kept). */
   chatImage: (
@@ -56,13 +72,18 @@ export interface WorkspaceChatRpc {
   ) => Promise<ChatAnswer>;
   /** Plan mode on or off, also before the chat's first message. */
   setChatMode: (workspaceId: string, chat: { chatId: string; permissionMode: 'default' | 'plan' }) => Promise<ChatAnswer>;
+  /**
+   * The provider and the model of a chat from its next message on, also before its first one; `model` null is the provider's default. 409: the
+   * chat had a message and runs on another provider.
+   */
+  setChatModel: (workspaceId: string, chat: { chatId: string; provider: ChatProvider; model: string | null }) => Promise<ChatAnswer>;
   /** Back to just before one of the chat's messages; the seq is that of the `session.rewound` event. */
   rewindChat: (
     workspaceId: string,
     chat: { chatId: string; messageId: string; ifNothingDone?: boolean },
   ) => Promise<ChatAnswer<{ seq: number }>>;
-  /** A title for a new chat from its first message: one short model call with the workspace's key. */
-  writeTitle: (workspaceId: string, message: { text: string }) => Promise<ChatAnswer<{ title: string }>>;
+  /** A title for a new chat from its first message: one short model call with the workspace's key of the chat's provider. */
+  writeTitle: (workspaceId: string, message: { chatId?: string; text: string }) => Promise<ChatAnswer<{ title: string }>>;
   /** One rule from a person's words, as a draft: `rule` in propose_rule's shape, or `problem` says why there is none. */
   draftRule: (
     workspaceId: string,
@@ -70,7 +91,15 @@ export interface WorkspaceChatRpc {
   ) => Promise<ChatAnswer<{ draft: { rule: Record<string, unknown>; problem: null } | { rule: null; problem: string } }>>;
   /** A chat moved to Deleted: its turn stops and its cards close; it goes on at its next message once restored. */
   closeChat: (workspaceId: string, chatId: string) => Promise<void>;
-  chatRuntime: (workspaceId: string, chatId: string) => Promise<{ runtime: ChatProvider | null; newChats: ChatProvider }>;
+  /** `chosen`: the model that a person chose for this chat; null when it follows the workspace. */
+  chatRuntime: (
+    workspaceId: string,
+    chatId: string,
+  ) => Promise<{
+    runtime: ChatProvider | null;
+    newChats: ChatProvider;
+    chosen?: { provider: ChatProvider; model: string | null } | null;
+  }>;
   purgeChat: (workspaceId: string, chatId: string) => Promise<ChatAnswer>;
   /** Today's agent time of the workspace, for Settings. */
   agentTime: (workspaceId: string) => Promise<ChatAnswer<AgentTime>>;

@@ -27,6 +27,7 @@ import { useAccessNeed } from '../settings/access-need';
 import { AdAccountPicker } from './AdAccountPicker';
 import { adsText, FACEBOOK_CHECK, needsLogin, OLD_CONNECTION } from './connection-text';
 import { ConnectionRow } from './ConnectionRow';
+import { refreshAfterLogin } from './login-opens';
 import { LoginReturnStatus } from './LoginReturnStatus';
 import { OpenElsewhere } from './OpenElsewhere';
 import { useConnectAds, type HoldPage } from './use-connect-ads';
@@ -90,8 +91,8 @@ export function ConnectAds({
     if (saved) void queryClient.invalidateQueries({ queryKey: RULES_KEY });
     if (saved) void queryClient.invalidateQueries({ queryKey: ACCOUNT_DETAILS_KEY });
     // The layout gives every page the list of ad accounts. Not after a failure: with no connection, Next would leave this
-    // page, and the message with it.
-    if (saved) router.refresh();
+    // page, and the message with it. The login of the other platform can open meanwhile.
+    if (saved) refreshAfterLogin(() => router.refresh());
   };
   const label = MADISON_PLATFORM_LABELS[platform];
   const ads = useConnectAds({ platform, from, onSaveEnd, holdPage, hasLogin: !needsLogin(state) });

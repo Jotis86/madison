@@ -169,6 +169,14 @@ describe('the request', () => {
     }
   });
 
+  it('asks nothing and shows nothing where the public releases are not for the install, also one that it knew before', async () => {
+    await checkForUpdate(NOW);
+    vi.stubEnv('MADISON_UPDATE_COMMAND', 'none');
+    expect(await readUpdates(later(48))).toEqual({ version: '0.1.9', on: null, due: false, update: null });
+    await checkForUpdate(later(48));
+    expect(asked).toHaveLength(1);
+  });
+
   it('is silent when GitHub gives another answer or none, and keeps the release that it knows', async () => {
     await checkForUpdate(NOW);
     location = 'https://example.com/zernio-dev/madison/releases/tag/v9.9.9';

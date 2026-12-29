@@ -599,6 +599,10 @@ export class WorkspaceObject extends DurableObject<Env> implements WorkspaceLimi
     this.bind(workspaceId);
     return this.core.setChatMode(chat);
   }
+  async setChatModel(workspaceId: string, chat: Parameters<WorkspaceChatRpc['setChatModel']>[1]) {
+    this.bind(workspaceId);
+    return this.core.setChatModel(chat);
+  }
   async writeTitle(workspaceId: string, message: Parameters<WorkspaceChatRpc['writeTitle']>[1]) {
     this.bind(workspaceId);
     return this.core.writeTitle(message);

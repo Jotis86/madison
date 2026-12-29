@@ -12,9 +12,14 @@ import { expectNoSideScroll, shot, signedIn } from '../lib/ui';
 // The owner of a self-hosted Madison learns that there is a newer release: the button in the side menu, the side panel with the command
 // of this install, and the switch in Settings. The database has the answer of GitHub already, so no request leaves.
 test.describe.configure({ mode: 'serial' });
+const ENV = resolve(ROOT, '.env');
+const COMMAND = `cd ${ROOT} && scripts/update`;
+const withoutCommand = () => readFileSync(ENV, 'utf8').replace(/^MADISON_UPDATE_COMMAND=.*\n/m, '');
 let putEnvBack: () => void;
 test.beforeAll(async () => {
   putEnvBack = keepEnv();
+  // What scripts/setup writes for a clone of the public repository. This checkout can be of another one.
+  writeFileSync(ENV, `${withoutCommand()}MADISON_UPDATE_COMMAND='${COMMAND}'\n`);
   await freshMadison(usual());
   seedSetupDone();
   seedNewestRelease('9.8.7');
@@ -34,8 +39,7 @@ test('the button opens the command of this install, which is a clone, and copies
   await expect(button(page)).toBeVisible({ timeout: 30_000 });
   await shot(page, 'button', { only: 'desktop' });
   await button(page).click();
-  const command = `cd ${ROOT} && scripts/backup && git describe --tags --always && git fetch --tags && git checkout v9.8.7 && scripts/setup`;
-  await expect(panel(page)).toContainText(command);
+  await expect(panel(page)).toContainText(COMMAND);
   await expect(panel(page).getByRole('link', { name: 'What is new' })).toHaveAttribute(
     'href',
     'https://github.com/zernio-dev/madison/releases/tag/v9.8.7',
@@ -43,7 +47,7 @@ test('the button opens the command of this install, which is a clone, and copies
   await shot(page, 'panel-clone');
   await panel(page).getByRole('button', { name: 'Copy' }).click();
   await expect(panel(page).getByRole('button', { name: 'Copied' })).toBeVisible();
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(command);
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(COMMAND);
 });
 
 test('an install with npx has one short command', async ({ page }) => {
@@ -96,8 +100,7 @@ test('the switch in Settings takes the button away, also after a reload, and bri
 });
 
 test('an install that says no command shows the guide', async ({ page }) => {
-  const env = resolve(ROOT, '.env');
-  writeFileSync(env, readFileSync(env, 'utf8').replace(/^MADISON_UPDATE_COMMAND=.*\n/m, ''));
+  writeFileSync(ENV, withoutCommand());
   waitHealthy();
   await signedIn(page);
   await expect(button(page)).toBeVisible({ timeout: 30_000 });

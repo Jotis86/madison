@@ -15,6 +15,7 @@ vi.mock('next/navigation', () => ({ usePathname: () => h.path, useRouter: () => 
 vi.mock('@/components/ui/sonner', () => ({ toast: h.toast }));
 
 import { ConnectAds } from './ConnectAds';
+import { loginOpensNoMore } from './login-opens';
 import { startedLogin } from './started-login';
 import { NO_LOGIN } from './use-connect-return';
 
@@ -89,6 +90,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  // A login that still opens would hold the refreshes of the next test.
+  for (const platform of ['google', 'meta'] as const) loginOpensNoMore(platform);
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -760,6 +763,89 @@ describe('connect ads: the steps', () => {
     cleanup();
     open({ state: 'not_found', customerId: '123' });
     expect(await menuItems()).toEqual(['Choose ad account']);
+  });
+});
+
+describe.each([
+  ['google', 'meta', 'Meta Ads'],
+  ['meta', 'google', 'Google Ads'],
+] as const)('an ad account of %s is saved while the login of %s opens', (saves, connects, label) => {
+  const assign = vi.fn();
+  const started = () => ({ url: 'https://login.example/start', state: 'a'.repeat(32) });
+  let endSave: (answer: object) => void;
+  const saved = { ok: true, agentKnows: true };
+  const end = (answer: object) => act(async () => endSave(answer));
+  const comesFromMemory = () => act(async () => void window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+  /** Both rows, and the save of the first one is on its way. */
+  const show = async (from: 'setup' | 'accounts' = 'setup') => {
+    vi.stubGlobal('location', { ...window.location, assign });
+    answers['PUT /ad-accounts'] = () => new Promise((resolve) => (endSave = resolve));
+    const row = (platform: 'google' | 'meta', state: 'not_chosen' | 'missing') => (
+      <ConnectAds connection={ads({ platform, state })} canRemove={false} canChoose from={from} />
+    );
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        {row(saves, 'not_chosen')}
+        {row(connects, 'missing')}
+      </QueryClientProvider>,
+    );
+    await press('Choose ad account');
+    fireEvent.click(await screen.findByRole('option', { name: /^Acme/ }));
+    await vi.waitFor(() => expect(calls.at(-1)?.method).toBe('PUT'));
+  };
+  beforeEach(() => {
+    assign.mockReset();
+    answers['POST /connect'] = started;
+  });
+
+  it.each(['setup', 'accounts'] as const)('asks for the new page at once when no login opens (%s)', async (from) => {
+    await show(from);
+    expect(h.refresh).not.toHaveBeenCalled();
+    await end(saved);
+    expect(h.refresh).toHaveBeenCalledOnce();
+  });
+  it.each(['setup', 'accounts'] as const)('asks for none on the way out, and for one after Back out of the memory (%s)', async (from) => {
+    await show(from);
+    await press(`Connect ${label}`);
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledOnce());
+    await end(saved);
+    expect(h.toast.success).toHaveBeenCalledOnce();
+    expect(h.refresh).not.toHaveBeenCalled();
+    await comesFromMemory();
+    expect(h.refresh).toHaveBeenCalledOnce();
+    await comesFromMemory();
+    expect(h.refresh).toHaveBeenCalledOnce();
+  });
+  it('asks for one after the start of the login failed, not before', async () => {
+    let endStart = (_: Response) => {};
+    answers['POST /connect'] = () => new Promise((resolve) => (endStart = resolve));
+    await show();
+    await press(`Connect ${label}`);
+    await end(saved);
+    expect(h.refresh).not.toHaveBeenCalled();
+    await act(async () => endStart(Response.json({ error: 'Zernio did not answer' }, { status: 502 })));
+    expect((await screen.findByRole('alert')).textContent).toContain('Zernio did not answer');
+    expect(h.refresh).toHaveBeenCalledOnce();
+  });
+  it.each([false, true])('asks for one after the login page did not open, not before; the rows are gone: %s', async (gone) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await show();
+    await press(`Connect ${label}`);
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledOnce());
+    await end(saved);
+    if (gone) cleanup();
+    await act(() => vi.advanceTimersByTimeAsync(25_000));
+    expect(h.refresh).not.toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTimeAsync(6000));
+    expect(h.refresh).toHaveBeenCalledOnce();
+  });
+  it('asks for none after a save that failed, also when the login did not open', async () => {
+    await show();
+    await press(`Connect ${label}`);
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledOnce());
+    await end(Response.json({ error: 'The settings have changes that are not saved' }, { status: 409 }));
+    await comesFromMemory();
+    expect(h.refresh).not.toHaveBeenCalled();
   });
 });
 

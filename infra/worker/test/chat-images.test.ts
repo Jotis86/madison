@@ -70,7 +70,7 @@ test('the CLI gets the images with the text, the chat has them as a self-hosted 
     const answer = await h.workspace.chatImage({ ...image, ...other });
     assert.ok(!answer.ok && answer.status === 404);
   }
-  for (const bad of [{ index: -1 }, { index: 5 }, { index: 0.5 }, { chatId: '../x' }, { messageId: 'a/b' }]) {
+  for (const bad of [{ index: -1 }, { index: 20 }, { index: 0.5 }, { chatId: '../x' }, { messageId: 'a/b' }]) {
     const answer = await h.workspace.chatImage({ ...image, ...bad });
     assert.ok(!answer.ok && answer.status === 400);
   }
@@ -85,7 +85,7 @@ test('a message of only an image runs; too many, too big or no image is refused,
   const h = harness({ deps: { chatImages: images } });
   h.container.programs = [answers];
   const svg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"/>');
-  for (const bad of [Array.from({ length: 6 }, () => png()), [png(3 * MB), png(2 * MB)], [svg]]) {
+  for (const bad of [Array.from({ length: 21 }, () => png()), [png(3 * MB), png(2 * MB)], [svg]]) {
     const answer = await h.workspace.sendMessage(message('m0', bad));
     assert.ok(!answer.ok && answer.status === 400);
   }
@@ -94,6 +94,33 @@ test('a message of only an image runs; too many, too big or no image is refused,
   assert.equal((await h.workspace.sendMessage(message('m1', [png()], ''))).ok, true);
   await h.settle();
   assert.equal(h.socket.turns().at(-1), 'done');
+});
+
+test('the files of a message: the agent gets their list and no still of a video, and a new session gets the list again', async () => {
+  const { kept, images } = store();
+  const h = harness({ deps: { chatImages: images } });
+  h.container.programs = [answers, answers, answers];
+  const files = [
+    { name: 'summer.mp4', type: 'video/mp4', size: 9, url: 'https://media.example.com/temp/1.mp4', until: null, image: 1 },
+    { name: 'hat.png', type: 'image/png', size: 9, url: 'https://media.example.com/temp/2.png', until: null, image: 0 },
+  ];
+  const sent = await h.workspace.sendMessage({ ...message('m1', [png()], ''), stills: [png(12)], files });
+  assert.equal(sent.ok, true);
+  await h.settle();
+  const payload = h.socket.of('user.message')[0]!.payload as { files: unknown; images: unknown[] };
+  assert.deepEqual(payload.files, files);
+  assert.equal(payload.images.length, 1);
+  assert.equal([...kept.values()][0]!.length, 2);
+  const textOf = (at: number) => h.container.execs.filter(({ argv }) => argv[0] === 'claude').at(at)!.stdin;
+  const { content } = (JSON.parse(textOf(0)) as { message: { content: { type: string; text?: string }[] } }).message;
+  assert.equal(content.filter(({ type }) => type === 'image').length, 1);
+  assert.match(content.at(-1)!.text!, /"summer\.mp4" \(video[^]*https:\/\/media\.example\.com\/temp\/1\.mp4/);
+  await h.workspace.sendMessage(message('m2', [], 'To edit'));
+  await h.settle();
+  assert.equal((await h.workspace.rewindChat({ chatId: 'chat-1', messageId: 'm2' })).ok, true);
+  await h.workspace.sendMessage(message('m3', [], 'Make one ad for each video'));
+  await h.settle();
+  assert.ok(textOf(-1).includes('https://media.example.com/temp/1.mp4'));
 });
 
 test('a message of only an image in a new session still asks to look at it, after what was said before', async () => {

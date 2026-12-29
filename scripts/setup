@@ -376,7 +376,7 @@ openai_from_env="${OPENAI_API_KEY:-}"
 gemini_from_env="${GEMINI_API_KEY:-}"
 unset MADISON_PROVIDER OPENAI_API_KEY GEMINI_API_KEY
 # The other settings of the providers that compose passes on: a shell often has OPENAI_BASE_URL for other work. Put them in .env.
-unset OPENAI_BASE_URL CODEX_MODEL GEMINI_MODEL GOOGLE_GEMINI_BASE_URL
+unset OPENAI_BASE_URL CODEX_MODEL GEMINI_MODEL GOOGLE_GEMINI_BASE_URL MADISON_OPENROUTER OPENROUTER_API_KEY OPENROUTER_MODEL
 # Setup makes the token of its wait itself, in .env: one from the shell would win in compose, and the wait would never end.
 unset MADISON_SETUP_TOKEN
 # Where the person started it: a relative --from is from there.
@@ -540,7 +540,7 @@ token_ok() {
 
 # The model provider: claude, codex (OpenAI) or gemini.
 runtime_name() {
-  case "$1" in codex) echo Codex ;; gemini) echo Gemini ;; *) echo Claude ;; esac
+  case "$1" in codex) echo Codex ;; gemini) echo Gemini ;; openrouter) echo OpenRouter ;; *) echo Claude ;; esac
 }
 provider_ok() {
   case "$1" in claude | codex | gemini) return 0 ;; *) return 1 ;; esac
@@ -1097,6 +1097,7 @@ old_data_found() {
     [ -z "$web" ] || kept_earlier=1
     return 0
   fi
+  bash scripts/stop-rules || stop 'nothing was deleted.'
   say_what_goes
   confirm_delete
   delete_volumes
@@ -1301,25 +1302,38 @@ typed_folder() {
   esac
 }
 
-# The command that the web app shows when there is a new version. {version} is the place of its tag. A clone has a tag or main; empty for
-# any other branch, when setup does not know how this folder was made, and for a command that needs Node on a computer that has none
-# (`curl | sh` installs without it): the page then shows the guide.
+# The remote of this clone that is the public repository. 1: there are remotes, and none is it. 2: git does not say. No address is
+# printed: one can hold a token. (scripts/update has the same function.)
+public_remote() {
+  local name names address
+  names="$(git remote 2> /dev/null)" && [ -n "$names" ] || return 2
+  while IFS= read -r name; do
+    address="$(git remote get-url "$name" 2> /dev/null | tr '[:upper:]' '[:lower:]')" || return 2
+    address="${address%/}"
+    case "${address%.git}" in *[/:]zernio-dev/madison) echo "$name" && return 0 ;; esac
+  done <<< "$names"
+  return 1
+}
+
+# The command that the web app shows when there is a new version. Empty when setup does not know how this folder was made, for a clone on
+# another branch than main, and for a command that needs Node on a computer that has none (`curl | sh` installs without it): the page then
+# shows the guide. `none` for a clone of another repository or of a file, which gets no new version from the public releases: the page
+# then says nothing of them.
 update_command() {
-  local folder branch get code=0
+  local folder branch code=0
+  if [ ! -f .madison-release ] && [ -e .git ]; then
+    public_remote > /dev/null || code=$?
+    case "$code" in 0) ;; 1) echo none; return 0 ;; *) return 0 ;; esac
+  fi
   folder="$(typed_folder "$PWD")" || return 0
   if [ -f .madison-release ]; then
     command -v npx > /dev/null 2>&1 || return 0
     if [ "$PWD" = "$HOME/madison" ]; then folder=''; else folder=" --dir $folder"; fi
     echo "npx @zernio/madison@latest update$folder"
   elif [ -e .git ]; then
-    # 1: git says that no branch is checked out. Any other code: it cannot say.
+    # 1: git says that no branch is checked out, as after a clone of a release. Any other code: it cannot say.
     branch="$(git symbolic-ref --short -q HEAD 2> /dev/null)" || code=$?
-    case "$code:$branch" in
-      0:main) get='git pull' ;;
-      1:) get='git fetch --tags && git checkout {version}' ;;
-      *) return 0 ;;
-    esac
-    echo "cd $folder && scripts/backup && git describe --tags --always && $get && scripts/setup"
+    case "$code:$branch" in 0:main | 1:) echo "cd $folder && scripts/update" ;; esac
   fi
 }
 
@@ -1384,6 +1398,8 @@ if [ -z "$only_company" ]; then
       ok 'There is no data of Madison on this computer to delete.'
       rm -f backups/.half-way
     else
+      # The rules go on in Zernio without Madison: the person says first what happens to them.
+      bash scripts/stop-rules || stop 'nothing was deleted.'
       say_what_goes
       confirm_delete
       delete_volumes
@@ -1494,7 +1510,8 @@ if [ -z "$only_company" ]; then
   # login. on_codex names the runtime then: codex or gemini.
   on_codex="$(setting MADISON_PROVIDER)"
   [ -n "$on_codex" ] || on_codex="$provider_from_env"
-  case "$on_codex" in codex | gemini) ;; *) on_codex= ;; esac
+  # openrouter comes from .env only (provider_ok), with its switch and its key.
+  case "$on_codex" in codex | gemini | openrouter) ;; *) on_codex= ;; esac
   if [ -n "$(setting ANTHROPIC_API_KEY)" ] || [ -n "$(setting CLAUDE_CODE_OAUTH_TOKEN)" ] || team_login; then
     ok 'Claude login: it is set already, in .env or .env.claude.'
   elif [ -n "$(setting MADISON_CLAUDE_LOGIN)" ] && { [ -n "$ask" ] || [ -z "$key_from_env$token_from_env" ]; }; then
@@ -1568,7 +1585,7 @@ if [ -z "$only_company" ]; then
     unused_key_note() {
       if [ -n "$(setting MADISON_PROVIDER)" ]; then
         # Only a name that setup knows is shown, never another value of .env.
-        case "$(setting MADISON_PROVIDER)" in claude | codex | gemini) named=" $(setting MADISON_PROVIDER)" ;; *) named= ;; esac
+        case "$(setting MADISON_PROVIDER)" in claude | codex | gemini | openrouter) named=" $(setting MADISON_PROVIDER)" ;; *) named= ;; esac
         note "$1 of this terminal is not used: .env names the model provider$named, and .env wins. Set MADISON_PROVIDER=$2 in .env to use it."
       else
         note "$1 of this terminal is not used: the model provider is not $2. Set MADISON_PROVIDER=$2 to use it."
@@ -2009,9 +2026,10 @@ open_points=0
 todo() { echo "  - $1"; open_points=$((open_points + 1)); }
 # A Gemini install needs a Gemini key: in .env, or typed in the page.
 [ "$(setting MADISON_PROVIDER)" != gemini ] || [ -n "$(setting GEMINI_API_KEY)" ] || [ -n "$web" ] || todo 'the Gemini API key: type it in the page (Settings > Connections), or set GEMINI_API_KEY in .env. Skip this if you typed it already'
+[ "$(setting MADISON_PROVIDER)" != openrouter ] || [ -n "$(setting OPENROUTER_API_KEY)" ] || [ -n "$web" ] || todo 'the OpenRouter key: sign in with OpenRouter in the page (Settings > Connections), or set OPENROUTER_API_KEY in .env. Skip this if you did it already'
 # A Codex install (MADISON_PROVIDER=codex) runs nothing new on Claude: it needs no Claude login, but Codex's sign-in.
 [ "$(setting MADISON_PROVIDER)" != codex ] || [ -n "$(setting OPENAI_API_KEY)" ] || [ -n "$web" ] || todo 'log Codex in: set OPENAI_API_KEY in .env, or run the ChatGPT login that the page shows (Settings > Connections). Skip this if Codex is logged in already'
-[ "$(setting MADISON_PROVIDER)" = codex ] || [ "$(setting MADISON_PROVIDER)" = gemini ] || [ -n "$(setting ANTHROPIC_API_KEY)" ] || [ -n "$(setting CLAUDE_CODE_OAUTH_TOKEN)" ] || team_login || [ -n "$(setting MADISON_CLAUDE_LOGIN)" ] || [ -n "$web" ] || todo 'your Claude login is missing in .env: run scripts/setup again in a terminal, and it asks for it. An Anthropic API key saved in Madison'"'"'s page, or a login there, also works'
+[ "$(setting MADISON_PROVIDER)" = codex ] || [ "$(setting MADISON_PROVIDER)" = gemini ] || [ "$(setting MADISON_PROVIDER)" = openrouter ] || [ -n "$(setting ANTHROPIC_API_KEY)" ] || [ -n "$(setting CLAUDE_CODE_OAUTH_TOKEN)" ] || team_login || [ -n "$(setting MADISON_CLAUDE_LOGIN)" ] || [ -n "$web" ] || todo 'your Claude login is missing in .env: run scripts/setup again in a terminal, and it asks for it. An Anthropic API key saved in Madison'"'"'s page, or a login there, also works'
 [ -z "$name_point" ] || todo "$name_point"
 while IFS= read -r folder_problem; do
   [ -z "$folder_problem" ] || todo "$folder_problem"
@@ -2032,6 +2050,8 @@ if [ -n "$fancy" ]; then arrow='→'; else arrow='->'; fi
         echo 'your Zernio login, your company name and the login of Codex (OpenAI).'
       elif [ "$(setting MADISON_PROVIDER)" = gemini ]; then
         echo 'your Zernio login, your company name and a Gemini API key.'
+      elif [ "$(setting MADISON_PROVIDER)" = openrouter ]; then
+        echo 'your Zernio login, your company name and your OpenRouter key.'
       else
         echo 'your Zernio login, your company name and an Anthropic API key.'
       fi

@@ -48,6 +48,7 @@ export class StoredSecret {
   private notFoundIsNone: boolean
   private accept: RegExp | null
   private read: ((body: Record<string, unknown>) => unknown) | null
+  private masks: (secret: string) => string[]
   private target: CallbackTarget
   private use: (key: string | null) => void
   private log: Log
@@ -72,6 +73,8 @@ export class StoredSecret {
     accept?: RegExp
     /** In place of `field`: the secret from the whole answer, as one string (null for none); it throws on a wrong form. */
     read?: (body: Record<string, unknown>) => unknown
+    /** With `read`: the texts in the secret that the log must not show. Else the secret itself. */
+    masks?: (secret: string) => string[]
   }) {
     this.route = opts.route ?? 'zernio-key'
     this.field = opts.field ?? 'key'
@@ -79,6 +82,7 @@ export class StoredSecret {
     this.notFoundIsNone = opts.notFoundIsNone ?? false
     this.accept = opts.accept ?? null
     this.read = opts.read ?? null
+    this.masks = opts.masks ?? ((secret) => [secret])
     this.target = opts.target
     this.use = opts.use
     this.log = opts.log
@@ -119,7 +123,7 @@ export class StoredSecret {
         throw new Error('answered in an unknown form')
       if (key !== this.current) {
         // Before anything uses it. The one that was held stays out of the log too.
-        keepOutOfLog(key)
+        if (key !== null) keepOutOfLog(...this.masks(key))
         this.use(key)
         this.current = key
         this.log(key === null ? `${this.label}: the web app has none` : `${this.label}: got the one that a person typed in the web app`)

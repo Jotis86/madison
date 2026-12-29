@@ -19,6 +19,7 @@ export * from './schema/madison-findings';
 export * from './schema/madison-keyword-audit-items';
 export * from './schema/madison-keyword-audits';
 export * from './schema/madison-limits';
+export * from './schema/madison-mcp-servers';
 export * from './schema/madison-own-rules';
 export * from './schema/madison-proposal-inputs';
 export * from './schema/madison-proposals';

@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import { isValidObjectId } from '../../api/database-id';
+import { CHAT_FILES_PER_MESSAGE, CHAT_IMAGES_MAX_TOTAL_BYTES } from '@madison/chat-tools';
 import type { ReportBlock } from '../chart-spec';
 import type { MadisonPlatform } from '../config';
+import { MODEL_PROVIDERS } from '../providers/providers';
 import type {
   MadisonRoutineKind,
   MadisonRoutineScope,
@@ -13,11 +15,21 @@ import { MADISON_CHAT_PERMISSION_MODES, MADISON_CHAT_SESSION_STATUSES } from '..
 const databaseId = (field: string) => z.string().refine(isValidObjectId, { error: `Invalid ${field} format` });
 
 export type { ChatImageType } from './sniff-image-type';
-/** All the images of one message together: the browser posts them raw in one request, and a web host can refuse a body over 4.5 MB. */
-export const CHAT_IMAGES_MAX_TOTAL_BYTES = 4 * 1024 * 1024;
-export const CHAT_IMAGES_PER_MESSAGE = 5;
+export { CHAT_IMAGES_MAX_TOTAL_BYTES };
+export const CHAT_IMAGES_PER_MESSAGE = CHAT_FILES_PER_MESSAGE;
 export const CHAT_MESSAGE_MAX_LENGTH = 50_000;
 export const chatPermissionModeSchema = z.enum(MADISON_CHAT_PERMISSION_MODES);
+/**
+ * A provider and one of its models; null is the provider's default. Its form only: `chat/chat-models.ts` checks that it is offered. Wider than
+ * the field of Settings (`MODEL_ID_PATTERN`): a model of the agent's `.env` is offered too, such as `claude-opus-5-5[1m]`.
+ */
+export const chatModelChoiceSchema = z.strictObject({
+  provider: z.enum(MODEL_PROVIDERS),
+  model: z
+    .string()
+    .regex(/^[A-Za-z0-9][A-Za-z0-9._:/@[\]-]{0,199}$/)
+    .nullable(),
+});
 
 export const agentSessionSchema = z.object({
   id: databaseId('session id'),

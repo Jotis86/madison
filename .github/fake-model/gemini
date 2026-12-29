@@ -108,6 +108,8 @@ function acp() {
     },
     'session/new': () => ({ sessionId: `fake-session-${Date.now().toString(36)}-${++sessions}`, models: { currentModelId: 'gemini-fake' } }),
     'session/load': () => ({}),
+    // Madison sets the model of a chat this way (apps/server/src/runtime/gemini.ts).
+    'session/set_model': () => ({}),
     'session/close': () => ({}),
   };
 

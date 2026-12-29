@@ -15,6 +15,7 @@ const LOG_IN = {
   claude: { text: 'Log in to Claude to describe a rule.', label: 'Log in to Claude' },
   codex: { text: 'Log in to OpenAI to describe a rule.', label: 'Log in to OpenAI' },
   gemini: { text: 'Add a Gemini key to describe a rule.', label: 'Add a Gemini key' },
+  openrouter: { text: 'Sign in with OpenRouter to describe a rule.', label: 'Sign in with OpenRouter' },
 } as const;
 
 /**
@@ -28,6 +29,8 @@ export function modelNeedOf({ setup, owner }: { setup: SetupAnswer | undefined; 
     const { text, label } = LOG_IN[runtime];
     return { text, action: { label } };
   }
+  // A hosted workspace has no OpenRouter.
+  if (runtime === 'openrouter') return null;
   const key = CLOUD_PROVIDER_KEYS[runtime];
   const name = CLOUD_KEY_LABELS[key];
   return owner

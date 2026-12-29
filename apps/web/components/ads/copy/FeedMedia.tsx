@@ -42,11 +42,11 @@ const isGone = (stop: Stop) => {
 };
 
 /** Play, in the middle of a black box or of a picture. The whole box takes the press. */
-function PlayButton({ of, onPress }: { of: string; onPress: () => void }) {
+function PlayButton({ label, onPress }: { label: string; onPress: () => void }) {
   return (
     <button
       type="button"
-      aria-label={`Play the video of the ad${of}`}
+      aria-label={label}
       onClick={onPress}
       className="group absolute inset-0 flex items-center justify-center focus-visible:outline-hidden"
     >
@@ -65,7 +65,21 @@ const NOT_THE_FILE = ['AbortError', 'NotAllowedError'];
  * The browser's own player, with our play button until the first press. Nothing of the file is asked for before it, and the file stops to
  * load when the player goes away. A file can be some hundred megabytes.
  */
-function Player({ url, of, onFail }: { url: string; of: string; onFail: () => void }) {
+export function Player({
+  url,
+  label,
+  playLabel,
+  poster,
+  onFail,
+  onStart,
+}: {
+  url: string;
+  label: string;
+  playLabel: string;
+  poster?: string;
+  onFail: () => void;
+  onStart?: () => void;
+}) {
   const [started, setStarted] = useState(false);
   const ref = useRef<HTMLVideoElement>(null);
   const pause = useCallback(() => ref.current?.pause(), []);
@@ -87,6 +101,7 @@ function Player({ url, of, onFail }: { url: string; of: string; onFail: () => vo
   }, [started]);
   const play = () => {
     setStarted(true);
+    onStart?.();
     ref.current?.play().catch((error: unknown) => {
       if (!(error instanceof DOMException && NOT_THE_FILE.includes(error.name))) onFail();
     });
@@ -100,7 +115,8 @@ function Player({ url, of, onFail }: { url: string; of: string; onFail: () => vo
         tabIndex={started ? 0 : undefined}
         preload="none"
         playsInline
-        aria-label={`Video of the ad${of}`}
+        poster={poster}
+        aria-label={label}
         onPlay={() => startsToPlay(pause)}
         // Sound with no picture: the browser does not know how the picture is packed.
         onLoadedMetadata={({ currentTarget }) => {
@@ -109,7 +125,7 @@ function Player({ url, of, onFail }: { url: string; of: string; onFail: () => vo
         onError={onFail}
         className="block max-h-96 w-full bg-black object-contain"
       />
-      {started ? null : <PlayButton of={of} onPress={play} />}
+      {started ? null : <PlayButton label={playLabel} onPress={play} />}
     </div>
   );
 }
@@ -147,7 +163,7 @@ function DrivePlayer({ file, of }: { file: DriveFile; of: string }) {
         <>
           <DrivePicture src={file.picture} onShape={setShape} />
           <PlayButton
-            of={of}
+            label={`Play the video of the ad${of}`}
             onPress={() => {
               startsToPlay(close);
               setOpen(true);
@@ -194,7 +210,16 @@ function Shown({ media, of }: { media: AdMedia & { url: string }; of: string }) 
   if (media.kind === 'video')
     return (
       <>
-        {drive ? <DrivePlayer file={drive} of={of} /> : <Player url={media.url} of={of} onFail={() => setFailed(true)} />}
+        {drive ? (
+          <DrivePlayer file={drive} of={of} />
+        ) : (
+          <Player
+            url={media.url}
+            label={`Video of the ad${of}`}
+            playLabel={`Play the video of the ad${of}`}
+            onFail={() => setFailed(true)}
+          />
+        )}
         <p className="px-3 py-1.5">
           <OpenLink media={media} of={of} />
         </p>

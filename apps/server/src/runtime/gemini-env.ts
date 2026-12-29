@@ -10,6 +10,7 @@
 import { join } from 'node:path'
 import type { McpServerConfig } from '@anthropic-ai/claude-agent-sdk'
 import type { Config } from '../config.ts'
+import type { CustomMcp } from '../custom-mcp.ts'
 import { type McpProxy, proxyForRuntime } from '../mcp-proxy.ts'
 import { MADISON_SERVER } from '../tools.ts'
 import { StoredSecret } from '../zernio-key.ts'
@@ -32,6 +33,7 @@ export function geminiFromEnv(
   cfg: Pick<Config, 'dataDir' | 'agentCwd' | 'callbackApps'> & {
     mcp: { servers: Record<string, McpServerConfig> }
     mcpProxy?: McpProxy | null
+    customMcp?: Pick<CustomMcp, 'configs'> | null
   },
   log: (msg: string) => void,
   fetchImpl?: typeof fetch,
@@ -79,6 +81,8 @@ export function geminiFromEnv(
         log(`gemini: MCP server ${name.slice(0, 60)} is left out: its name is not usable with Gemini`)
       }
     }
+    // The person's own servers, read at each start too. Only the session of a chat gets them (agent.ts), never one of a job.
+    for (const name of Object.keys(cfg.customMcp?.configs() ?? {})) names.add(name)
     return [...names]
   }
   host = new GeminiHost({

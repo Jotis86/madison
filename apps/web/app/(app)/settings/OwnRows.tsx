@@ -4,7 +4,9 @@ import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from 
 import { useQueryClient } from '@tanstack/react-query';
 
 import type { SetupAnswer, ZernioKeyStatus } from '@madison/core/madison';
-import { PROVIDER_LABELS } from '@madison/core/madison/providers/providers';
+import { modelName } from '@madison/core/madison/providers/chat-models';
+import { OPENROUTER_DEFAULT_MODEL } from '@madison/core/madison/providers/openrouter';
+import { type ModelProvider, PROVIDER_LABELS, type ProviderKeyName } from '@madison/core/madison/providers/providers';
 
 import { Button } from '@/components/ui/button';
 import { ZernioMark } from '@/components/shell/ZernioLogo';
@@ -12,8 +14,9 @@ import { KeyRound } from '@/components/ui/icons';
 import { PlatformTile } from '@/libs/platform-icons';
 
 import { codexLoginOf, type CodexUses } from '../model-provider/codex-login';
-import { MODEL_KEY, type ModelStatus, providerState } from '../model-provider/model-api';
+import { MODEL_KEY, type ModelStatus, openRouterKeyRefused, providerState } from '../model-provider/model-api';
 import { useModelPanel } from '../model-provider/ModelProviderPanel';
+import { ProviderKeyField } from '../model-provider/ProviderKeyField';
 import { ConnectionRow } from '../setup/ConnectionRow';
 import { claudeText, codexText, describeKey, type StateText } from '../setup/connection-text';
 import { useZernioKeyChange, ZernioKeyForm } from '../setup/ZernioKey';
@@ -42,14 +45,16 @@ export const BLACK_AND_WHITE = {
   '--info-border': 'var(--border)',
 } as CSSProperties;
 
-type Runtime = 'claude' | 'codex' | 'gemini';
 const NOT_KNOWN: StateText = { label: 'Not known', variant: 'neutral', help: null };
 
 /** Claude runs on an API key, or needs another one: the row of its login is the one of the key. */
 export const runsOnKey = (login: SetupAnswer['claude']) => login?.kind === 'api_key' && login.loginSource !== null;
 
 /** The state of Claude's login. An API key is no login: it is only saved, and nobody checked that it works now. */
-function ownClaudeText(setup: Pick<SetupAnswer, 'claude' | 'agentDown' | 'model'>, lastCall: ModelStatus['lastCall'][Runtime]): StateText {
+function ownClaudeText(
+  setup: Pick<SetupAnswer, 'claude' | 'agentDown' | 'model'>,
+  lastCall: ModelStatus['lastCall'][ModelProvider],
+): StateText {
   const text = claudeText(setup);
   if (!runsOnKey(setup.claude)) return text;
   if (lastCall) return LAST_CALL_TEXT[lastCall];
@@ -74,18 +79,18 @@ const CODEX_TITLES: Record<CodexUses, string> = {
 };
 
 /**
- * What OpenAI or Gemini runs on, or would run on once it is started: its key or its login, and its state. A key is only saved: nobody
+ * What OpenAI, Gemini or OpenRouter runs on, or would run on once it is started: its key or its login, and its state. A key is only saved: nobody
  * checked that it works now. `silent`: the agent gives no answer, so only what Madison itself keeps is known, and what was refused before.
  * `fields`: the fields of this login are under the row, so the row can say to use them. `needed`: the agent says that it has no key.
  */
 function otherLogin(
   status: ModelStatus,
-  provider: 'codex' | 'gemini',
+  provider: Exclude<ModelProvider, 'claude'>,
   { silent, fields, needed }: { silent: boolean; fields: boolean; needed: boolean },
 ): Login {
-  const keyText = (name: 'openai' | 'gemini' | 'endpoint', inEnv: boolean): StateText => {
+  const keyText = (name: ProviderKeyName, inEnv: boolean): StateText => {
     if (inEnv) return silent ? NOT_KNOWN : IN_ENV;
-    const { source } = status.keys[name];
+    const source = name === 'openrouter' ? (status.openRouter?.key.source ?? 'none') : status.keys[name].source;
     if (source === 'stored') return needed ? NOT_TAKEN : SAVED;
     // The field under it says what to do.
     if (source === 'unreadable') return { ...KEY_TEXT.unreadable, help: null };
@@ -95,6 +100,13 @@ function otherLogin(
   const lastCall = sign && LAST_CALL_TEXT[sign];
   if (provider === 'gemini')
     return { title: 'Gemini API key', text: lastCall ?? keyText('gemini', Boolean(status.agent?.keysInSettings.gemini)) };
+  if (provider === 'openrouter')
+    return {
+      title: 'OpenRouter API key',
+      text:
+        lastCall ??
+        (openRouterKeyRefused(status) ? LAST_CALL_TEXT.refused : keyText('openrouter', Boolean(status.agent?.keysInSettings.openrouter))),
+    };
   const { uses, envKey, keyRefused, loginKeyRefused, endpointKeyless } = codexLoginOf(status);
   const title = CODEX_TITLES[uses];
   const wrong = (refused: 'key' | 'login' | 'login_key' | null): Login => {
@@ -152,7 +164,7 @@ export function OwnModel({
   setup,
   children,
 }: {
-  runs: Runtime | null;
+  runs: ModelProvider | null;
   /** The login that `children` is for is an API key: the row names it, and `children` does not. */
   claudeOnKey: boolean;
   setup: SetupAnswer;
@@ -171,18 +183,27 @@ export function OwnModel({
   }, [agentNow, queryClient]);
   const [open, setOpen] = useState(false);
   const state = status ? providerState(status) : null;
-  const saysWhy = state !== null && Boolean(status?.agent) && !noAnswer && state.chosen !== state.running;
+  // Another model of OpenRouter goes on until the chosen one passed its test, or while it did not.
+  const test = status?.openRouter?.test ?? null;
+  const testedRuns = runs === 'openrouter' ? (test?.runs ?? null) : null;
+  const waits = testedRuns !== null && testedRuns !== test?.model;
+  const saysWhy = state !== null && Boolean(status?.agent) && !noAnswer && (state.chosen !== state.running || waits);
   // Once open it stays, also after the step is done: what the save says is in it.
   if (saysWhy && !open) setOpen(true);
   const chosenHere = status?.choice.provider === runs ? status.choice.model : null;
   // The agent names the model of the chosen provider, which is another one while Claude stands in for it.
-  const id = status?.agent?.modelFrom === 'settings' && status.agent.chosen === runs ? status.agent.model : chosenHere;
+  const set = status?.agent?.modelFrom === 'settings' && status.agent.chosen === runs ? status.agent.model : chosenHere;
+  const id = runs === 'openrouter' ? modelName(testedRuns ?? set ?? OPENROUTER_DEFAULT_MODEL) : set;
   const chosen = state?.chosen ?? runs;
   // The one that runs, and the one that was chosen and does not run yet, whose fields are there.
   const others = [...new Set([runs, chosen])].filter((provider) => provider !== 'claude');
   const silent = setup.agentDown || noAnswer;
   // The agent has no key, while Madison can keep one that it did not take yet.
-  const hasNoKey = { codex: status?.codexSendsNoKey === true, gemini: status?.geminiSendsNoKey === true };
+  const hasNoKey = {
+    codex: status?.codexSendsNoKey === true,
+    gemini: status?.geminiSendsNoKey === true,
+    openrouter: status?.openRouter?.sendsNoKey === true,
+  };
   return (
     <>
       <div>
@@ -232,6 +253,24 @@ export function OwnModel({
           </ConnectionRow>
         );
       })}
+      {status?.leftOpenRouterKey ? (
+        <ConnectionRow
+          key="left-openrouter"
+          tight
+          icon={<ProviderTile provider="openrouter" />}
+          title="OpenRouter API key"
+          label="OpenRouter login"
+          text={{ label: 'Not in use', variant: 'neutral', help: null }}
+        >
+          <ProviderKeyField
+            name="openrouter"
+            status={status.leftOpenRouterKey}
+            inSettings
+            titled={false}
+            onChange={(next) => queryClient.setQueryData(MODEL_KEY, next)}
+          />
+        </ConnectionRow>
+      ) : null}
       <ConnectionRow
         key="claude"
         tight

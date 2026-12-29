@@ -61,6 +61,62 @@ beforeEach(() => {
 });
 afterEach(() => vi.clearAllMocks());
 
+describe('a custom endpoint that is OpenRouter', () => {
+  const URL = 'https://openrouter.ai/api/v1';
+  const KEY = ['sk', 'or', 'v1', 'made-up-key-abcdefghijklmnop0123-WXYZ'].join('-');
+  const on = { ...env, MADISON_AUTH: 'local', MADISON_OPENROUTER: 'true' };
+  beforeEach(async () => {
+    await storeModelChoice(db(), { provider: 'codex', model: 'z-ai/glm-5.4', endpointUrl: URL }, env);
+    await storeProviderKey(db(), 'endpoint', KEY, env, URL);
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('reads as the choice of OpenRouter with its key while the switch is on, and as before when it is off', async () => {
+    const rows = JSON.stringify([...h.rows]);
+    expect(await readModelChoice(db, on)).toMatchObject({
+      choice: { provider: 'openrouter', model: 'z-ai/glm-5.4', endpointUrl: null },
+    });
+    expect(await readProviderKeyStatus(db, 'openrouter', on)).toEqual({ source: 'stored', last4: 'WXYZ', canStore: true });
+    expect(await readStoredProviderKey(db, 'openrouter', on)).toBe(KEY);
+    expect(await readProviderKeyStatus(db, 'endpoint', on)).toMatchObject({ source: 'none' });
+
+    expect((await readModelChoice(db, env)).choice).toEqual({ provider: 'codex', model: 'z-ai/glm-5.4', endpointUrl: URL });
+    expect(await readStoredProviderKey(db, 'openrouter', env)).toBeNull();
+    expect(await readProviderKeyStatus(db, 'endpoint', env)).toMatchObject({ source: 'stored' });
+    expect(JSON.stringify([...h.rows])).toBe(rows);
+  });
+
+  it('leaves nothing of the endpoint after the next choice: Codex never gets its key or its address, and OpenRouter keeps the key', async () => {
+    expect(await readStoredEndpointKey(db, on)).toBeNull();
+    for (const choice of [{ provider: 'codex' }, { provider: 'openrouter', model: 'qwen/qwen4-max' }]) {
+      await changeModelChoice(db, choice, { canStore: true, env: on });
+      expect([...h.rows.keys()].sort()).toEqual(['model-choice', 'openrouter-api-key']);
+      expect((await readModelChoice(db, on)).choice).toMatchObject({ ...choice, endpointUrl: null });
+      expect(await readStoredProviderKey(db, 'openrouter', on)).toBe(KEY);
+      expect(await readStoredEndpointKey(db, on)).toBeNull();
+    }
+  });
+
+  it('gives its key away when the owner removes the one of OpenRouter', async () => {
+    vi.stubEnv('MADISON_SECRET_KEY', SECRET);
+    vi.stubEnv('MADISON_AUTH', 'local');
+    vi.stubEnv('MADISON_OPENROUTER', 'true');
+    await deleteProviderKey(db, 'openrouter');
+    expect(await readStoredProviderKey(db, 'openrouter', on)).toBeNull();
+    expect([...h.rows.keys()]).toEqual(['model-choice']);
+  });
+
+  it('is never another host, whatever its name', async () => {
+    for (const url of ['https://eu.openrouter.ai/api/v1', 'https://openrouter.ai.example.com/v1', 'https://gw.example.com/openrouter.ai']) {
+      await storeModelChoice(db(), { provider: 'codex', model: null, endpointUrl: url }, env);
+      await storeProviderKey(db(), 'endpoint', KEY, env, url);
+      expect((await readModelChoice(db, on)).choice).toEqual({ provider: 'codex', model: null, endpointUrl: url });
+      expect(await readStoredProviderKey(db, 'openrouter', on)).toBeNull();
+      expect(await readStoredEndpointKey(db, on)).toEqual({ key: KEY, url });
+    }
+  });
+});
+
 describe('the sealed provider keys', () => {
   it('are stored sealed, one row each, and only the last 4 characters come back in the status', async () => {
     await storeProviderKey(db(), 'openai', OPENAI_KEY, env);

@@ -5,7 +5,6 @@ import { useQueryClient } from '@tanstack/react-query';
 
 import {
   MODEL_ID_PATTERN,
-  MODEL_PROVIDERS,
   MODEL_SETTINGS,
   PROVIDER_KEY_SETTINGS,
   PROVIDER_LABELS,
@@ -18,7 +17,7 @@ import { ProviderLogo } from '@/components/shell/AgentLogo';
 import { Button } from '@/components/ui/button';
 import { Callout } from '@/components/ui/callout';
 import { Card } from '@/components/ui/card';
-import { CHOICE_TILE, CHOSEN_TILE } from '@/components/ui/choice-tile';
+import { CHOICE_TILE, CHOSEN_TILE, tileColumns } from '@/components/ui/choice-tile';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { SavedMark } from '@/components/ui/saved-mark';
@@ -29,9 +28,20 @@ import { cn } from '@/libs/utils/cn';
 
 import { SETUP_KEY } from '../setup/use-setup';
 
-import { MODEL_KEY, type ModelStatus, providerState, saveModelChoice, useModelStatus } from './model-api';
+import {
+  hasOpenRouterKey,
+  MODEL_KEY,
+  type ModelStatus,
+  offeredProviders,
+  openRouterKeyRefused,
+  providerState,
+  saveModelChoice,
+  useModelStatus,
+} from './model-api';
 import { DeviceSignIn } from './DeviceSignIn';
 import { codexLoginOf } from './codex-login';
+import { OpenRouterLogin } from './OpenRouterLogin';
+import { OpenRouterModel } from './OpenRouterModel';
 import { ProviderKeyField } from './ProviderKeyField';
 import { SubscriptionWay } from './SubscriptionWay';
 
@@ -143,10 +153,10 @@ const LOOK_SLOW_MS = 15_000;
 
 /**
  * The model provider of a self-hosted Madison, in the Claude step of the first-run page and in Settings: Claude (the default),
- * OpenAI or Gemini, a model, and the provider's key or sign-in. The agent service says whether the page can start OpenAI or Gemini
+ * OpenAI, Gemini or (behind its switch) OpenRouter, a model, and the provider's key or sign-in. The agent service says whether the page can start OpenAI or Gemini
  * (`canSwitch`): when it cannot, both are turned off, with the agent's reason. A chosen provider that does not run leaves the one
  * that ran before running, and the page says so. A setting in `.env` wins over the page, and the page says that too.
- * On the first-run page the providers are three tiles, and the model waits behind a button. Settings has the parts in its rows (useModelPanel).
+ * On the first-run page the providers are tiles, and the model waits behind a button. Settings has the parts in its rows (useModelPanel).
  */
 export function ModelProviderPanel() {
   const { instead, choice, login } = useModelPanel();
@@ -168,7 +178,7 @@ interface ModelPanel {
   instead: ReactNode;
   /** The provider and the model. */
   choice: ReactNode;
-  /** The key or the sign-in of OpenAI or Gemini; null for Claude. */
+  /** The key or the sign-in of the chosen provider; null for Claude. */
   login: ReactNode;
 }
 
@@ -191,6 +201,7 @@ export function useModelPanel({ inRow = false }: { inRow?: boolean } = {}): Mode
           choice: read.choice,
           stored: read.stored,
           keys: read.keys,
+          openRouter: read.openRouter && { sendsNoKey: null, test: null, ...heard.openRouter, key: read.openRouter.key },
           // The login of Codex has a question of its own, which can have its answer.
           codexLogin: read.codexLogin ?? heard.codexLogin,
         }
@@ -215,12 +226,24 @@ export function useModelPanel({ inRow = false }: { inRow?: boolean } = {}): Mode
     watched.available.includes(model.choice.provider) &&
     (watched.running !== model.choice.provider || watched.starting === undefined),
   );
-  const fast = Boolean(lookUntil) || startingNow;
+  // The tool test of a model of OpenRouter runs, or starts in a moment: with a key and no word of a test yet.
+  const testing =
+    read?.openRouter?.test?.state === 'running' ||
+    Boolean(
+      watched &&
+      !watched.startFailed &&
+      read &&
+      providerState(read).chosen === 'openrouter' &&
+      hasOpenRouterKey(read) &&
+      !read.openRouter?.test,
+    );
+  const fast = Boolean(lookUntil) || startingNow || testing;
   // The agent takes a key that it missed by itself, and then the row says so.
   const notTaken = Boolean(
     model &&
     ((model.codexSendsNoKey && (model.keys.openai.source === 'stored' || model.keys.endpoint.source === 'stored')) ||
-      (model.geminiSendsNoKey && model.keys.gemini.source === 'stored')),
+      (model.geminiSendsNoKey && model.keys.gemini.source === 'stored') ||
+      (model.openRouter?.sendsNoKey && model.openRouter.key.source === 'stored')),
   );
   const lookEvery = fast ? LOOK_MS : notRunning || (inRow && (silent || notTaken)) ? LOOK_SLOW_MS : 0;
   useEffect(() => {
@@ -279,6 +302,12 @@ export function useModelPanel({ inRow = false }: { inRow?: boolean } = {}): Mode
       setHeard((last) => {
         if (!last) return last;
         if (what === 'gemini') return { ...last, geminiSendsNoKey: null, lastCall: { ...last.lastCall, gemini: undefined } };
+        if (what === 'openrouter')
+          return {
+            ...last,
+            openRouter: last.openRouter && { ...last.openRouter, sendsNoKey: null, test: null },
+            lastCall: { ...last.lastCall, openrouter: undefined },
+          };
         const inUse = what === 'address' || (what === 'endpoint') === codexLoginOf(last).onEndpoint;
         return {
           ...last,
@@ -294,10 +323,12 @@ export function useModelPanel({ inRow = false }: { inRow?: boolean } = {}): Mode
   const { chosen, running, fromSettings: providerInSettings } = providerState(model);
   // Only the agent can say what runs: with no answer, the page claims nothing.
   // `starting` and `startFailed` come from an agent that reports its start check; one from before reports neither.
-  const starting = !silent && agent?.starting && agent.starting === chosen ? agent.starting : null;
+  // Of OpenRouter the state of its test says it (OpenRouterModel), and without a key its login is the one thing to do.
+  const saysTest = chosen === 'openrouter' && !silent && (Boolean(model.openRouter?.test) || !hasOpenRouterKey(model));
+  const starting = !saysTest && !silent && agent?.starting && agent.starting === chosen ? agent.starting : null;
   // While the agent tries a failed one again, it gives both: the page shows both. Once the chosen one runs, no failure line shows.
-  const startFailed = silent || chosen === 'claude' || running === chosen ? null : (agent?.startFailed ?? null);
-  const standsIn = !silent && Boolean(agent) && !starting && !startFailed && chosen !== 'claude' && running !== chosen;
+  const startFailed = saysTest || silent || chosen === 'claude' || running === chosen ? null : (agent?.startFailed ?? null);
+  const standsIn = !saysTest && !silent && Boolean(agent) && !starting && !startFailed && chosen !== 'claude' && running !== chosen;
   // An agent from before `canSwitch` gives none: then the choice stays open, as before.
   const cannotSwitch = !providerInSettings && agent?.canSwitch === false;
   const codex = codexLoginOf(model);
@@ -337,12 +368,25 @@ export function useModelPanel({ inRow = false }: { inRow?: boolean } = {}): Mode
     void save({ model: typed || null }, typed ? `Saved: model ${typed}.` : 'Saved: the default model.');
   };
 
+  const offered = offeredProviders(model);
+  const openRouterModel = (
+    <OpenRouterModel
+      model={model}
+      busy={busy}
+      save={(id) => save({ provider: 'openrouter', model: id, endpointUrl: null }, `Saved: model ${id}.`)}
+      onChange={show}
+    />
+  );
   const choice = (
     <>
       {guided ? null : <p className="text-sm font-medium text-foreground">Model provider</p>}
 
-      <div role="radiogroup" aria-label="Provider" className={guided ? 'grid grid-cols-3 gap-2' : 'flex flex-wrap gap-2'}>
-        {MODEL_PROVIDERS.map((provider) => (
+      <div
+        role="radiogroup"
+        aria-label="Provider"
+        className={guided ? cn('grid gap-2', tileColumns(offered.length)) : 'flex flex-wrap gap-2'}
+      >
+        {offered.map((provider) => (
           <Button
             key={provider}
             type="button"
@@ -408,7 +452,11 @@ export function useModelPanel({ inRow = false }: { inRow?: boolean } = {}): Mode
         )
       ) : null}
 
-      {picksModel || model.choice.model || agent?.modelFrom === 'settings' ? (
+      {chosen === 'openrouter' ? (
+        guided ? null : (
+          openRouterModel
+        )
+      ) : picksModel || model.choice.model || agent?.modelFrom === 'settings' ? (
         <form onSubmit={saveModel} className="space-y-2">
           <span className="flex items-center gap-1">
             <Label htmlFor="model-id">Model</Label>
@@ -518,6 +566,18 @@ export function useModelPanel({ inRow = false }: { inRow?: boolean } = {}): Mode
         titled={!inRow}
         onChange={showChanged('gemini')}
       />
+    ) : chosen === 'openrouter' && model.openRouter ? (
+      <>
+        <OpenRouterLogin
+          status={model.openRouter}
+          inSettings={agent?.keysInSettings.openrouter ?? false}
+          refused={openRouterKeyRefused(model)}
+          titled={!inRow}
+          onChange={showChanged('openrouter')}
+        />
+        {/* On the first-run page the way in comes first, then the model and its test. In Settings the model has its own row. */}
+        {guided ? openRouterModel : null}
+      </>
     ) : null;
   return { model, silent, instead: null, choice, login };
 }

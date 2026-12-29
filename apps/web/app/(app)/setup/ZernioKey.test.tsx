@@ -4,7 +4,10 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ZernioKeyStatus } from '@madison/core/madison';
 
+import { toast } from '@/components/ui/sonner';
+
 import { describeKey, zernioText } from './connection-text';
+import { loginOpens, loginOpensNoMore } from './login-opens';
 import { ZernioKey } from './ZernioKey';
 
 const h = vi.hoisted(() => ({ refresh: vi.fn() }));
@@ -29,6 +32,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  loginOpensNoMore('meta');
   vi.unstubAllGlobals();
 });
 
@@ -50,6 +54,19 @@ describe('the Zernio key in the page', () => {
     type();
     await press('Add API key');
     await vi.waitFor(() => expect(h.refresh).toHaveBeenCalledOnce());
+  });
+  it('while the login of an ad platform opens, has the page read again only once that did not open', async () => {
+    const said = vi.spyOn(toast, 'success');
+    loginOpens('meta');
+    open(key());
+    await press('Use an API key');
+    type();
+    await press('Add API key');
+    await vi.waitFor(() => expect(said).toHaveBeenCalledWith('Zernio key saved.'));
+    expect(h.refresh).not.toHaveBeenCalled();
+    loginOpensNoMore('meta');
+    expect(h.refresh).toHaveBeenCalledOnce();
+    said.mockRestore();
   });
   it('does not have the page read again after a refusal', async () => {
     fetchMock.mockImplementation(async () => Response.json({ error: 'Zernio does not accept this key' }, { status: 400 }));

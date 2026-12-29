@@ -102,6 +102,7 @@ function write({ method, pathname, text }) {
  *   login        { person, workspace?, readOnly?, refuse?, accessSeconds? }: who is at Zernio's page of "Log in with Zernio", and what they say
  *                (oauth.mjs). Not set: "Example Person", who allows all. `POST /__control/end-logins` ends every login.
  *   billing      { reason, mayChange, at, freeAccounts? }: Zernio refuses a login of an ad platform for its billing (billing.mjs). Not set: no.
+ *   uploadFails  The name of a file: the storage answers 500 to its first upload. Not set: each upload goes through.
  *   refuseRuleCreates  A number: the next that many `POST /api/v1/ads/rules` answer 400, as when Zernio refuses a rule. Not set: none.
  */
 const FIRST = () => ({
@@ -121,6 +122,7 @@ const FIRST = () => ({
   noProfile: false,
   login: null,
   billing: null,
+  uploadFails: null,
 });
 let scenario = FIRST();
 /** A number of minutes as v2 writes a duration: `1d`, `2h`, `30m`. */
@@ -670,6 +672,44 @@ const CAMPAIGN = {
   platformAdAccountId: 'act_1234567890',
 };
 
+/** The files that a person adds in the chat, by the id of the upload: `POST /v2/media/uploads`, the PUT to the storage, and `/complete`. */
+const uploads = new Map();
+const UPLOADED = 'https://media.example.com/temp';
+function uploadAnswer(method, pathname, text) {
+  if (method === 'POST' && pathname === '/v2/media/uploads') {
+    const { filename, contentType, size } = JSON.parse(text);
+    const id = `upload_${uploads.size + 1}`;
+    uploads.set(id, { filename, contentType, size, bytes: null });
+    const uploadUrl = `${process.env.STORAGE_URL ?? `http://127.0.0.1:${port}`}/__storage/${id}`;
+    return [201, { id, uploadUrl, url: `${UPLOADED}/${id}-${encodeURIComponent(filename)}`, expiresIn: 3600 }];
+  }
+  const [, id] = /^\/v2\/media\/uploads\/(\w+)\/complete$/.exec(pathname) ?? [];
+  if (method !== 'POST' || !id) return undefined;
+  const upload = uploads.get(id);
+  if (upload?.bytes !== upload?.size) return v2Error(404, 'resource_not_found', 'The file is not there');
+  return [200, { id, status: 'completed', url: `${UPLOADED}/${id}-${encodeURIComponent(upload.filename)}` }];
+}
+/** The storage itself (`STORAGE_URL`: its address for a Madison that takes only https), which the browser of the person asks: as Zernio's, it lets a page of any site send a file, with no header but its type. */
+async function storage(request, response, id) {
+  const cors = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'PUT',
+    'Access-Control-Allow-Headers': 'content-type',
+  };
+  if (request.method === 'OPTIONS') return void response.writeHead(204, cors).end();
+  let bytes = 0;
+  for await (const chunk of request) bytes += chunk.length;
+  const upload = uploads.get(id);
+  let status = upload && request.method === 'PUT' && request.headers['content-type'] === upload.contentType ? 200 : 403;
+  if (status === 200 && upload.filename === scenario.uploadFails) {
+    scenario.uploadFails = null;
+    status = 500;
+  }
+  if (status === 200) upload.bytes = bytes;
+  console.log(`${status} ${request.method} /__storage/${id} ${bytes} bytes`);
+  response.writeHead(status, cors).end();
+}
+
 /** The jobs of the confirms of new ads, by id. */
 const adJobs = new Map();
 const isBusy = (job) => job.status === 'running';
@@ -772,6 +812,7 @@ const control = (method, pathname, text) => {
     firstAsked.clear();
     adChanges.clear();
     adJobs.clear();
+    uploads.clear();
     resetOAuth();
     return [200, {}];
   }
@@ -855,6 +896,8 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 createServer(async (request, response) => {
   const { pathname, searchParams: query } = new URL(request.url ?? '/', 'http://fake');
+  const stored = /^\/__storage\/(\w+)$/.exec(pathname);
+  if (stored) return storage(request, response, stored[1]);
   let text = '';
   for await (const chunk of request) text += chunk;
   const send = (status, body) => {
@@ -921,6 +964,7 @@ createServer(async (request, response) => {
     scenarioAnswer({ method: request.method, pathname, query, text, headers: request.headers }) ??
     write({ method: request.method, pathname, text }) ??
     adChangeAnswer(request.method, pathname, query) ??
+    uploadAnswer(request.method, pathname, text) ??
     (answer ? [200, answer] : [404, { error: `The fake Zernio API has no ${request.method} ${pathname}` }]);
   send(status, body);
 }).listen(port, host, () => console.log(`Fake Zernio API on http://${host}:${port}`));

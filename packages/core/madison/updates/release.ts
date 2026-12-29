@@ -38,7 +38,7 @@ export function isNewer(version: string, than: string): boolean {
   return at >= 0 && a[at] > b[at];
 }
 
-/** The place of the version in the command of a git clone, as scripts/setup writes it. */
+/** The place of the version in the command of a git clone, as an older scripts/setup wrote it: it stays in .env until setup runs again. */
 const TAG = /(?<= git checkout )\{version\}(?= && scripts\/setup$)/;
 
 /** The command of this install (MADISON_UPDATE_COMMAND, from scripts/setup) for one version. Null when the install does not say one. */

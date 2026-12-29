@@ -624,9 +624,9 @@ const MAX_AUDIT_IDS = 500;
  * not need to know Madison's own rules, because those only alert. One pause that fails does not stop the others. It does not ask first
  * what the key may do, so that no other read of Zernio can hold it back. A rule that Madison cannot read, or not in time, holds back
  * none of the others: `failed` names it, and `unsure` says when there can be more. A second press goes on with the rest. The audit log keeps
- * who pressed it, and which rules are off and still on.
+ * who pressed it, and which rules are off and still on. `userId` null: a command on the computer of the install, which knows no person.
  */
-export async function stopAutomaticRules({ caller }: { caller: Caller & { userId: string } }): Promise<StoppedRules> {
+export async function stopAutomaticRules({ caller }: { caller: Caller & { userId: string | null } }): Promise<StoppedRules> {
   const start = Date.now();
   const { accounts } = madisonWorkspace(caller.workspaceId);
   const { api, ...first } = await readForStop(start + READ_MS);
@@ -697,6 +697,7 @@ export async function stopAutomaticRules({ caller }: { caller: Caller & { userId
         stillOn: failed.length,
         ids: { paused: idsOf(paused), stillOn: idsOf(stillOn) },
         sure: unsure === null,
+        ...(caller.userId === null ? { from: 'command' } : {}),
       },
     });
   } catch (error) {

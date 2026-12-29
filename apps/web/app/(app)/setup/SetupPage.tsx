@@ -11,6 +11,7 @@ import { keepAskedPage, takeAskedPage } from '@/libs/setup/after-setup';
 import { skipSetupForNow } from '@/libs/setup/setup-skip';
 
 import { EarlierData } from './EarlierData';
+import { someLoginOpens } from './login-opens';
 import { LoginReturnStatus } from './LoginReturnStatus';
 import { SetupStory } from './SetupStory';
 import { useConnectReturn } from './use-connect-return';
@@ -40,14 +41,22 @@ export function SetupPage({ firstRun, asked = null }: { firstRun: boolean; asked
     leaveFor('/');
   };
   useEffect(() => keepAskedPage(asked), [asked]);
-  // Finished in another window: the server draws the frame of a set-up that can be closed, with the way into the app.
+  // Finished in another window: the server draws the frame of a set-up that can be closed, with the way into the app. The look is the one
+  // of useSetupLooks. Not finished, nothing is refreshed: a refresh that is cut loads the page again, also over a login that opens.
   const router = useRouter();
   useEffect(() => {
     if (!firstRun) return;
-    const back = () => router.refresh();
+    let gone = false;
+    const back = async () => {
+      const { data } = await refetch({ cancelRefetch: false });
+      if (data?.finished && !gone && !someLoginOpens()) router.refresh();
+    };
     window.addEventListener('focus', back);
-    return () => window.removeEventListener('focus', back);
-  }, [firstRun, router]);
+    return () => {
+      gone = true;
+      window.removeEventListener('focus', back);
+    };
+  }, [firstRun, router, refetch]);
   const openApp = firstRun ? (
     <Button type="button" size="sm" variant="outline" onClick={skip}>
       Open Monitoring

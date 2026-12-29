@@ -3,7 +3,13 @@
 import { useQuery } from '@tanstack/react-query';
 
 import type { ModelChoice } from '@madison/core/madison/secrets/provider-key';
-import { KEY_FORM_HELP, KEY_PATTERNS, type ModelProvider, type ProviderKeyName } from '@madison/core/madison/providers/providers';
+import {
+  KEY_FORM_HELP,
+  KEY_PATTERNS,
+  type ModelProvider,
+  type ProviderKeyName,
+  providersOf,
+} from '@madison/core/madison/providers/providers';
 
 import { leaveWhenSignedOut } from '@/libs/auth/signed-out';
 import { timedFetch } from '@/libs/timed-fetch';
@@ -15,6 +21,16 @@ const MODEL_API = '/api/setup/model';
 export const MODEL_KEY = [...MADISON_QUERY_KEY, 'model-provider'];
 
 export type { ModelStatus };
+/** The agent has a key of OpenRouter, or Madison keeps one for it. */
+export const hasOpenRouterKey = (model: ModelStatus): boolean =>
+  model.agent?.keysInSettings.openrouter === true || model.openRouter?.key.source === 'stored';
+/** OpenRouter did not take the key: at the last call, or in the tool test. */
+export const openRouterKeyRefused = (model: ModelStatus): boolean =>
+  model.lastCall.openrouter === 'refused' || (model.openRouter?.test?.state === 'stopped' && model.openRouter.test.reason === 'key');
+/** The providers that this Madison offers. */
+export const offeredProviders = (model: ModelStatus): readonly ModelProvider[] =>
+  providersOf({ openRouter: model.openRouter !== undefined });
+
 type Answer = { model: ModelStatus; checked?: boolean };
 
 /** The model provider, the state of its keys (the last 4 characters at most) and what the agent runs. The page never gets a key. */
@@ -41,7 +57,7 @@ export function providerState(model: ModelStatus): { chosen: ModelProvider; runn
   return { chosen, running: agent?.running ?? 'claude', fromSettings };
 }
 
-async function send(method: 'PUT' | 'POST' | 'DELETE', url: string, body: unknown, failed: string): Promise<Answer> {
+async function send<T = Answer>(method: 'PUT' | 'POST' | 'DELETE', url: string, body: unknown, failed: string): Promise<T> {
   const response = await timedFetch(url, {
     method,
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
@@ -49,7 +65,7 @@ async function send(method: 'PUT' | 'POST' | 'DELETE', url: string, body: unknow
   });
   leaveWhenSignedOut(response);
   if (!response.ok) throw new Error(await readError(response, failed));
-  return (await response.json()) as Answer;
+  return (await response.json()) as T;
 }
 
 export const saveModelChoice = async (choice: ModelChoice): Promise<ModelStatus> =>
@@ -69,6 +85,14 @@ export const removeProviderKey = async (name: ProviderKeyName): Promise<ModelSta
 
 export const checkCodexLogin = async (): Promise<ModelStatus> =>
   (await send('POST', `${MODEL_API}/codex-login`, undefined, 'Madison could not check the login. Try again.')).model;
+
+/** Tests the chosen model of OpenRouter again, or lets one that did not pass read and answer. */
+export const askOpenRouterModel = async (action: 'test' | 'read-only', model: string): Promise<ModelStatus> =>
+  (await send('POST', `${MODEL_API}/openrouter`, { action, model }, 'Madison did not take this. Try again.')).model;
+
+/** The address of OpenRouter's page where the owner signs in. The browser comes back to `page` of this Madison. */
+export const startOpenRouterSignIn = async (page: string): Promise<string> =>
+  (await send<{ url: string }>('POST', `${MODEL_API}/openrouter/sign-in`, { page }, 'The sign-in did not start. Try again.')).url;
 
 /** What is wrong with a typed key, as the server checks it, before anything is sent. */
 export const providerKeyProblem = (name: ProviderKeyName, typed: string): string | null =>

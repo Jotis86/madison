@@ -18,7 +18,13 @@ export const PARTS = {
     '06-old-volumes.spec.ts',
     '18-cloud-adopted-owner.spec.ts',
   ],
-  connections: ['07-connect-ads.spec.ts', '07-connection-gone.spec.ts', '07-connections-ui.spec.ts', '07-late-accounts.spec.ts'],
+  connections: [
+    '07-connect-ads.spec.ts',
+    '07-connection-gone.spec.ts',
+    '07-connections-ui.spec.ts',
+    '07-late-accounts.spec.ts',
+    '07-login-opens.spec.ts',
+  ],
   // The set-up in the browser and in the terminal. This part builds the images itself (e2e.yml), because 08-install-in-browser.spec.ts
   // builds them again in a second folder, and that is fast only after a build on the same computer. So it has less to test.
   'set-up': [
@@ -44,6 +50,7 @@ export const PARTS = {
   rules: [
     '03-edge-accounts.spec.ts',
     '08-claude-subscription.spec.ts',
+    '08-start-fresh.spec.ts',
     '10-rules-edit.spec.ts',
     '11-rules-on-server.spec.ts',
     '13-ask-madison.spec.ts',
@@ -51,8 +58,14 @@ export const PARTS = {
   ],
   // The Zernio login of a self-hosted install, the onboarding for each model provider, the notice of an update, and the walk through
   // the errors.
-  login: ['05-update-notice.spec.ts', '09-zernio-login.spec.ts', '14-onboarding-fresh.spec.ts', '14-onboarding-providers.spec.ts'],
-  onboarding: ['14-onboarding-earlier.spec.ts', '19-errors.spec.ts'],
+  login: [
+    '05-update-notice.spec.ts',
+    '08-chat-model.spec.ts',
+    '09-zernio-login.spec.ts',
+    '14-onboarding-fresh.spec.ts',
+    '14-onboarding-providers.spec.ts',
+  ],
+  onboarding: ['08-openrouter.spec.ts', '14-onboarding-earlier.spec.ts', '19-errors.spec.ts'],
   // The hosted Madison (`web-cloud` of e2e/compose.yaml).
   cloud: ['15-cloud-sign-in.spec.ts', '16-cloud-new-person.spec.ts', '17-cloud-zernio-user.spec.ts'],
   'cloud-login': ['19-cloud-zernio-login.spec.ts', '20-cloud-zernio-billing.spec.ts'],
@@ -67,7 +80,9 @@ export const CHAT_PARTS = {
   ads: ['ad-walk.spec.ts'],
   chats: [
     'after-setup.spec.ts',
+    'chat-files.spec.ts',
     'cloud-chat.spec.ts',
+    'member-model.spec.ts',
     'missing-file.spec.ts',
     'paste.spec.ts',
     'used-up-model.spec.ts',

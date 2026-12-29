@@ -8,8 +8,8 @@ export type Role = 'owner' | 'admin' | 'member';
 /** `signedInWith`: only for an owner, and only where people can sign in with Zernio. */
 export type Member = { userId: string; name: string; email: string; role: Role; signedInWith?: string[] };
 export type Invite = { id: string; email: string; expiresAt: string };
-/** `you`: the role of the signed-in person; `me`: their user id. */
-export type People = { you: Role; me: string; members: Member[]; invites: Invite[] };
+/** `you`: the role of the signed-in person; `me`: their user id. `membersChooseModel`: only for an owner. */
+export type People = { you: Role; me: string; members: Member[]; invites: Invite[]; membersChooseModel?: boolean };
 
 export const PEOPLE_KEY = ['madison-workspace-people'];
 

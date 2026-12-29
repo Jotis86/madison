@@ -1,4 +1,5 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
+import { customHeaders, customUrl } from '@madison/chat-tools'
 import { Hono } from 'hono'
 import { PROXY_PATH } from './mcp-proxy.ts'
 import { streamSSE } from 'hono/streaming'
@@ -16,16 +17,18 @@ import { IMAGE_HEADERS } from './chat-images.ts'
 import { decodeImage } from './images.ts'
 import type { JobRunner } from './jobs.ts'
 import type { LastCalls } from './last-calls.ts'
-import type { ModelChoiceWatch } from './model-choice.ts'
+import { type ModelChoiceWatch, type Provider, providerName } from './model-choice.ts'
 import type { ClaudeCodeState, LoginWatch } from './login.ts'
 import { liveFolder } from './overlay.ts'
 import {
   isId,
   parseTitle,
+  parseChatModel,
   parseCreateJob,
   parseCreateSession,
   parseMessage,
   parseMode,
+  parseOpenRouterModel,
   parseReply,
   parseRewind,
   parseRuleDraft,
@@ -33,6 +36,7 @@ import {
   parseAdChangeResults,
   parseStagedDecision,
 } from './schema.ts'
+import type { OpenRouterSetup } from './runtime/openrouter-setup.ts'
 import type { Store } from './store.ts'
 import { RULE_CONTEXT_MAX_CHARS, ruleDraftWriter, type RuleDraftWriter } from './rule-draft.ts'
 import { titleWriter, type TitleWriter } from './titles.ts'
@@ -63,10 +67,21 @@ export type Deps = {
   brain?: BrainTransfer | null
   /** The Zernio key that a person typed in the web app; null where the settings have one. */
   zernioKey?: Pick<StoredSecret, 'ask'> | null
+  /** The person's own MCP servers, asked again by `POST /mcp-servers/changed`; null when the feature is off. */
+  customServers?: Pick<StoredSecret, 'ask'> | null
   /** The Anthropic API key that a person typed in the web app; null where the settings have a Claude login. */
   anthropicKey?: Pick<StoredSecret, 'ask'> | null
   /** The model provider and model chosen in the web app, for `GET /health` and `POST /model-choice/changed`. */
   modelChoice?: Pick<ModelChoiceWatch, 'ask' | 'report'> | null
+  /**
+   * The runtimes of chats that run on another provider than new work (runtime/switch.ts): whether this Madison can run one, and its start.
+   * Only Claude when left out.
+   */
+  chatRuntimes?: { canRun: (provider: Provider) => boolean; ensure: (provider: Provider) => Promise<void> } | null
+  /** The name of each provider's own default model, where the service knows it, for `GET /health`. */
+  defaultModels?: (() => Partial<Record<Provider, string | null>>) | null
+  /** Tests: how long a message waits for the start of its runtime. */
+  runtimeWaitMs?: number
   /** The ChatGPT sign-in of Codex, for `GET /health` and `POST /codex-login/check`. */
   codexLogin?: Pick<CodexLoginWatch, 'check' | 'report' | 'keyRefused' | 'refusedLogin' | 'signInCommand'> | null
   /** On a Codex install: where its API key comes from (runtime/codex-keys.ts), for `GET /health`. */
@@ -80,6 +95,8 @@ export type Deps = {
   geminiKey?: (() => 'settings' | 'app' | null | undefined) | null
   /** On a Gemini install: the key typed in the web app, asked again by `POST /model-choice/changed`. */
   geminiKeys?: { ask(): Promise<boolean> } | null
+  /** OpenRouter (runtime/openrouter-setup.ts); left out while its switch is off, and then nothing names it. */
+  openRouter?: Pick<OpenRouterSetup, 'health' | 'askKey' | 'choice'> | null
   /** What the last call with each API key ended in, for `GET /health`. */
   lastCalls?: Pick<LastCalls, 'report'> | null
   /** The device sign-in of Codex that the page starts with a button (`/codex-login/device`). Only the link and the code come back. */
@@ -89,6 +106,8 @@ export type Deps = {
 }
 
 const EVENTS_PAGE = 500
+/** Less than the web app waits for a message (services/agent-client.ts). The start goes on after it. */
+const RUNTIME_WAIT_MS = 40_000
 /** The events that one stream may hold for a reader that is slow. */
 const STREAM_WAITING_MAX = 10_000
 
@@ -179,14 +198,19 @@ export function createApp({
   accounts = null,
   brain = null,
   zernioKey = null,
+  customServers = null,
   anthropicKey = null,
   modelChoice = null,
+  chatRuntimes = null,
+  defaultModels = null,
+  runtimeWaitMs = RUNTIME_WAIT_MS,
   codexLogin = null,
   codexKey = null,
   codexEndpoint = null,
   codexKeys = null,
   geminiKey = null,
   geminiKeys = null,
+  openRouter = null,
   lastCalls = null,
   codexDeviceSignIn = null,
   env = process.env,
@@ -214,6 +238,7 @@ export function createApp({
       ...(login ? { login: login.report() } : {}),
       ...(claudeCode ? { claudeCode } : {}),
       ...(modelChoice ? { provider: modelChoice.report() } : {}),
+      ...(defaultModels ? { defaultModels: defaultModels() } : {}),
       ...(codexLogin ? { codexLogin: codexLogin.report() } : {}),
       // With `codexLogin: 'refused'`: which login of `codex login` Codex refused, 'chatgpt' (expired or revoked) or 'api_key' (the
       // key that `codex login --with-api-key` saved). Missing otherwise.
@@ -230,6 +255,8 @@ export function createApp({
       // On a Gemini install: the same for its API key ('settings': GEMINI_API_KEY), or null when there is none, so the web
       // app's login gate holds the work that needs it. Never the key.
       ...(geminiKey?.() !== undefined ? { geminiKey: geminiKey!() } : {}),
+      // With the switch of OpenRouter on: where its key comes from while it is started, and the tool test of the chosen model.
+      ...(openRouter ? openRouter.health() : {}),
       // The providers that did not take the last call with the key in use now: 'refused', or 'credit' when there is none left. Never the
       // provider's text. A provider that is not in it: the last call was good, or there was none since the start.
       ...(lastCalls ? { lastCall: lastCalls.report() } : {}),
@@ -270,12 +297,22 @@ export function createApp({
 
   app.post('/model-choice/changed', async (c) => {
     if (!modelChoice) throw notFound('no such route')
-    const [choice, keys, geminiTaken] = await Promise.all([
+    const [choice, keys, geminiTaken, openRouterTaken] = await Promise.all([
       modelChoice.ask(),
       codexKeys ? codexKeys.ask() : true,
       geminiKeys ? geminiKeys.ask() : true,
+      openRouter ? openRouter.askKey() : true,
     ])
-    return c.json({ ok: true, taken: choice && keys && geminiTaken })
+    return c.json({ ok: true, taken: choice && keys && geminiTaken && openRouterTaken })
+  })
+
+  // ---- the tool test of OpenRouter: the owner tests the chosen model again, or lets a model that did not pass it only read. The state is
+  // in GET /health. `taken: false`: the model is not the chosen one, or it has no failed test.
+
+  app.post('/openrouter/model', async (c) => {
+    if (!openRouter) throw notFound('no such route')
+    const { action, model } = parseOpenRouterModel(await readJson(c.req.raw))
+    return c.json({ ok: true, taken: openRouter.choice.ask(action, model) })
   })
 
   // ---- the ChatGPT sign-in of Codex: "Check again" in the web app, after the person signed in in a terminal. Only the kind comes back.
@@ -312,6 +349,25 @@ export function createApp({
   app.post('/zernio-key/changed', async (c) => {
     if (!zernioKey) throw notFound('no such route')
     return c.json({ ok: true, taken: await zernioKey.ask() })
+  })
+
+  // ---- the person's own MCP servers (custom-mcp.ts). With the feature off there are no such routes.
+
+  app.post('/mcp-servers/changed', async (c) => {
+    if (!customServers) throw notFound('no such route')
+    return c.json({ ok: true, taken: await customServers.ask() })
+  })
+
+  // Tests an address and its headers before the web app stores them: only this service connects to a person's server. The answer has
+  // the tools, or a fixed word for what is wrong. Neither the address nor a header is in an answer, an error or the log.
+  app.post('/mcp-servers/test', async (c) => {
+    if (!cfg.customMcp) throw notFound('no such route')
+    const body = await readJson(c.req.raw)
+    const { url, headers, ownNetwork } = (body ?? {}) as Record<string, unknown>
+    const at = customUrl(url, ownNetwork === true)
+    const sent = customHeaders(undefined, headers)
+    if (!at || !sent) throw invalid('an address and headers are needed')
+    return c.json(await cfg.customMcp.test({ url: at.url, headers: sent, ownNetwork: ownNetwork === true }))
   })
 
   // ---- the ad accounts of madison.yaml: a person chose one in the web app
@@ -524,9 +580,10 @@ export function createApp({
   }
 
   app.post('/titles', async (c) => {
-    const { text } = parseTitle(await readJson(c.req.raw))
+    const { text, sessionId } = parseTitle(await readJson(c.req.raw))
     if (!text.trim()) throw invalid('text is empty')
-    return c.json({ title: await titles(text) })
+    // On the provider of its chat: the message goes to no other company.
+    return c.json({ title: await titles(text, sessionId === undefined ? undefined : manager.hostsOf(mustGet(sessionId))) })
   })
 
   // One rule draft from a person's words (docs/internals/agent-api.md › POST /rules/draft). No session, no tools, nothing saved.
@@ -537,18 +594,50 @@ export function createApp({
     return c.json(await ruleDrafts(body))
   })
 
+  /** Refused here, and not in the chat: a provider that this Madison cannot run. */
+  const requireProvider = (provider: Provider) => {
+    if (!(chatRuntimes?.canRun(provider) ?? provider === 'claude'))
+      throw conflict(`${providerName(provider)} does not run in this Madison.`)
+  }
+  /** Starts the runtime of a chat now, so that its next message does not wait for it. A failure is told at that message. */
+  const startAhead = (provider: Provider) => void chatRuntimes?.ensure(provider).catch(() => {})
+
+  /**
+   * The runtime of this chat runs before its message is taken: after a restart only the one of new work does. One that cannot start is told in
+   * the chat (agent.ts), as before.
+   */
+  const startRuntime = async (session: Session) => {
+    if (!chatRuntimes) return
+    const provider = manager.runtimeOf(session)
+    if (provider === 'claude' || !chatRuntimes.canRun(provider)) return
+    let timer: NodeJS.Timeout | undefined
+    const late = new Promise<'late'>((resolve) => (timer = setTimeout(() => resolve('late'), runtimeWaitMs)))
+    const started = chatRuntimes
+      .ensure(provider)
+      .catch((err: Error) => log(`session ${session.id}: ${provider} did not start: ${err.message.split('\n')[0]}`))
+    const end = await Promise.race([started, late])
+    clearTimeout(timer)
+    if (end === 'late') throw new HttpError(503, 'starting', `${providerName(provider)} is starting. Send your message again in a minute.`)
+  }
+
   app.post('/sessions', async (c) => {
     const body = parseCreateSession(await readJson(c.req.raw))
     if (store.getSession(body.id)) throw conflict('session id already exists')
     requireCallbackApp(body.app)
+    if (body.provider) requireProvider(body.provider)
     const session = store.createSession({
       id: body.id,
       userEmail: body.userEmail,
       permissionMode: body.permissionMode ?? 'default',
+      provider: body.provider ?? null,
       model: body.model ?? null,
       callbackApp: body.app ?? null,
     })
-    return c.json({ session }, 201)
+    if (body.provider) {
+      store.append(session.id, 'model.changed', { provider: body.provider, model: session.model })
+      startAhead(body.provider)
+    }
+    return c.json({ session: store.getSession(session.id) }, 201)
   })
 
   app.get('/sessions/:id', (c) => {
@@ -561,7 +650,8 @@ export function createApp({
     const body = parseMessage(await readJson(c.req.raw))
     const text = body.text ?? ''
     const images = body.images ?? []
-    if (!text.trim() && images.length === 0) throw invalid('message needs text or at least one image')
+    const files = body.files ?? []
+    if (!text.trim() && images.length === 0 && files.length === 0) throw invalid('message needs text or at least one file')
 
     const check = () => {
       const seq = store.getMessageSeq(id, body.messageId)
@@ -573,17 +663,23 @@ export function createApp({
     }
     const before = check()
     if (before !== null) return c.json({ seq: before }, 202)
+    await startRuntime(mustGet(id))
+    // It can have waited: another message, or this one sent again, may have come in meanwhile.
+    const meanwhile = check()
+    if (meanwhile !== null) return c.json({ seq: meanwhile }, 202)
 
     const decoded = images.map((image) => decodeImage(image.data))
+    // The chat shows them. The agent does not get them.
+    const stills = (body.stills ?? []).map((image) => decodeImage(image.data))
 
     // Self-hosted: the images stay on this computer, in a folder of this chat, so that the chat shows them again after a reload
     // and deleting the chat for good deletes them. They are written first: a message that cannot keep its images is not accepted.
     const kept = manager.images
-    if (kept && decoded.length > 0)
+    if (kept && decoded.length + stills.length > 0)
       kept.save(
         id,
         body.messageId,
-        decoded.map((i) => ({ data: Buffer.from(i.data, 'base64') })),
+        [...decoded, ...stills].map((i) => ({ data: Buffer.from(i.data, 'base64') })),
       )
     let event: ReturnType<typeof store.append>
     try {
@@ -591,6 +687,8 @@ export function createApp({
         messageId: body.messageId,
         text,
         images: decoded.map((i) => ({ mediaType: i.mediaType, bytes: i.bytes, ...(kept ? { stored: true } : {}) })),
+        // A service that keeps no images has none to show for a file.
+        ...(files.length > 0 ? { files: kept ? files : files.map((file) => ({ ...file, image: null })) } : {}),
         ...(body.note ? { note: body.note } : {}),
         userEmail: body.userEmail,
       })
@@ -604,7 +702,7 @@ export function createApp({
 
     // The event above keeps the text as typed; the agent also gets what its `/` and `@` tokens stand for.
     manager.submit(id, {
-      text: [body.note, text.trim() ? forClaude(text) : ''].filter(Boolean).join('\n\n'),
+      text: [body.note, body.filesNote, text.trim() ? forClaude(text) : ''].filter(Boolean).join('\n\n'),
       images: decoded.map((img) => ({ mediaType: img.mediaType, data: img.data })),
     })
     return c.json({ seq: event.seq }, 202)
@@ -614,7 +712,7 @@ export function createApp({
   app.get('/sessions/:id/images/:messageId/:index', (c) => {
     const id = mustGet(c.req.param('id')).id
     const raw = c.req.param('index')
-    if (!manager.images || !/^[0-4]$/.test(raw)) throw notFound('image not found')
+    if (!manager.images || !/^1?[0-9]$/.test(raw)) throw notFound('image not found')
     const { data, mediaType } = manager.images.read(id, c.req.param('messageId'), Number(raw))
     return c.body(data, 200, { ...IMAGE_HEADERS, 'Content-Type': mediaType })
   })
@@ -712,6 +810,16 @@ export function createApp({
     const body = parseMode(await readJson(c.req.raw))
     if (session.status === 'closed') throw conflict(CHAT_CLOSED)
     await manager.setMode(session.id, body.permissionMode)
+    return c.json({ session: store.getSession(session.id) })
+  })
+
+  app.post('/sessions/:id/model', async (c) => {
+    const body = parseChatModel(await readJson(c.req.raw))
+    const session = mustGet(c.req.param('id'))
+    if (session.status === 'closed') throw conflict(CHAT_CLOSED)
+    requireProvider(body.provider)
+    manager.setModel(session, body.provider, body.model)
+    startAhead(body.provider)
     return c.json({ session: store.getSession(session.id) })
   })
 

@@ -20,11 +20,11 @@ import { endTime, onTime, parseShell, type ShellCommand, ShellTextError, startTi
 /**
  * Variables that hold a key of the service, and the credentials that the Claude CLI reads from its environment: `childEnv`
  * in guard.ts passes those to the agent, so this check is what hides their values. `ANTHROPIC_CUSTOM_HEADERS` can hold the
- * `Authorization` header of a gateway. The AWS and Azure names are the logins of Bedrock and Foundry. The OpenAI and Gemini
+ * `Authorization` header of a gateway. The AWS and Azure names are the logins of Bedrock and Foundry. The OpenAI, Gemini and OpenRouter
  * names are the keys of the other model providers (docs/user/model-providers.md); `OPENAI_BASE_URL`, the custom endpoint, can hold a
  * key in its address, so it is one too. `MADISON_SECRET_KEY_V<n>`, an older key of a rotation, opens stored keys too. Other URL and model names (`ANTHROPIC_BASE_URL`, `ANTHROPIC_MODEL`) stay readable.
  */
-const KEY = String.raw`(?:ZERNIO_\w*KEY|MCP_\w*(?:KEY|TOKEN|SECRET)|MADISON_\w*(?:KEY|TOKEN)|MADISON_SECRET_KEY_V\d+|ANTHROPIC_\w*(?:KEY|TOKEN)|ANTHROPIC_CUSTOM_HEADERS|CLAUDE_CODE_OAUTH_\w*TOKEN|CLAUDE_CODE_CLIENT_KEY_PASSPHRASE|AWS_BEARER_TOKEN_BEDROCK|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AZURE_CLIENT_SECRET|AZURE_CLIENT_CERTIFICATE_PASSWORD|AZURE_PASSWORD|OPENAI_API_KEY|OPENAI_BASE_URL|GEMINI_API_KEY|GOOGLE_API_KEY)`
+const KEY = String.raw`(?:ZERNIO_\w*KEY|MCP_\w*(?:KEY|TOKEN|SECRET)|MADISON_\w*(?:KEY|TOKEN)|MADISON_SECRET_KEY_V\d+|ANTHROPIC_\w*(?:KEY|TOKEN)|ANTHROPIC_CUSTOM_HEADERS|CLAUDE_CODE_OAUTH_\w*TOKEN|CLAUDE_CODE_CLIENT_KEY_PASSPHRASE|AWS_BEARER_TOKEN_BEDROCK|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AZURE_CLIENT_SECRET|AZURE_CLIENT_CERTIFICATE_PASSWORD|AZURE_PASSWORD|OPENAI_API_KEY|OPENAI_BASE_URL|GEMINI_API_KEY|GOOGLE_API_KEY|OPENROUTER_API_KEY)`
 const KEY_NAME = new RegExp(`^${KEY}$`)
 const KEY_IN_TEXT = new RegExp(`\\b${KEY}\\b`)
 /** The names of `KEY`, for `${!A*}`. `MADISON_` stands for every name that starts with it. */
@@ -53,6 +53,7 @@ const KEY_STARTS = [
   'OPENAI_BASE_URL',
   'GEMINI_API_KEY',
   'GOOGLE_API_KEY',
+  'OPENROUTER_API_KEY',
 ]
 
 // ---- Files

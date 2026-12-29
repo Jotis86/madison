@@ -33,6 +33,7 @@ test('the choice: Claude while nothing is chosen, and the settings as config.ts 
     available: ['claude'],
     model: null,
     modelFrom: null,
+    modelsInSettings: { claude: null, codex: null, gemini: null },
     keysInSettings: { openai: false, gemini: false, endpoint: false },
     canSwitch: false,
     switchNeeds: 'OpenAI and Gemini need AGENT_MCP_PROXY=on and AGENT_USER in .env (docs/user/agent-user.md).',
@@ -561,6 +562,22 @@ test('the ChatGPT sign-in command: Codex as the service user, with the CODEX_HOM
   // The status check gets Madison's folder, the one of the command and of the runtime.
   assert.equal(codexStatusEnv({ PATH: '/bin' }, home).CODEX_HOME, home)
   assert.equal(codexStatusEnv({ PATH: '/bin', CODEX_HOME: '/own' }, home).CODEX_HOME, home)
+})
+
+test('the first answer of the web app is told once, before the choice counts', async () => {
+  const told: unknown[] = []
+  const answers = [() => Response.json({}, { status: 500 }), () => Response.json({ choice: { provider: 'codex', model: null } })]
+  const watch: ModelChoiceWatch = new ModelChoiceWatch({
+    target,
+    cfg: { defaultModel: null, jobModel: null },
+    env: {},
+    log: () => {},
+    fetchImpl: (async () => (answers.length > 1 ? answers.shift()!() : answers[0]!())) as typeof fetch,
+    onFirst: (choice) => told.push([choice?.provider, watch.report().chosen]),
+  })
+  for (let n = 0; n < 3; n++) await watch.ask()
+  watch.stop()
+  assert.deepEqual(told, [['codex', 'claude']])
 })
 
 test('the endpoint chosen with Codex is kept, never reported, and a new one renews the processes', async () => {

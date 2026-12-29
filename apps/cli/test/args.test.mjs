@@ -22,6 +22,7 @@ test('no words: install, in the browser, with the browser opened', () => {
     brainWebsite: null,
     brand: null,
     starterRules: null,
+    rules: null,
     help: false,
     version: false,
   })
@@ -144,6 +145,14 @@ test('the starter rules: accept-all or skip, with install --yes only', () => {
   assert.match(parseArgs(['--yes', '--starter-rules', 'some']).error, /accept-all .* or skip/)
   assert.match(parseArgs(['--starter-rules', 'skip']).error, /goes with install --yes/)
   assert.match(parseArgs(['start', '--yes', '--starter-rules', 'skip']).error, /goes with install --yes/)
+})
+
+test('the rules: pause-automatic or keep, with uninstall only', () => {
+  assert.equal(parseArgs(['uninstall', '--rules', 'pause-automatic']).rules, 'pause-automatic')
+  assert.equal(parseArgs(['uninstall', '--yes', '--rules=keep']).rules, 'keep')
+  assert.equal(parseArgs(['uninstall']).rules, null)
+  assert.match(parseArgs(['uninstall', '--rules', 'pause']).error, /pause-automatic .* or keep/)
+  for (const verb of ['stop', 'install']) assert.match(parseArgs([verb, '--rules', 'keep']).error, /goes with uninstall only/)
 })
 
 test('the model provider and its key files: with --yes or --terminal, never a key itself', () => {

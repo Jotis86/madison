@@ -14,7 +14,7 @@ const NORA: Person = { sub: 'g-nora', email: 'nora@example.org', email_verified:
 /** A member of Nora's workspace. No other spec has this person: one with a workspace of their own cannot join. */
 const GWEN: Person = { sub: 'g-gwen', email: 'gwen@example.org', email_verified: true, name: 'Gwen Example' };
 const QUESTION = 'How are my ads doing this week?';
-const LINE = 'All chats now use Gemini 3.5 Flash-Lite. Change it in Settings.';
+const LINE = 'The model of this workspace is now Gemini 3.5 Flash-Lite. Change it in Settings.';
 let chat = '';
 
 const thread = (page: Page) => page.getByRole('log', { name: 'Messages' });

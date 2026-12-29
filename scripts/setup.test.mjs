@@ -53,7 +53,7 @@ function clone(t, { docker = 'echo other_postgres' } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'madison setup '));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const dir = join(root, 'clone');
-  for (const path of ['scripts/setup', '.env.example', 'compose.yaml', 'examples/company'])
+  for (const path of ['scripts/setup', 'scripts/stop-rules', '.env.example', 'compose.yaml', 'examples/company'])
     cpSync(join(REPO, path), join(dir, path), { recursive: true });
   const write = (path, text, mode = 0o644) => {
     mkdirSync(join(root, path, '..'), { recursive: true });
@@ -1312,8 +1312,10 @@ test('a second clone next to the volumes of an earlier Madison: keep or delete, 
       calls.indexOf('compose down --remove-orphans') < calls.findIndex((call) => call.startsWith('volume rm')),
     'down comes first',
   );
+  const rules = calls.findIndex((call) => /^compose exec .* src\/stop-rules\.ts count$/.test(call));
+  assert.ok(rules >= 0 && rules < calls.indexOf('compose down --remove-orphans'), 'the rules in Zernio come before that');
   assert.deepEqual(
-    calls.filter((call) => !/^(volume (ls|rm)|compose (down|version)|ps -a)/.test(call)),
+    calls.filter((call, at) => at !== rules && !/^(volume (ls|rm)|compose (down|version)|ps -a)/.test(call)),
     [],
     'no other call',
   );
@@ -1977,6 +1979,39 @@ test('--fresh deletes the volumes of Madison only after the typed word, only in 
     ['--fresh', '--yes'],
   ])
     assert.equal(c.runWith({ args, input: 'delete\n' }).status, 1, args.join(' '));
+});
+
+test('--fresh settles the rules in Zernio before it asks for the typed word, and a cancel there deletes nothing', (t) => {
+  const c = clone(t);
+  webEarlier(c, null);
+  // As the real one: 1 cancels, 2 goes on.
+  c.write('scripts/stop-rules', '#!/usr/bin/env bash\necho "the question about the rules"\nread -r choice\n[ "$choice" = 2 ]\n', 0o755);
+  const cancelled = c.runWith({ args: ['--fresh'], input: '1\ndelete\n' });
+  assert.equal(cancelled.status, 1);
+  assert.match(cancelled.said, /the question about the rules/);
+  assert.match(cancelled.said, /nothing was deleted\./);
+  assert.ok(!cancelled.said.includes('will be deleted for good'), cancelled.said);
+  assert.deepEqual(
+    dockerCalls(c.root).filter((call) => /^(volume rm|compose down)/.test(call)),
+    [],
+  );
+  const done = c.runWith({ args: ['--fresh'], input: '2\ndelete\n\n\nAcme Co\n' });
+  assert.equal(done.status, 0, done.said);
+  assert.ok(done.said.indexOf('the question about the rules') < done.said.indexOf('will be deleted for good'), done.said);
+  assert.equal(dockerCalls(c.root).filter((call) => call.startsWith('volume rm')).length, 4);
+});
+
+test('d for the data of an earlier Madison settles the rules in Zernio first too', (t) => {
+  const c = clone(t, { docker: oldMadison() });
+  c.write('scripts/stop-rules', '#!/usr/bin/env bash\necho "the question about the rules"\nread -r choice\n[ "$choice" = 2 ]\n', 0o755);
+  const { status, said } = c.runWith({ input: 'd\n1\ndelete\n' });
+  assert.equal(status, 1);
+  assert.match(said, /the question about the rules/);
+  assert.ok(!said.includes('will be deleted for good'), said);
+  assert.deepEqual(
+    dockerCalls(c.root).filter((call) => /^(volume rm|compose down)/.test(call)),
+    [],
+  );
 });
 
 test('--open opens the address of this Madison when it answers, and only that address', (t) => {

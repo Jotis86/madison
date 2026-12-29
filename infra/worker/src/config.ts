@@ -1,6 +1,8 @@
 // Fixed values of the cloud sandbox. Nothing here is secret: the hosted values of caps come from the workspace limits, and keys and
 // tokens only from the outbound hook (outbound.ts).
 
+import { CHAT_FILES_PER_MESSAGE } from '@madison/chat-tools';
+
 /**
  * The hosts the sandbox's programs call. They exist in no public DNS: the container starts with `enableInternet: false`,
  * and the Durable Object intercepts these names (plain HTTP inside the machine) for the outbound hook. Every other host
@@ -78,8 +80,8 @@ export const MAX_HOME_MB = 300;
 export const MAX_HOMES_MB = 1024;
 /** A saved copy that could not be removed from the storage is tried again after this long. */
 export const HOME_DELETE_RETRY_MS = 60 * 60 * 1000;
-/** The images of one message: as many, and as many bytes, as the browser may send (packages/core/madison/chat/contract.ts). */
-export const MAX_IMAGES = 5;
+/** The images of one message, with the stills of its videos: as many, and as many bytes, as the browser may send (packages/core/madison/chat/contract.ts). */
+export const MAX_IMAGES = CHAT_FILES_PER_MESSAGE;
 export const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 /** All images of one chat: each model call of the chat has them again, as base64, and must stay under MAX_MODEL_BODY. */
 export const MAX_CHAT_IMAGE_BYTES = 5 * 1024 * 1024;

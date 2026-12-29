@@ -7,6 +7,7 @@ import { ownerEmail, withStaffWorkspace } from '@/libs/auth';
 import { isLocalAuth, readAuthConfig } from '@/libs/auth/config';
 import { isCloudMode } from '@/libs/auth/cloud-staff';
 import { ViewerProvider } from '@/libs/auth/viewer';
+import { openRouterOn } from '@madison/core/madison/providers/openrouter';
 import { hasSetup, isSelfHosted } from '@/libs/setup/self-hosted';
 import { publicSiteOf } from '@/libs/site-links';
 import { doesSetup } from '@/libs/setup/first-run';
@@ -18,6 +19,7 @@ import { madisonAccounts } from '@madison/core/madison/config';
 import { shownCompanyName } from '@madison/core/madison/setup/company-name';
 
 import { ModelNeedProvider } from './model-provider/model-need';
+import { OpenRouterReturn } from './model-provider/OpenRouterReturn';
 import { AccountsProvider, AdsDashboardProvider } from './platform';
 import { AccessBar } from './settings/AccessBar';
 import { AccountsBadge, SetupBadge } from './setup/SetupNotice';
@@ -64,6 +66,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
                 >
                   <ViewerProvider userId={staff.userId}>
                     <ModelNeedProvider>{isCloudMode() ? <AccessBar>{children}</AccessBar> : children}</ModelNeedProvider>
+                    {openRouterOn(process.env) ? <OpenRouterReturn /> : null}
                   </ViewerProvider>
                 </AppShell>
               </UpdateNotice>

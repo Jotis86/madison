@@ -10,6 +10,7 @@ const h = vi.hoisted(() => ({
   readCompanyStatus: vi.fn(),
   readStoryRecord: vi.fn(),
   hadFirstChecks: vi.fn(),
+  wasSetupDone: vi.fn(),
   nextRuns: { hourly: '2026-12-20T17:07:00.000Z', daily: '2026-12-21T05:20:00.000Z', weekly: null, timeZone: 'Europe/Madrid' },
 }));
 vi.mock('@madison/core/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
@@ -21,6 +22,7 @@ vi.mock('@madison/core/madison', () => ({
   readCompanyStatus: h.readCompanyStatus,
   readStoryRecord: h.readStoryRecord,
   hadFirstChecks: h.hadFirstChecks,
+  wasSetupDone: h.wasSetupDone,
   storyOf: ({ record }: { record: object }) => ({ record, ...('current' in record ? { current: record.current } : {}) }),
 }));
 vi.mock('@madison/core/madison/setup/next-runs', () => ({ nextRunsNow: () => h.nextRuns }));
@@ -30,6 +32,8 @@ vi.mock('@madison/core/madison/workspaces', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@madison/core/madison/workspaces')>()),
   withMadisonRequest: (_workspaceId: string, run: () => Promise<unknown>) => run(),
 }));
+
+import { logger } from '@madison/core/logger';
 
 import { GET } from '../route';
 
@@ -48,6 +52,7 @@ beforeEach(() => {
   h.loadZernioKey.mockResolvedValue(key);
   h.readCompanyStatus.mockReturnValue({ name: 'Acme Bikes', asksName: true });
   h.readStoryRecord.mockResolvedValue(record);
+  h.wasSetupDone.mockResolvedValue(false);
 });
 afterEach(() => vi.unstubAllEnvs());
 
@@ -105,9 +110,28 @@ describe('/api/setup', () => {
     h.hadFirstChecks.mockResolvedValue(false);
     expect(await (await GET(look())).json()).not.toHaveProperty('checked');
   });
+  it('says that the set-up was finished only when it was, and answers the rest when the database does not say', async () => {
+    expect(await (await GET(look())).json()).not.toHaveProperty('finished');
+    h.wasSetupDone.mockResolvedValue(true);
+    expect(await (await GET(look())).json()).toEqual({
+      complete: false,
+      zernioKey: key,
+      company,
+      earlierData: null,
+      ...extra,
+      finished: true,
+    });
+    expect(logger.warn).not.toHaveBeenCalled();
+    h.wasSetupDone.mockRejectedValue(new Error('no database'));
+    const response = await GET(look());
+    expect(response.status).toBe(200);
+    expect(vi.mocked(logger.warn).mock.calls).toEqual([['[setup] not known whether the set-up was finished']]);
+    expect(await response.json()).toEqual({ complete: false, zernioKey: key, company, earlierData: null, ...extra });
+  });
   it('answers 401 to a caller who is logged out', async () => {
     h.requireStaffApi.mockRejectedValue(new ApiError({ code: ErrorCodes.MISSING_CREDENTIALS, status: 401, message: 'Log in first' }));
     expect((await GET(look())).status).toBe(401);
     expect(h.readSetup).not.toHaveBeenCalled();
+    expect(h.wasSetupDone).not.toHaveBeenCalled();
   });
 });

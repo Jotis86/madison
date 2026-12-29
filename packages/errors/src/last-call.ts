@@ -1,4 +1,4 @@
-import { modelErrorKind, modelErrorStatus, type ModelErrorSignal, type ModelProviderName } from './model-error.ts';
+import { modelErrorKindOf, modelErrorStatus, type ModelErrorSignal, type ModelProviderName } from './model-error.ts';
 import { errorForLog } from './report-error.ts';
 
 /**
@@ -75,8 +75,10 @@ const INVALID_IN_WORDS = /\b(?:invalid|incorrect) (?:x-)?api[- ]key\b|\bapi key 
 
 /** The same for an error that came through an agent program, which gives a text in place of the provider's answer. */
 export function lastCallInError(provider: ModelProviderName, signal: ModelErrorSignal): LastCallWord | null {
-  const kind = modelErrorKind(signal);
+  const kind = modelErrorKindOf(provider, signal);
   const status = modelErrorStatus(signal);
+  // OpenRouter also refuses a call for its credit while the account has some: only its words for an empty one count.
+  if (provider === 'openrouter' && kind === 'credit') return /insufficient credits/i.test(signal.text ?? '') ? 'credit' : null;
   if (kind === 'credit' || isSpent(provider, status)) return 'credit';
   if (kind !== 'key' && kind !== 'other' && kind !== 'limit') return null;
   const words = `${signal.type ?? ''} ${signal.text ?? ''}`.slice(0, 4_000);
@@ -90,7 +92,7 @@ export function lastCallInError(provider: ModelProviderName, signal: ModelErrorS
  * any other error, whose text goes to the log.
  */
 export function keyErrorForLog(provider: ModelProviderName, signal: ModelErrorSignal): string | null {
-  const word = lastCallInError(provider, signal) ?? (modelErrorKind(signal) === 'key' ? 'other' : null);
+  const word = lastCallInError(provider, signal) ?? (modelErrorKindOf(provider, signal) === 'key' ? 'other' : null);
   return word && lastCallText(word);
 }
 

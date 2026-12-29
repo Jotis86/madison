@@ -38,7 +38,7 @@ import {
   updateUserRule,
 } from '../user-rules/manage-rules';
 import { setUserRuleFollow } from '../user-rules/rule-follow';
-import { automationSchema, ruleBuilderUrl, ruleEditUrl, toUserRule } from '../user-rules/automation-body';
+import { automationSchema, ruleBuilderUrl, ruleEditUrl, ruleListUrl, toUserRule } from '../user-rules/automation-body';
 
 const [google] = madisonAccounts();
 const meta = madisonAccounts().find(({ platform }) => platform === 'meta')!;
@@ -345,6 +345,7 @@ describe('listUserRules', () => {
     expect(rule.editUrl).toBe(`https://zernio.test/dashboard/automations/${'e'.repeat(24)}`);
     expect(ruleBuilderUrl({ ZERNIO_URL: 'https://zernio.test/' })).toBe('https://zernio.test/dashboard/automations/new?kind=ad_rule');
     expect(ruleBuilderUrl({})).toBe('https://zernio.com/dashboard/automations/new?kind=ad_rule');
+    expect(ruleListUrl({ ZERNIO_URL: 'https://zernio.test/' })).toBe('https://zernio.test/dashboard/automations');
     expect(ruleEditUrl('a/b?c', { ZERNIO_URL: 'https://zernio.test/' })).toBe('https://zernio.test/dashboard/automations/a%2Fb%3Fc');
     expect(rule.diagram).toMatchObject({
       view: {
@@ -1755,6 +1756,19 @@ describe('a rule that changes ads', () => {
           action: 'rules.stopped',
           actorUserId: 'u1',
           detail: { paused: 1, stillOn: 1, ids: { paused: ['a'], stillOn: ['b'] }, sure: true },
+        },
+      ]);
+    });
+
+    it('names no person in the audit log when the command of the computer stopped them', async () => {
+      zernio({ 'GET /automations': list(named('a', actsAlone())), ...pausesOf('a') });
+      expect(await stopAutomaticRules({ caller: { ...caller, userId: null } })).toEqual({ stopped: ['a'], failed: [], unsure: null });
+      expect(h.recordAudit.mock.calls.map(([, entry]) => entry)).toEqual([
+        {
+          workspaceId: google.workspaceId,
+          action: 'rules.stopped',
+          actorUserId: null,
+          detail: { paused: 1, stillOn: 0, ids: { paused: ['a'], stillOn: [] }, sure: true, from: 'command' },
         },
       ]);
     });

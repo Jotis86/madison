@@ -64,7 +64,7 @@ export type Invite = { id: string; email: string; role: MadisonMemberRole; expir
 export type Person = { id: string; email: string; emailVerified: boolean };
 
 /** The role of `userId` in the workspace, or null for no member. `db` is the workspace's (row-level security). */
-export async function roleOf(db: Queries, workspaceId: string, userId: string): Promise<MadisonMemberRole | null> {
+export async function roleOf(db: Pick<Queries, 'select'>, workspaceId: string, userId: string): Promise<MadisonMemberRole | null> {
   const m = madisonMembers;
   const [row] = await db
     .select({ role: m.role })
@@ -74,18 +74,22 @@ export async function roleOf(db: Queries, workspaceId: string, userId: string): 
   return row?.role ?? null;
 }
 
-/** Whether a person with this address is in the workspace now. `db` is the workspace's (row-level security). */
-export async function isMemberEmail(db: Pick<Queries, 'select'>, workspaceId: string, email: string): Promise<boolean> {
+/** The role of the person with this address in the workspace, or null for no member. `db` is the workspace's (row-level security). */
+export async function roleOfEmail(db: Pick<Queries, 'select'>, workspaceId: string, email: string): Promise<MadisonMemberRole | null> {
   const m = madisonMembers;
   const u = madisonAuthUsers;
   const [row] = await db
-    .select({ userId: m.userId })
+    .select({ role: m.role })
     .from(m)
     .innerJoin(u, eq(u.id, m.userId))
     .where(and(eq(m.organizationId, workspaceId), eq(sql`lower(${u.email})`, email.trim().toLowerCase())))
     .limit(1);
-  return row !== undefined;
+  return row?.role ?? null;
 }
+
+/** Whether a person with this address is in the workspace now. */
+export const isMemberEmail = async (db: Pick<Queries, 'select'>, workspaceId: string, email: string): Promise<boolean> =>
+  (await roleOfEmail(db, workspaceId, email)) !== null;
 
 async function requireOwner(db: Queries, workspaceId: string, userId: string): Promise<void> {
   if ((await roleOf(db, workspaceId, userId)) !== 'owner') throw new MembersError('not-owner');

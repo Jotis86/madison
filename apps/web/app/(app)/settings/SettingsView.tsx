@@ -9,11 +9,12 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Connections } from '../setup/Connections';
 import { useSetup } from '../setup/use-setup';
 import { UpdateSwitch } from '../updates/UpdateSwitch';
+import { McpServersPanel } from './McpServersPanel';
 import { Problem } from './Problem';
 import { SettingsPanel } from './SettingsPanel';
 
-/** The model and the Zernio key of this Madison, with their health; the way back to the set-up steps. The ad accounts have their own page. */
-export function SettingsView() {
+/** The model and the Zernio key of this Madison, with their health; the way back to the set-up steps. The ad accounts have their own page. `mcpServers`: the owner may add their own. */
+export function SettingsView({ mcpServers = false }: { mcpServers?: boolean }) {
   const { data: setup, isPending, isFetching, refetch } = useSetup({ showsSteps: true });
   if (isPending) return <Skeleton className="h-64 w-full" aria-label="Loading the connections" />;
   return (
@@ -37,6 +38,7 @@ export function SettingsView() {
           </div>
         </SettingsPanel>
       )}
+      {mcpServers ? <McpServersPanel /> : null}
       <SettingsPanel
         title="Set up"
         action={

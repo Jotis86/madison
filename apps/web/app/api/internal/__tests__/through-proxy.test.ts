@@ -28,6 +28,7 @@ const ROUTES = [
   'madison/agent-result/route.ts',
   'madison/anthropic-key/route.ts',
   'madison/jobs/[kind]/input/route.ts',
+  'madison/mcp-servers/route.ts',
   'madison/model-choice/route.ts',
   'madison/provider-key/[name]/route.ts',
   'madison/purge-deleted-chats/route.ts',

@@ -2,10 +2,12 @@ import {
   DEFAULT_PROVIDER,
   ENDPOINT_URL_MAX,
   isModelProvider,
+  KEY_PATTERNS,
   MODEL_ID_PATTERN,
   type ModelProvider,
   type ProviderKeyName,
 } from '../providers/providers';
+import { isOpenRouterProviderUrl, openRouterOn } from '../providers/openrouter';
 import { deleteSecret, findSecret, putSecret } from '../repositories/secrets.repository';
 import { activeWorkspaceId } from '../active-workspace';
 import type { MadisonDb } from '../types';
@@ -27,6 +29,7 @@ export const PROVIDER_KEY_ROWS: Record<ProviderKeyName, string> = {
   openai: 'openai-api-key',
   gemini: 'gemini-api-key',
   endpoint: 'model-endpoint-key',
+  openrouter: 'openrouter-api-key',
 };
 export const MODEL_CHOICE_ROW = 'model-choice';
 
@@ -99,9 +102,24 @@ const endpointKeyOf = (text: string): { url: string; key: string } | null => {
   }
 };
 
+/**
+ * The address and the key of a custom endpoint that was OpenRouter, from before Madison had it as a provider. Null for another endpoint,
+ * and with the switch off: it is a custom endpoint again then.
+ */
+async function readOldOpenRouter(db: () => MadisonDb, env: Env) {
+  if (!openRouterOn(env)) return null;
+  const sealed = await readSealed(db, PROVIDER_KEY_ROWS.endpoint, env);
+  const old = sealed.text === null ? null : endpointKeyOf(sealed.text);
+  return old && isOpenRouterProviderUrl(old.url) ? { ...old, sealed } : null;
+}
+
 /** The stored key with its source; an endpoint key of another address than the chosen one is none. */
 async function readKey(db: () => MadisonDb, name: ProviderKeyName, env: Env) {
   const sealed = await readSealed(db, PROVIDER_KEY_ROWS[name], env);
+  if (name === 'openrouter' && sealed.source === 'none') {
+    const old = await readOldOpenRouter(db, env);
+    return old && KEY_PATTERNS.openrouter.test(old.key) ? { ...old.sealed, text: old.key } : sealed;
+  }
   if (name !== 'endpoint' || sealed.text === null) return sealed;
   const stored = endpointKeyOf(sealed.text);
   const { choice } = await readModelChoice(db, env);
@@ -134,6 +152,14 @@ export async function readStoredEndpointKey(db: () => MadisonDb, env: Env = proc
   return stored.url === choice.endpointUrl ? stored : null;
 }
 
+/** Before another choice is stored: the key of a custom endpoint that was OpenRouter moves to its own row, and nothing of the endpoint stays. */
+export async function moveOldOpenRouterKey(db: () => MadisonDb, env: Env = process.env): Promise<void> {
+  if (!(await readOldOpenRouter(db, env))) return;
+  const key = await readStoredProviderKey(db, 'openrouter', env);
+  if (key) await storeProviderKey(db(), 'openrouter', key, env);
+  await removeProviderKey(db(), 'endpoint');
+}
+
 /** `endpointUrl`: for the endpoint key, the address that it was checked at (required there). */
 export async function storeProviderKey(
   db: MadisonDb,
@@ -147,7 +173,9 @@ export async function storeProviderKey(
   await writeSealed(db, PROVIDER_KEY_ROWS[name], text, key.slice(-4), env);
 }
 
-export async function removeProviderKey(db: MadisonDb, name: ProviderKeyName): Promise<void> {
+export async function removeProviderKey(db: MadisonDb, name: ProviderKeyName, env: Env = process.env): Promise<void> {
+  // The key of an old endpoint goes too, or it would count again.
+  if (name === 'openrouter' && (await readOldOpenRouter(() => db, env))) await deleteSecret(db, rowOf(PROVIDER_KEY_ROWS.endpoint));
   await deleteSecret(db, rowOf(PROVIDER_KEY_ROWS[name]));
 }
 
@@ -168,16 +196,22 @@ function parseChoice(text: string): ModelChoice | null {
 }
 
 /**
- * The choice of the page. `stored`: false when none is stored, or when it cannot be opened (sealed with another MADISON_SECRET_KEY):
- * then it is Claude with its default model.
+ * The choice of the page. `stored`: false when none is stored, when it cannot be opened (sealed with another MADISON_SECRET_KEY), or when
+ * it is OpenRouter and its switch is off: then it is Claude with its default model. With the switch on, a custom endpoint that is OpenRouter
+ * reads as the choice of OpenRouter. The row stays as it is until the owner saves a choice, so until then the endpoint is there again when
+ * the switch goes off.
  */
 export async function readModelChoice(
   db: () => MadisonDb,
   env: Env = process.env,
 ): Promise<{ choice: ModelChoice; stored: boolean; canStore: boolean }> {
   const { text, canStore } = await readSealed(db, MODEL_CHOICE_ROW, env);
-  const choice = text === null ? null : parseChoice(text);
-  return { choice: choice ?? DEFAULT_CHOICE, stored: choice !== null, canStore };
+  const read = text === null ? null : parseChoice(text);
+  const on = openRouterOn(env);
+  if (!read || (read.provider === 'openrouter' && !on)) return { choice: DEFAULT_CHOICE, stored: false, canStore };
+  const choice: ModelChoice =
+    on && isOpenRouterProviderUrl(read.endpointUrl) ? { ...read, provider: 'openrouter', endpointUrl: null } : read;
+  return { choice, stored: true, canStore };
 }
 
 export async function storeModelChoice(db: MadisonDb, choice: ModelChoice, env: Env = process.env): Promise<void> {

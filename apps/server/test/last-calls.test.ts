@@ -17,6 +17,7 @@ import { proveLogin } from '../src/login.ts'
 import { McpProxy } from '../src/mcp-proxy.ts'
 import { ruleDraftWriter } from '../src/rule-draft.ts'
 import { claudeEvents } from '../src/runtime/claude.ts'
+import { CodexServer } from '../src/runtime/codex.ts'
 import { GeminiHost } from '../src/runtime/gemini.ts'
 import { Store } from '../src/store.ts'
 import { SubagentTracker } from '../src/subagents.ts'
@@ -32,6 +33,7 @@ const REFUSED: Record<ModelProviderName, string> = {
   claude: `Failed to authenticate. API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key ${PART} ${SAID}"}}`,
   codex: `unexpected status 401 Unauthorized: Incorrect API key provided: ${PART}. ${SAID}, url: http://127.0.0.1:1/v1/responses`,
   gemini: `API key not valid. Please pass a valid API key. ${PART} ${SAID} {"code":400,"status":"INVALID_ARGUMENT","reasons":["API_KEY_INVALID"]}`,
+  openrouter: `unexpected status 401 Unauthorized: User not found. ${PART} ${SAID}, url: http://127.0.0.1:1/api/v1/responses`,
 }
 const NO_CREDIT = `Credit balance is too low ${SAID}`
 const BUSY = 'API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}'
@@ -55,7 +57,7 @@ const cfg = {
 
 /** The service's own part, with a key of each provider, and all that it says. */
 function service() {
-  const keys: Record<ModelProviderName, string | null> = { claude: KEY, codex: KEY, gemini: KEY }
+  const keys: Record<ModelProviderName, string | null> = { claude: KEY, codex: KEY, gemini: KEY, openrouter: KEY }
   const said: string[] = []
   const log = (line: string) => void said.push(line)
   const calls = new LastCalls((provider) => keys[provider], log)
@@ -303,7 +305,7 @@ const claudeTooLate = ((given: { options: { abortController: AbortController } }
 const claudeAnswers = (more: Record<string, unknown>) => claudeRun({ type: 'result', subtype: 'success', is_error: false, ...more })
 
 /** A Codex whose turn ends with this error, or with this answer. */
-function codex(end: { error: string } | { answer: string }) {
+function codex(end: { error: string } | { answer: string }, company: 'codex' | 'openrouter' = 'codex') {
   let notify: (n: unknown) => void = () => {}
   const ended = () => {
     if ('answer' in end) notify({ method: 'item/completed', params: { item: { type: 'agentMessage', text: end.answer } } })
@@ -312,10 +314,14 @@ function codex(end: { error: string } | { answer: string }) {
   }
   const request = async (method: string) => {
     if (method === 'turn/start') setImmediate(ended)
-    return method === 'thread/start' ? { thread: { id: 'th' } } : { turn: { id: 'tu' } }
+    return method === 'thread/start' ? { thread: { id: 'th' }, model: 'm' } : { turn: { id: 'tu' } }
   }
   return {
-    opts: { model: 'm', proxy: { bindThread() {}, unbindThread() {} } },
+    company,
+    opts: { model: 'm', proxy: { unbindThread() {} } },
+    configFor: () => ({}),
+    runs: CodexServer.prototype.runs,
+    bind() {},
     connection: async () => ({ rpc: { request }, key: 'k', generation: 1 }),
     register: (_id: string, _generation: number, thread: { notify: typeof notify }) => (notify = thread.notify),
     unregister() {},
@@ -397,13 +403,18 @@ test('a job on Claude whose login message is refused', async () => {
   assert.deepEqual(await s.health(failed), { claude: 'refused' })
 })
 
-test('a job on Codex and on Gemini: refused, then good', async () => {
+test('a job on Codex, on OpenRouter and on Gemini: refused, then good', async () => {
   const answer = JSON.stringify(DONE)
   const s = service()
   const onCodex = await job(s, { on: { codexServer: codex({ error: REFUSED.codex }) } })
   assert.deepEqual(await s.health(onCodex), { codex: 'refused' })
   const good = await job(s, { on: { codexServer: codex({ answer }) } })
   assert.equal(good.status, 'succeeded', JSON.stringify(good.error))
+  assert.deepEqual(await s.health(), {})
+  const onOpenRouter = await job(s, { on: { codexServer: codex({ error: REFUSED.openrouter }, 'openrouter') } })
+  assert.match(onOpenRouter.error!.message, /^OpenRouter refused the key/)
+  assert.deepEqual(await s.health(onOpenRouter), { openrouter: 'refused' })
+  await job(s, { on: { codexServer: codex({ answer }, 'openrouter') } })
   assert.deepEqual(await s.health(), {})
   const onGemini = await job(s, { on: { geminiHost: gemini(s, { error: REFUSED.gemini }) } })
   assert.deepEqual(await s.health(onGemini), { gemini: 'refused' })
@@ -415,7 +426,7 @@ test('a job on Codex and on Gemini: refused, then good', async () => {
 test('a title and a rule draft on each provider: refused, then good', async () => {
   const draft = { rule: null, problem: 'Name one number to watch.' }
   const request = { text: 'x', userEmail: 'p@example.test', customerId: 'act_1', context: { platform: 'meta' } } as never
-  for (const provider of ['claude', 'codex', 'gemini'] as const) {
+  for (const provider of ['claude', 'codex', 'gemini', 'openrouter'] as const) {
     const s = service()
     const error = REFUSED[provider]
     const title = (end: { error: string } | { answer: string }) =>
@@ -423,7 +434,7 @@ test('a title and a rule draft on each provider: refused, then good', async () =
         cfg,
         s.log,
         'error' in end ? claudeFails(end.error) : claudeAnswers({ result: end.answer }),
-        provider === 'codex' ? codex(end) : null,
+        provider === 'codex' || provider === 'openrouter' ? codex(end, provider) : null,
         provider === 'gemini' ? gemini(s, end) : null,
         s.calls,
       )('hello')
@@ -433,7 +444,7 @@ test('a title and a rule draft on each provider: refused, then good', async () =
         s.log,
         null,
         'error' in end ? claudeFails(end.error) : claudeAnswers({ result: '', structured_output: JSON.parse(end.answer) }),
-        provider === 'codex' ? codex(end) : null,
+        provider === 'codex' || provider === 'openrouter' ? codex(end, provider) : null,
         null,
         provider === 'gemini' ? gemini(s, end) : null,
         s.calls,

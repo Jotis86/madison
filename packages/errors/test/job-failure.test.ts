@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { failureWords } from '../src/job-error.ts';
 import { jobFailureOf, jobFailureWords, type ModelErrorKind, modelErrorText, noKeyText, reportError } from '../src/index.ts';
 
-const PROVIDERS = ['claude', 'codex', 'gemini'] as const;
+const PROVIDERS = ['claude', 'codex', 'gemini', 'openrouter'] as const;
 const KINDS = {
   key: true,
   login: true,

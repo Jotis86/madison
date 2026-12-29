@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# Before Madison goes away from this computer: asks what happens to the rules that change ads without asking. Zernio runs the rules, so
+# they go on without Madison. `madison uninstall` and `scripts/setup --fresh` run it.
+#   scripts/stop-rules [--rules pause-automatic|keep] [--no-questions]
+# Exit code 0: go on. 1: the person cancelled, or a choice is missing and nobody can be asked. It stops no container and deletes nothing.
+# The words about the rules come from apps/scheduler/src/stop-rules.ts, in the container that has the Zernio key.
+set -uo pipefail
+cd "$(dirname "$0")/.." || exit 1
+
+usage() {
+  echo 'usage: scripts/stop-rules [--rules pause-automatic|keep] [--no-questions]' >&2
+  exit 2
+}
+rules=
+questions=
+# The tests answer the questions from a pipe.
+if [ -t 0 ] || [ -n "${MADISON_SETUP_TEST_ANSWERS:-}" ]; then questions=1; fi
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --rules)
+      case "${2:-}" in pause-automatic | keep) rules="$2" ;; *) usage ;; esac
+      shift
+      ;;
+    --no-questions) questions= ;;
+    *) usage ;;
+  esac
+  shift
+done
+
+zernio_rules='https://zernio.com/dashboard/automations'
+# compose checks the password when it reads compose.yaml. These commands need none, and start nothing.
+compose() { MADISON_POSTGRES_PASSWORD=unused docker compose "$@" < /dev/null 2> /dev/null; }
+
+# Asks for one of the numbers 1 to $1. Enter is 1. Sets $choice; empty when the input ended.
+choose() {
+  local answer
+  choice=
+  while :; do
+    printf 'Your choice [1]: '
+    IFS= read -r answer || { echo; return 0; }
+    case "$answer" in
+      '') choice=1 ;;
+      [1-"$1"]) choice="$answer" ;;
+    esac
+    [ -z "$choice" ] || return 0
+  done
+}
+unchanged='Nothing was stopped or deleted.'
+cancelled() {
+  echo "Cancelled. $unchanged" >&2
+  exit 1
+}
+# The words of the container. The lines with the choices only when the person is asked now.
+words() {
+  if [ -n "$questions" ] && [ "$rules" != keep ] && { [ "$code" != 10 ] || [ -z "$rules" ]; }; then
+    printf '%s\n' "$1"
+  else
+    printf '%s\n' "$1" | LC_ALL=C sed '/^  [1-3]\. /d'
+  fi
+}
+# The rules cannot be read, or Madison is not sure: only the person, or --rules keep, can go on.
+cancel_or_go_on() {
+  [ "$rules" != keep ] || exit 0
+  if [ -z "$questions" ]; then
+    echo "$unchanged To go on and leave the rules as they are, add --rules keep." >&2
+    exit 1
+  fi
+  choose 2
+  [ "$choice" = 2 ] || cancelled
+  exit 0
+}
+
+action=count
+while :; do
+  if [ "$action" = pause ]; then
+    echo 'Pausing…'
+    unchanged='Madison was not removed. Rules that were paused stay paused.'
+    # The pauses can go on in the container after Ctrl-C.
+    trap 'echo >&2; echo "Madison was not removed. Some rules may be paused already. Check them in Zernio: $zernio_rules" >&2; exit 130' INT
+  fi
+  said="$(compose exec -T -w /app/apps/scheduler scheduler node --import tsx src/stop-rules.ts "$action")"
+  code=$?
+  # The numbers of CODES in stop-rules.ts.
+  case "$code" in 0 | 10 | 11 | 12) [ -z "$said" ] || words "$said" ;; esac
+  case "$code" in
+    0) exit 0 ;;
+    10)
+      if [ "$rules" = keep ]; then exit 0; fi
+      if [ -z "$rules" ]; then
+        if [ -z "$questions" ]; then
+          echo 'Nothing was stopped or deleted. Choose with --rules pause-automatic or --rules keep.' >&2
+          exit 1
+        fi
+        choose 2
+        case "$choice" in '') cancelled ;; 2) exit 0 ;; esac
+      fi
+      action=pause
+      ;;
+    11) cancel_or_go_on ;;
+    12)
+      if [ -z "$questions" ]; then
+        echo "$unchanged Some rules are still on: see the list above." >&2
+        exit 1
+      fi
+      choose 3
+      case "$choice" in 1) ;; 2) exit 0 ;; *) cancelled ;; esac
+      ;;
+    *)
+      # No answer of the script: the container does not run, or its version has no such script.
+      case "$action"$'\n'"$(compose ps --status running --services)"$'\n' in
+        pause*)
+          echo "The pause did not finish. Some rules may be paused already. Check them in Zernio: $zernio_rules"
+          ;;
+        *$'\n'scheduler$'\n'*)
+          echo "This version of Madison cannot read your rules. Update first, or turn them off in Zernio: $zernio_rules"
+          ;;
+        *)
+          echo 'Madison is off, so it cannot read your rules in Zernio. Start Madison and try again to pause them from here.'
+          echo "Rules that are on go on in Zernio. Turn them off there: $zernio_rules"
+          ;;
+      esac
+      words $'  1. Cancel (default)\n  2. Go on'
+      cancel_or_go_on
+      ;;
+  esac
+done

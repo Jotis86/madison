@@ -10,7 +10,9 @@ const h = vi.hoisted(() => ({
   createInvite: vi.fn(),
   cancelInvite: vi.fn(),
   removeMember: vi.fn(),
+  membersChoose: vi.fn(),
 }));
+vi.mock('@madison/core/madison/repositories/member-model.repository', () => ({ readMembersChooseModel: h.membersChoose }));
 vi.mock('@madison/core/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('@/libs/auth', () => ({ requireStaffApi: h.requireStaffApi }));
 // withApiErrors opens the member's workspace in the cloud (request-workspace.test.ts tests that); here it only runs the handler.
@@ -69,6 +71,23 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe('the members routes', () => {
+  it('say to an owner only whether the members can choose the model', async () => {
+    h.membersChoose.mockResolvedValue(false);
+    const said = async (you: string) => {
+      h.listPeople.mockResolvedValue({ you, members: [], invites: [] });
+      return ((await (await LIST()).json()) as { membersChooseModel?: boolean }).membersChooseModel;
+    };
+    expect(await said('owner')).toBe(false);
+    expect(h.membersChoose).toHaveBeenCalledExactlyOnceWith({ workspace: 'a' }, 'a');
+    vi.stubEnv('MADISON_SIGN_IN', 'both');
+    vi.stubEnv('ZERNIO_LOGIN_CLIENT_ID', 'madison-client');
+    vi.stubEnv('ZERNIO_LOGIN_CLIENT_SECRET', 'made-up-client-value');
+    expect(await said('owner')).toBe(false);
+    h.membersChoose.mockClear();
+    expect(await said('member')).toBeUndefined();
+    expect(h.membersChoose).not.toHaveBeenCalled();
+  });
+
   it('say how each member has logged in to an owner only, and only where people can log in with Zernio', async () => {
     const people = (you: string) => ({ you, members: [{ userId: 'user-1' }, { userId: 'user-2' }], invites: [] });
     h.signInWaysOf.mockResolvedValue(new Map([['user-1', ['google', 'zernio']]]));

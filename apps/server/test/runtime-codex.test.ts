@@ -558,6 +558,16 @@ test('the provider: Claude by default; Codex only with the proxy; the API key or
   assert.equal(withKey.server.opts.home, '/data/codex')
   assert.equal(withKey.server.opts.model, 'gpt-x')
   assert.deepEqual(codexFromEnv({ MADISON_PROVIDER: ' codex\n' }, cfg, () => {}, 't')!.access().login, { kind: 'chatgpt' })
+  // OpenRouter as a custom endpoint can only read, and only the words for its own address name the provider OpenRouter.
+  const gate = codexFromEnv({ MADISON_PROVIDER: 'codex', MADISON_AUTH: 'local', MADISON_OPENROUTER: 'true' }, cfg, () => {}, 't')!.server
+    .opts.gate!
+  assert.match(gate(null, 'https://openrouter.ai/api/v1')!, /with OpenRouter as the provider in Settings/)
+  assert.equal(
+    gate(null, 'https://eu.openrouter.ai/api/v1'),
+    'Madison has no tool test for the models of the custom endpoint eu.openrouter.ai.',
+  )
+  for (const other of [null, 'https://gw.example/v1', 'https://notopenrouter.ai/v1', 'https://openrouter.ai.example/v1'])
+    assert.equal(gate(null, other), null)
   // Exact names, as the schema's check takes them.
   assert.throws(() => codexFromEnv({ MADISON_PROVIDER: 'Codex' }, cfg, () => {}, 't'), /claude, codex or gemini/)
 })
@@ -639,11 +649,21 @@ test('a new MCP server list: new threads get a new app-server; the old one stops
   c.close()
 })
 
-function codexManager(opts: { codex: boolean; sdkSessionId?: string | null; permissionMode?: string }) {
+function codexManager(opts: {
+  codex: boolean
+  sdkSessionId?: string | null
+  permissionMode?: string
+  endpoint?: string | null
+  dataDir?: string
+  openRouter?: boolean
+}) {
   return (async () => {
     const { SessionManager } = await import('../src/agent.ts')
     const { Store } = await import('../src/store.ts')
-    const s = setup()
+    const s = setup(undefined, {
+      ...(opts.endpoint ? { login: { kind: 'apiKey', baseUrl: opts.endpoint } } : {}),
+      ...(opts.openRouter ? { company: 'openrouter' } : {}),
+    })
     const S = 'd'.repeat(24)
     const store = new Store(':memory:')
     store.createSession({
@@ -657,12 +677,13 @@ function codexManager(opts: { codex: boolean; sdkSessionId?: string | null; perm
     const cfg = {
       token: 't'.repeat(32),
       agentCwd: s.home,
+      dataDir: opts.dataDir ?? s.home,
       worktreesDir: '/nonexistent',
       mcp: { servers: { zernio: { type: 'http', url: 'https://zernio.example/mcp' } } },
       sessionIdleMs: 60_000,
       maxLiveSessions: 4,
       callbackApps: {},
-      mcpProxy: { setHost: (h: unknown) => (host = h) },
+      mcpProxy: { setHost: (h: unknown) => (host = h), dropApprovals() {} },
     } as any
     const login = { worked: mock.fn(), refused: mock.fn(), report: () => ({}) } as any
     const workspaces = {
@@ -672,6 +693,7 @@ function codexManager(opts: { codex: boolean; sdkSessionId?: string | null; perm
     } as any
     const manager = new SessionManager(store, cfg, () => {}, workspaces, login)
     if (opts.codex) manager.useCodex({ server: s.server, imageDir: join(s.home, 'images') })
+    if (opts.openRouter) manager.useOpenRouter({ server: s.server, imageDir: join(s.home, 'images') })
     const events = (type: string) =>
       store
         .eventsAfter(S, 0)
@@ -830,6 +852,223 @@ test('a chat that ran on Codex, on an install that runs on Claude now: its turn 
   assert.equal((claude.manager as any).onCodex(claude.store.getSession(claude.S)), false, 'a Claude conversation stays on Claude')
   t.manager.shutdown()
   claude.manager.shutdown()
+})
+
+/** Sends a message in a chat of an older conversation, with Codex at `endpoint`. The words of a refusal, or null when the turn started. */
+async function goesOnAt(
+  endpoint: string | null,
+  opts: { mark: 'model' | 'ran' | null; wasOn: boolean; model?: string; edited?: boolean; ranAt?: string },
+): Promise<string | null> {
+  const dataDir = tmp()
+  if (opts.wasOn) mkdirSync(join(dataDir, 'codex-openrouter-test'))
+  const t = await codexManager({ codex: true, sdkSessionId: 'codex:th-old', endpoint, dataDir })
+  t.store.append(t.S, 'session.init', { sdkSessionId: 'codex:th-old', model: opts.model ?? 'z-ai/glm-5.4' })
+  if (opts.mark === 'model') t.store.settleOldEndpoint('openrouter.ai')
+  // Only once: a later chat is never judged by the name of its model.
+  if (opts.mark === null) for (const host of [null, 'openrouter.ai']) t.store.settleOldEndpoint(host)
+  if (opts.edited) t.store.setResumeAt(t.S, 'tu-0')
+  if (opts.mark === 'ran') t.store.addConversation(t.S, 'codex:th-old', opts.ranAt ?? 'openrouter.ai')
+  t.manager.submit(t.S, { text: 'hi', images: [] })
+  const sent = () => t.fake.requests.some((r) => r.method === 'turn/start')
+  await t.until(() => sent() || t.events('turn.completed').length > 0)
+  const words = sent() ? null : (t.events('error').at(-1).message as string)
+  if (words) assert.equal(t.events('error').length, 1)
+  // Nothing of the chat went to Codex.
+  if (words) assert.equal(t.fake.requests.filter((r) => /^(thread|turn)\//.test(r.method)).length, 0)
+  t.manager.shutdown()
+  return words
+}
+
+test('a chat of an older endpoint at OpenRouter goes to no other company once OpenRouter is a provider here', async () => {
+  const [router, other] = ['https://openrouter.ai/api/v1', 'https://gw.example/v1']
+  for (const mark of ['model', 'ran'] as const)
+    for (const endpoint of [null, other])
+      assert.match((await goesOnAt(endpoint, { mark, wasOn: true }))!, /^This chat ran at a model service that .* Start a new chat/)
+  assert.match((await goesOnAt(null, { mark: 'ran', wasOn: true, edited: true }))!, /Start a new chat/)
+  // The switch is off again, and the endpoint is back.
+  assert.equal(await goesOnAt(router, { mark: 'ran', wasOn: true }), null)
+  // Another host of OpenRouter keeps the data in another place.
+  const europe = 'https://eu.openrouter.ai/api/v1'
+  assert.match((await goesOnAt(europe, { mark: 'ran', wasOn: true }))!, /Start a new chat/)
+  assert.match((await goesOnAt(router, { mark: 'ran', wasOn: true, ranAt: 'eu.openrouter.ai' }))!, /Start a new chat/)
+  assert.equal(await goesOnAt(europe, { mark: 'ran', wasOn: true, ranAt: 'eu.openrouter.ai' }), null)
+  // The switch was never on: as before.
+  assert.equal(await goesOnAt(null, { mark: 'ran', wasOn: false }), null)
+  // Other chats: a wrong model id at OpenAI, or a gateway whose models have a slash.
+  assert.equal(await goesOnAt(null, { mark: null, wasOn: true, model: 'openai/gpt-6' }), null)
+  assert.equal(await goesOnAt(other, { mark: null, wasOn: true }), null)
+  assert.equal(await goesOnAt(null, { mark: 'model', wasOn: true, model: 'gpt-6' }), null)
+})
+
+test('a chat that runs at OpenRouter as a custom endpoint is kept with the host', async () => {
+  for (const host of ['openrouter.ai', 'eu.openrouter.ai']) {
+    const t = await codexManager({ codex: true, endpoint: `https://${host}/api/v1` })
+    t.manager.submit(t.S, { text: 'hi', images: [] })
+    await t.until(() => t.fake.requests.some((r) => r.method === 'turn/start'))
+    assert.equal(t.store.openRouterHostOf('codex:th-1'), host)
+    t.manager.shutdown()
+  }
+  const own = await codexManager({ codex: true })
+  own.manager.submit(own.S, { text: 'hi', images: [] })
+  await own.until(() => own.fake.requests.some((r) => r.method === 'turn/start'))
+  assert.equal(own.store.openRouterHostOf('codex:th-1'), null)
+  own.manager.shutdown()
+})
+
+test('the gate of a thread follows the model and the endpoint that it runs on, not the choice of now', async () => {
+  let gateOf: (() => string | null) | null | undefined
+  const proxy = {
+    ...fakeProxy().proxy,
+    bindThread: (_key: string, _id: string, _scope: unknown, gate?: (() => string | null) | null) => void (gateOf = gate),
+  }
+  let login: any = { kind: 'apiKey', baseUrl: 'https://openrouter.ai/api/v1' }
+  const { server, fake } = setup(undefined, { proxy, login: () => login, gate: (model, endpoint) => `${model} at ${endpoint}` })
+  const proc = codexProcess(server, { ...chatOn('gpt-asked'), resume: null })
+  proc.send({ text: 'hi', images: [] })
+  for (let i = 0; i < 100 && !fake.requests.some((r) => r.method === 'turn/start'); i++) await settle()
+  // The owner changes the choice while the turn runs: the turn goes on at the old endpoint.
+  login = { kind: 'chatgpt' }
+  assert.equal(gateOf!(), 'gpt-x at https://openrouter.ai/api/v1')
+  proc.close()
+})
+
+const chatOn = (model: string) => ({
+  scope: { kind: 'chat' as const, sessionId: 's1' },
+  cwd: tmp(),
+  model,
+  baseInstructions: '',
+  resume: { conversationId: 'openrouter:th-old', lastTurnId: null },
+  ask: async () => null,
+  imageDir: tmp(),
+  log: () => {},
+})
+
+/** An OpenRouter chat goes on with the model `new`, and Codex still has its thread open with `old` for the first `times` answers. */
+async function resumesOn(times: number) {
+  let asked = 0
+  const bound: (string | null)[] = []
+  const proxy = {
+    ...fakeProxy().proxy,
+    bindThread: (_key: string, _id: string, _scope: unknown, gate?: (() => string | null) | null) => void bound.push(gate!()),
+  }
+  const { server, fake } = setup(
+    (method) => {
+      if (method === 'thread/resume') return { thread: { id: 'th-old' }, model: ++asked > times ? 'new' : 'old' }
+      if (method === 'mcpServerStatus/list') return { data: [] }
+      return method === 'turn/start' ? { turn: { id: 'tu-1' } } : {}
+    },
+    { proxy, company: 'openrouter', gate: (model) => model },
+  )
+  const proc = codexProcess(server, chatOn('new'))
+  proc.send({ text: 'hi', images: [] })
+  const events = await collect(proc, (e) => e.type === 'init' || e.type === 'result')
+  await settle()
+  const methods = fake.requests.map((r) => r.method).filter((method) => /^(thread|turn)\//.test(method))
+  return { proc, bound, methods, last: events.at(-1) as any }
+}
+
+test('OpenRouter: a thread that Codex still has open on the old model is let go and opened again before a turn starts', async () => {
+  const { proc, bound, methods, last } = await resumesOn(2)
+  assert.deepEqual([last.type, last.model], ['init', 'new'])
+  assert.deepEqual(methods, ['thread/resume', 'thread/unsubscribe', 'thread/resume', 'thread/unsubscribe', 'thread/resume', 'turn/start'])
+  assert.deepEqual([...new Set(bound)], ['new'])
+  proc.close()
+})
+
+test('after a Stop while the thread did not open, the next message asks Codex again', async () => {
+  const stopped = async (company: 'codex' | 'openrouter') => {
+    const t = await codexManager({ codex: company === 'codex', openRouter: company === 'openrouter', sdkSessionId: `${company}:th-old` })
+    t.store.updateSession(t.S, { provider: company, model: 'z-ai/glm-5.4' })
+    const { answer } = t.fake
+    // OpenRouter: Codex keeps the old model. Codex: it is still closing the thread.
+    if (company === 'codex')
+      t.fake.answer = (method, params) =>
+        method === 'thread/resume' ? { __error: { code: -32600, message: 'thread th-old is closing' } } : answer(method, params)
+    const count = (method: string) => t.fake.requests.filter((r) => r.method === method).length
+    t.manager.submit(t.S, { text: 'hi', images: [] })
+    await t.until(() => count('thread/resume') > 0)
+    const stop = t.manager.interrupt(t.S)
+    for (let i = 0; i < 4 && t.events('turn.completed').length === 0; i++) await t.until(() => t.events('turn.completed').length > 0)
+    await stop
+    assert.equal(t.events('turn.completed').at(-1).status, 'interrupted')
+    const before = count('thread/resume')
+    t.manager.submit(t.S, { text: 'again', images: [] })
+    await t.until(() => count('thread/resume') > before)
+    assert.ok(count('thread/resume') > before, company)
+    assert.equal(count('turn/start'), 0)
+    t.manager.shutdown()
+  }
+  await Promise.all([stopped('codex'), stopped('openrouter')])
+})
+
+test('OpenRouter: a Stop before the first turn of a new chat keeps its process, as Codex has nothing of the thread to resume', async () => {
+  const t = await codexManager({ codex: false, openRouter: true })
+  t.store.updateSession(t.S, { provider: 'openrouter', model: 'gpt-x' })
+  t.fake.held.add('mcpServerStatus/list')
+  t.manager.submit(t.S, { text: 'hi', images: [] })
+  await t.until(() => t.fake.requests.some((r) => r.method === 'mcpServerStatus/list'))
+  const stop = t.manager.interrupt(t.S)
+  t.fake.release()
+  await stop
+  await t.until(() => t.events('turn.completed').length > 0)
+  t.manager.submit(t.S, { text: 'again', images: [] })
+  await t.until(() => t.fake.requests.some((r) => r.method === 'turn/start'))
+  const methods = t.fake.requests.map((r) => r.method).filter((method) => /^(thread|turn)\//.test(method))
+  assert.deepEqual(methods, ['thread/start', 'turn/start'])
+  assert.equal(t.events('error').length, 0)
+  t.manager.shutdown()
+})
+
+test('a thread that Codex closes at this moment is opened again, and a message that waited too long says what to do', async () => {
+  const answers = (closing: number, company: 'codex' | 'openrouter') => {
+    let asked = 0
+    return setup(
+      (method) => {
+        if (method === 'thread/resume')
+          return ++asked > closing
+            ? { thread: { id: 'th-old' }, model: 'new' }
+            : { __error: { code: -32600, message: 'thread th-old is closing; retry thread/resume after the thread is closed' } }
+        if (method === 'mcpServerStatus/list') return { data: [] }
+        return method === 'turn/start' ? { turn: { id: 'tu-1' } } : {}
+      },
+      { company },
+    )
+  }
+  const last = async (closing: number, company: 'codex' | 'openrouter') => {
+    const { server, fake } = answers(closing, company)
+    const proc = codexProcess(server, { ...chatOn('new'), resume: { conversationId: `${company}:th-old`, lastTurnId: null } })
+    proc.send({ text: 'hi', images: [] })
+    const event = (await collect(proc, (e) => e.type === 'init' || e.type === 'result')).at(-1) as any
+    await settle()
+    proc.close()
+    return { event, turns: fake.requests.filter((r) => r.method === 'turn/start').length }
+  }
+  const [codex, router, never] = await Promise.all([last(1, 'codex'), last(2, 'openrouter'), last(Infinity, 'codex')])
+  assert.deepEqual([codex.event.type, codex.turns, router.event.type, router.turns], ['init', 1, 'init', 1])
+  assert.deepEqual([never.event.result.error, never.turns], ['This chat is not ready yet. Send your message again.', 0])
+})
+
+test('OpenRouter: no turn starts on another model than the one that was asked for', async () => {
+  const { bound, methods, last } = await resumesOn(Infinity)
+  assert.match(last.result.error, /did not change to its new model yet\. Send your message again/)
+  assert.deepEqual([last.result.ownWords, last.result.chatOver], [true, false])
+  assert.deepEqual([bound, methods.includes('turn/start'), methods.at(-1)], [[], false, 'thread/unsubscribe'])
+})
+
+test('a chat that opens a thread waits until the process before it let the thread go', async () => {
+  const { server, fake } = setup()
+  const first = codexProcess(server, { ...chatOn('gpt-x'), resume: { conversationId: 'codex:th-old', lastTurnId: null } })
+  await collect(first, (e) => e.type === 'init')
+  fake.held.add('thread/unsubscribe')
+  first.close()
+  const second = codexProcess(server, { ...chatOn('gpt-x'), resume: { conversationId: 'codex:th-old', lastTurnId: null } })
+  await settle()
+  const resumes = () => fake.requests.filter((r) => r.method === 'thread/resume').length
+  assert.equal(resumes(), 1)
+  fake.release()
+  await collect(second, (e) => e.type === 'init')
+  assert.equal(resumes(), 2)
+  second.close()
 })
 
 test('runtimeOf, for GET /sessions/:id: a chat keeps the runtime of its conversation; a chat with none follows new chats', async () => {
@@ -1169,6 +1408,214 @@ test('the startup check of a Codex install, in the order of main.ts, with the re
   manager.useCodex({ server, imageDir: join(home, 'images') })
   assert.deepEqual(await probeCodexConnectors(cfg, server), [{ name: 'zernio', status: 'connected' }])
   await server.stop()
+})
+
+test('codexFromEnv gives Codex the names of the own servers, so a job starts with each of them off', async () => {
+  const { McpProxy } = await import('../src/mcp-proxy.ts')
+  const { CustomMcp } = await import('../src/custom-mcp.ts')
+  const { codexOnce } = await import('../src/runtime/codex.ts')
+  const servers = { zernio: { type: 'http', url: 'https://zernio.example/mcp' } } as any
+  const mcpProxy = new McpProxy(servers, 'http://127.0.0.1:8787')
+  mcpProxy.setHost({ chat: () => null, folder: () => null, ask: async () => ({ allow: false }) })
+  const customMcp = new CustomMcp()
+  mcpProxy.setCustom(customMcp)
+  const tool = { name: 'search', remote: 'search', description: '', inputSchema: { type: 'object' }, rule: 'ask' as const }
+  const own = (name: string) => ({ id: name, name, url: `https://${name}.example/mcp`, headers: {}, ownNetwork: false, tools: [tool] })
+  customMcp.use([own('docs'), own('shop')])
+  const env = { MADISON_PROVIDER: 'codex', OPENAI_API_KEY: 'made-up' }
+  const { server } = codexFromEnv(env, { dataDir: tmp(), mcp: { servers }, mcpProxy, customMcp }, () => {}, 't')!
+  const fake = new FakeCodex()
+  fake.answer = (method) =>
+    method === 'thread/start' ? { thread: { id: 'th-1' } } : method === 'turn/start' ? { turn: { id: 'tu-1' } } : {}
+  server.opts.start = async () => new CodexRpc(fake)
+  const running = codexOnce(server, { cwd: '/empty', instructions: 'A job.', text: 'go', scope: { kind: 'job', jobId: 'e'.repeat(24) } })
+  for (let i = 0; i < 50 && !fake.requests.some((r) => r.method === 'turn/start'); i++) await settle()
+  assert.deepEqual(fake.requests.find((r) => r.method === 'thread/start')!.params.config, {
+    'mcp_servers.custom-docs.enabled': false,
+    'mcp_servers.custom-shop.enabled': false,
+  })
+  endTurn(fake, { answer: 'done' })
+  await running
+  await server.stop()
+})
+
+test("a person's own MCP server on Codex: one program runs chats and jobs, so Madison asks for it to be off in a job and a scheduled run, and each call of the job is refused", async () => {
+  const { McpProxy, THREAD_HEADER } = await import('../src/mcp-proxy.ts')
+  const { CustomMcp } = await import('../src/custom-mcp.ts')
+  const { codexOnce } = await import('../src/runtime/codex.ts')
+  const zernio = { zernio: { type: 'http', url: 'https://zernio.example/mcp' } } as any
+  const proxy = new McpProxy(zernio, 'http://127.0.0.1:8787')
+  const custom = new CustomMcp()
+  const tool = { name: 'search', remote: 'search', description: '', inputSchema: { type: 'object' }, rule: 'allow' as const }
+  custom.use([{ id: '1', name: 'docs', url: 'https://docs.example/mcp', headers: {}, ownNetwork: false, tools: [tool] }])
+  proxy.setCustom(custom)
+  let cards = 0
+  proxy.setHost({ chat: () => null, folder: () => null, ask: async () => (cards++, { allow: true }) })
+  // The key that the app-server gets for the proxy: a call of Codex carries it, with its thread.
+  let key = ''
+  const watched: CodexProxy = {
+    processServers: (all) => {
+      const run = proxy.processServers(all, { threadHeader: true })
+      key = run.key
+      return run
+    },
+    bindThread: (k, thread, scope) => proxy.bindThread(k, thread, scope),
+    unbindThread: (k, thread) => proxy.unbindThread(k, thread),
+  }
+  const { home, fake, server } = setup(undefined, {
+    proxy: watched,
+    servers: () => ({ ...zernio, ...custom.configs() }),
+    chatOnly: () => Object.keys(custom.configs()),
+  })
+  const running = codexOnce(server, {
+    cwd: '/empty',
+    instructions: 'A job.',
+    text: 'go',
+    scope: { kind: 'job', jobId: 'e'.repeat(24) },
+  })
+  for (let i = 0; i < 50 && !fake.requests.some((r) => r.method === 'turn/start'); i++) await settle()
+  assert.match(readFileSync(join(home, 'config.toml'), 'utf8'), /mcp_servers\.custom-docs\]/)
+  const res = await proxy.handle(
+    new Request('http://x/mcp-proxy/custom-docs', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json', [THREAD_HEADER]: 'th-1' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'search', arguments: {} } }),
+    }),
+    'custom-docs',
+  )
+  const answer = JSON.parse(await res.text())
+  assert.match(JSON.stringify(answer), /\bjobs?\b/i)
+  assert.equal(cards, 0)
+  endTurn(fake, { answer: 'done' })
+  await running
+  // The settings that Madison sends. Whether Codex obeys them is not what a fake can show.
+  const off = { 'mcp_servers.custom-docs.enabled': false }
+  const started = () => fake.requests.filter((r) => r.method.startsWith('thread/') && r.method !== 'thread/unsubscribe').at(-1)!
+  assert.deepEqual(started().params.config, off)
+  const open = async (forRun: boolean, resume: { conversationId: string; lastTurnId: string | null } | null) => {
+    const seen = fake.requests.length
+    const chat = codexProcess(server, {
+      scope: { kind: 'chat', sessionId: 'c'.repeat(24) },
+      cwd: '/work',
+      model: null,
+      baseInstructions: '',
+      forRun,
+      resume,
+      ask: async () => null,
+      imageDir: tmp(),
+      log: () => {},
+    })
+    for (let i = 0; i < 50 && !fake.requests.slice(seen).some((r) => /^thread\/(start|resume|fork)$/.test(r.method)); i++) await settle()
+    const { method, params } = started()
+    chat.close()
+    await settle()
+    return [method, params.config]
+  }
+  const old = { conversationId: 'codex:th-old', lastTurnId: null }
+  assert.deepEqual(await open(true, null), ['thread/start', off])
+  assert.deepEqual(await open(true, old), ['thread/resume', off])
+  assert.deepEqual(await open(true, { ...old, lastTurnId: 'tu-1' }), ['thread/fork', off])
+  assert.deepEqual(await open(false, null), ['thread/start', undefined])
+  assert.deepEqual(await open(false, old), ['thread/resume', undefined])
+  await server.stop()
+})
+
+test('a thread without the own servers keeps the settings of its model', async () => {
+  const { codexOnce } = await import('../src/runtime/codex.ts')
+  const own = { 'custom-docs': { type: 'http', url: 'http://custom.invalid/1' } } as any
+  const { proxy } = fakeProxy()
+  const { fake, server } = setup(undefined, {
+    proxy: { ...proxy, processServers: (all) => ({ ...proxy.processServers(all), servers: { ...own } }) },
+    servers: () => own,
+    chatOnly: () => Object.keys(own),
+    threadConfig: () => ({ model_context_window: 64_000 }),
+  })
+  const running = codexOnce(server, { cwd: '/empty', instructions: 'A job.', text: 'go' })
+  for (let i = 0; i < 50 && !fake.requests.some((r) => r.method === 'turn/start'); i++) await settle()
+  assert.deepEqual(fake.requests.find((r) => r.method === 'thread/start')!.params.config, {
+    model_context_window: 64_000,
+    'mcp_servers.custom-docs.enabled': false,
+  })
+  endTurn(fake, { answer: 'done' })
+  await running
+  await server.stop()
+})
+
+test('the chats on OpenRouter get the own servers too, for chats only', async () => {
+  const { OpenRouterApi, openRouterFromEnv } = await import('../src/runtime/openrouter.ts')
+  const own = { 'custom-docs': { type: 'http', url: 'http://custom.invalid/1' } } as any
+  const zernio = { zernio: { type: 'http', url: 'https://zernio.example/mcp' } } as any
+  const settings = { OPENROUTER_API_KEY: 'made-up' }
+  const optionsWith = (customMcp: { configs: () => any } | null) => {
+    const cfg = { dataDir: tmp(), mcp: { servers: zernio }, mcpProxy: fakeProxy().proxy as any, customMcp }
+    return openRouterFromEnv(settings, cfg, () => {}, 't', {
+      api: new OpenRouterApi(settings),
+      target: null,
+      model: () => 'test/model',
+      contextOf: () => null,
+      gate: () => null,
+      onKey: () => {},
+    }).server.opts
+  }
+  const on = optionsWith({ configs: () => own })
+  assert.deepEqual(on.servers(), { ...zernio, ...own })
+  assert.deepEqual(on.chatOnly?.(), ['custom-docs'])
+  const off = optionsWith(null)
+  assert.deepEqual(off.servers(), zernio)
+  assert.deepEqual(off.chatOnly?.(), [])
+})
+
+test('a chat on Codex: its scheduled run gets a process of its own with the own servers off, and the next message one with them', async () => {
+  const { SessionManager } = await import('../src/agent.ts')
+  const { Store } = await import('../src/store.ts')
+  const { isUnattendedTurn } = await import('../src/agent-actions.ts')
+  const { UNATTENDED_MARK } = await import('@madison/chat-tools')
+  const own = { 'custom-docs': { type: 'http', url: 'http://custom.invalid/1' } } as any
+  const { proxy } = fakeProxy()
+  const withOwn: CodexProxy = { ...proxy, processServers: (all) => ({ ...proxy.processServers(all), servers: { ...own } }) }
+  const answer = (method: string, params: any) => {
+    if (/^thread\/(start|resume)$/.test(method)) return { thread: { id: 'th-1' }, model: 'gpt-x' }
+    if (method === 'mcpServerStatus/list') return { data: [{ name: 'custom-docs', runtimeStatus: 'connected' }] }
+    return method === 'turn/start' ? { turn: { id: `tu-${params.threadId}` } } : {}
+  }
+  const { fake, server, home } = setup(answer, { proxy: withOwn, servers: () => own, chatOnly: () => Object.keys(own) })
+  const S = 'c'.repeat(24)
+  const store = new Store(':memory:')
+  store.createSession({ id: S, userEmail: 'a@example.com', permissionMode: 'default', model: null })
+  const cfg = {
+    token: 't'.repeat(32),
+    agentCwd: home,
+    worktreesDir: '/nonexistent',
+    mcp: { servers: {} },
+    customMcp: { configs: () => own, turnStarted: () => {}, isUnattended: (id: string) => isUnattendedTurn(store, id) },
+    sessionIdleMs: 60_000,
+    maxLiveSessions: 4,
+  } as any
+  const lines: string[] = []
+  const manager = new SessionManager(store, cfg, (l) => lines.push(l), {
+    ensure: () => {
+      throw new Error('no worktree in this test')
+    },
+  } as any)
+  manager.useCodex({ server, imageDir: join(home, 'images') })
+  const turns = () => fake.requests.filter((r) => r.method === 'turn/start')
+  for (const [n, text] of ['hello', `${UNATTENDED_MARK} the daily run`, 'and now I write again'].entries()) {
+    store.append(S, 'user.message', { messageId: `m${n}`, text, images: [], userEmail: 'a@example.com' })
+    manager.submit(S, { text, images: [] })
+    for (let i = 0; i < 50 && turns().length === n; i++) await settle()
+    assert.equal(turns().length, n + 1, lines.join('\n'))
+    const threadId = turns().at(-1)!.params.threadId
+    fake.notify('turn/started', { threadId, turn: { id: 'tu-th-1' } })
+    fake.notify('turn/completed', { threadId, turn: { id: 'tu-th-1', status: 'completed' } })
+    const ended = () => store.eventsAfter(S, 0).filter((e) => e.type === 'turn.completed').length
+    for (let i = 0; i < 50 && ended() === n; i++) await settle()
+  }
+  const opened = fake.requests.filter((r) => /^thread\/(start|resume|fork)$/.test(r.method))
+  assert.deepEqual(
+    opened.map((r) => r.params.config),
+    [undefined, { 'mcp_servers.custom-docs.enabled': false }, undefined],
+  )
+  manager.shutdown()
 })
 
 test('codexOnce: a stop ends the wait at any step; an app-server that ends fails the turn', async () => {

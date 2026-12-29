@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+# Updates a Madison that is a git clone to the newest release: docs/user/self-hosting.md, "Update".
+#   scripts/update
+# It checks, backs up, gets the files of the release, and runs scripts/setup of that release. It never resets, stashes, forces or deletes
+# anything. When a step fails it stops, says how things are, and prints how to go back: it does not go back by itself.
+# Bash 3.2, as on a Mac.
+set -euo pipefail
+
+stop() {
+  echo "Stopped: $1" >&2
+  exit 1
+}
+
+# The remote of this clone that is the public repository. 1: there are remotes, and none is it. 2: git does not say. No address is
+# printed: one can hold a token. (scripts/setup has the same function.)
+public_remote() {
+  local name names address
+  names="$(git remote 2> /dev/null)" && [ -n "$names" ] || return 2
+  while IFS= read -r name; do
+    address="$(git remote get-url "$name" 2> /dev/null | tr '[:upper:]' '[:lower:]')" || return 2
+    address="${address%/}"
+    case "${address%.git}" in *[/:]zernio-dev/madison) echo "$name" && return 0 ;; esac
+  done <<< "$names"
+  return 1
+}
+
+# The version of the files in this folder.
+files_version() { sed -n '/MADISON_VERSION:-/{s/.*MADISON_VERSION:-\([0-9.]*\)}.*/\1/p;q;}' compose.yaml; }
+
+# Whether version $1 is newer than $2, as numbers: 0.1.10 is newer than 0.1.9.
+newer() {
+  local a b part
+  IFS=. read -r -a a <<< "$1"
+  IFS=. read -r -a b <<< "$2"
+  for part in 0 1 2; do
+    [ "${a[$part]}" = "${b[$part]}" ] || { [ "${a[$part]}" -gt "${b[$part]}" ] && return 0 || return 1; }
+  done
+  return 1
+}
+
+# The changed files of Madison, one per line. $1 is `no`, or `all` for the new files too. .env, company/ and backups/ are not files of
+# Madison: git ignores them.
+changed_files() { git -c core.quotePath=false status --porcelain --untracked-files="$1"; }
+
+no_changed_file() {
+  local changed
+  changed="$(changed_files no)" || stop 'git cannot read this folder.'
+  [ -z "$changed" ] ||
+    stop "files of Madison are changed here. Undo these changes, then run scripts/update again:"$'\n'"$(printf '%s\n' "$changed" | cut -c4-)"
+}
+
+# Git stopped between two versions. Only files changed: the new version never ran, so the backup stays where it is. The commands go to
+# the new version first: only so does git take away the files that are new in it. `-f` takes nothing of the person: the checks found no
+# changed file, and git does not start when a file of the person is in the place of a new one.
+files_back() {
+  local new="v$newest" old="$before"
+  if [ "$branch" = main ]; then
+    new="$(git rev-parse FETCH_HEAD)"
+    # Git moves main at the end. When it did, main is the new version.
+    [ "$(git rev-parse HEAD)" != "$head" ] || old=main
+  fi
+  cat >&2 << END
+
+Stopped: git did not get all files of Madison $newest. Its message is above. This folder can have files of both versions. The data did not change, and nothing was started.
+
+Correct what git said. Then get the files of Madison $current back:
+
+cd $(printf '%q' "$PWD")
+git checkout -f --detach $new && git checkout $old
+
+After that, you can run scripts/update again. The backup is $backup.
+END
+  exit 1
+}
+
+# The setup of the new version did not end well. The commands are those of docs/user/self-hosting.md, "Go back".
+way_back() {
+  cat >&2 << END
+
+Stopped: the files are those of Madison $(files_version), and scripts/setup did not end well. Its message is above. To try again, correct what it says and run scripts/setup.
+
+To go back to Madison $current, run this. It also puts the backup back, which replaces everything that happened after it:
+
+cd $(printf '%q' "$PWD")
+test -s $backup && git checkout $before &&
+  docker compose down &&
+  docker compose create --build &&
+  scripts/restore $backup &&
+  docker compose up -d --wait &&
+  echo "Madison is back at $before."
+END
+  exit 1
+}
+
+update() {
+  local remote branch code=0 page current newest now file had backup='' head before stopped='' still get
+  local number='(0|[1-9][0-9]{0,5})' releases='https://github.com/zernio-dev/madison/releases'
+  [ $# -eq 0 ] || { echo 'usage: scripts/update' >&2; exit 2; }
+  # With a CDPATH of the person, cd can find another folder.
+  unset CDPATH
+  cd "$(dirname "$0")/.."
+
+  # ---- Checks, which change nothing
+  if [ -e .git ]; then remote="$(public_remote)" || code=$?; else code=1; fi
+  case "$code" in
+    0) ;;
+    1) stop 'this folder is not a git clone of github.com/zernio-dev/madison. docs/user/self-hosting.md, "Update", has the other ways.' ;;
+    *) stop 'git does not say of which repository this folder is a clone. Run git status here to see why.' ;;
+  esac
+  # 1: no branch is checked out, as after a clone of a release.
+  branch="$(git symbolic-ref --short -q HEAD)" || code=$?
+  case "$code:$branch" in
+    0:main | 1:) ;;
+    *) stop "this clone is on the branch ${branch:-?}, and scripts/update works only on a release or on main." ;;
+  esac
+  [ -n "$(git for-each-ref --count=1 --contains HEAD refs/remotes refs/tags)" ] ||
+    stop 'this clone has commits of its own, which an update would leave behind. Put them on a branch, and check out the release or main again.'
+  no_changed_file
+  docker info > /dev/null 2>&1 || stop 'Docker does not answer. Start it, then run scripts/update again.'
+  current="$(files_version)"
+  # The address that Madison itself asks: a tag can be there before its release is.
+  page="$(curl -q -fsS -I -A Madison --max-time 20 -o /dev/null -w '%{redirect_url}' "$releases/latest")" ||
+    stop 'GitHub did not answer. Try again later.'
+  newest="${page#"$releases/tag/v"}"
+  [[ "$current $newest" =~ ^$number\.$number\.$number\ $number\.$number\.$number$ ]] || stop 'the newest release is not known. Try again later.'
+  if ! newer "$newest" "$current"; then
+    # The files say so. After a setup that did not end well, an older Madison can still run.
+    echo "You have the newest version: $current. If an older one still runs, run scripts/setup."
+    exit 0
+  fi
+  head="$(git rev-parse HEAD)"
+  before="$head"
+  [ "$(git rev-parse -q --verify "refs/tags/v$current^{commit}" || true)" != "$head" ] || before="v$current"
+
+  echo "Updating Madison $current to $newest."
+  # Ctrl-C ends the step that runs. This script goes on to say how things are.
+  trap 'stopped=1' INT
+
+  # ---- The backup
+  # It is the file that was not there before: a person can have other ones there, with any name.
+  had=$'\n'"$(printf '%s\n' backups/madison-*.tar.gz)"$'\n'
+  scripts/backup || stop 'scripts/backup ended with an error, so there is no update. Its message is above. The files of Madison did not change.'
+  for file in backups/madison-*.tar.gz; do
+    case "$had" in *$'\n'"$file"$'\n'*) ;; *) backup="$file" ;; esac
+  done
+  [ -s "$backup" ] || stop 'the backup is not there, so there is no update. The files of Madison did not change.'
+  [ -z "$stopped" ] || stop "you stopped it after the backup, which is $backup. The files of Madison did not change."
+
+  # ---- The files of the new version
+  still="git did not get Madison $newest. Its message is above. The files are still those of Madison $current, and nothing was started. The backup is $backup."
+  # The download changes no file. Only one tag: an old one that is different here would stop all of them.
+  if [ "$branch" = main ]; then get=main; else get="refs/tags/v$newest:refs/tags/v$newest"; fi
+  git fetch "$remote" "$get" || stop "$still"
+  # The backup and the download take a time, in which a person can save a file.
+  no_changed_file
+  had="$(changed_files all)"
+  # Now what is in the folder counts, and not the exit code: git can leave out a file that it cannot write and say 0, and a hook of the
+  # person can fail after all is done. Without --no-overwrite-ignore, git writes over a file that the person's own rules ignore.
+  if [ "$branch" = main ]; then
+    git merge --ff-only --no-overwrite-ignore FETCH_HEAD || true
+  else
+    git -c advice.detachedHead=false checkout --detach --no-overwrite-ignore "refs/tags/v$newest" || true
+  fi
+  now="$(changed_files all)" || files_back
+  if [ "$(git rev-parse HEAD)" = "$head" ]; then
+    [ "$now" = "$had" ] || files_back
+    stop "$still"
+  fi
+  [ -z "$(changed_files no)" ] || files_back
+  now="$(files_version)"
+  # Not known: a later release can write it in another way.
+  if [ -n "$now" ] && newer "$newest" "$now"; then
+    stop "main does not have Madison $newest yet. The files are now those of main, and nothing was started. The backup is $backup."
+  fi
+  [ -z "$stopped" ] ||
+    stop "you stopped it before the start. The files are those of Madison $newest. To start it, run scripts/setup. To get the old files back, run git checkout $before."
+
+  # ---- The start. scripts/setup says itself whether Madison runs.
+  scripts/setup || way_back
+}
+
+# git puts another file in the place of this one while it runs. Bash has read all of it by now, and reads nothing after this line.
+update "$@"; exit

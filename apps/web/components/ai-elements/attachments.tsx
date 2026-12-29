@@ -1,12 +1,11 @@
 'use client';
 
 // From AI Elements (Apache-2.0), changed by Zernio. See THIRD_PARTY_NOTICES.md.
-import { Button } from '@/components/ui/button';
 import { cn } from '@/libs/utils/cn';
 import type { FileUIPart, SourceDocumentUIPart } from 'ai';
-import { FileTextIcon, GlobeIcon, ImageIcon, Music2Icon, PaperclipIcon, VideoIcon, XIcon } from '@/components/ui/icons';
-import type { ComponentProps, HTMLAttributes, ReactNode } from 'react';
-import { createContext, useCallback, useContext, useMemo } from 'react';
+import { FileTextIcon, GlobeIcon, ImageIcon, Music2Icon, PaperclipIcon, VideoIcon } from '@/components/ui/icons';
+import type { HTMLAttributes, ReactNode } from 'react';
+import { createContext, useContext, useMemo } from 'react';
 
 // ============================================================================
 // Types
@@ -237,55 +236,6 @@ export const AttachmentInfo = ({ showMediaType = false, className, ...props }: A
       <span className="block truncate">{label}</span>
       {showMediaType && data.mediaType && <span className="block truncate text-muted-foreground text-xs">{data.mediaType}</span>}
     </div>
-  );
-};
-
-// ============================================================================
-// AttachmentRemove - Remove button
-// ============================================================================
-
-export type AttachmentRemoveProps = ComponentProps<typeof Button> & {
-  label?: string;
-};
-
-export const AttachmentRemove = ({ label = 'Remove', className, children, ...props }: AttachmentRemoveProps) => {
-  const { onRemove, variant } = useAttachmentContext();
-
-  const handleClick = useCallback(
-    (e: React.MouseEvent) => {
-      e.stopPropagation();
-      onRemove?.();
-    },
-    [onRemove],
-  );
-
-  if (!onRemove) {
-    return null;
-  }
-
-  return (
-    <Button
-      aria-label={label}
-      className={cn(
-        variant === 'grid' && [
-          'absolute top-2 right-2 size-6 rounded-full p-0',
-          'bg-background/80 backdrop-blur-sm',
-          'opacity-0 transition-opacity group-hover:opacity-100',
-          'hover:bg-background',
-          '[&>svg]:size-3',
-        ],
-        variant === 'inline' && ['size-5 rounded p-0', 'opacity-0 transition-opacity group-hover:opacity-100', '[&>svg]:size-2.5'],
-        variant === 'list' && ['size-8 shrink-0 rounded p-0', '[&>svg]:size-4'],
-        className,
-      )}
-      onClick={handleClick}
-      type="button"
-      variant="ghost"
-      {...props}
-    >
-      {children ?? <XIcon />}
-      <span className="sr-only">{label}</span>
-    </Button>
   );
 };
 

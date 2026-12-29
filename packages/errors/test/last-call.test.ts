@@ -67,6 +67,11 @@ describe('lastCallInError: the same from the text of an agent program', () => {
     ['claude', "You've hit your weekly limit · resets 3pm", null],
     ['claude', 'API Error: 529 {"type":"error","error":{"type":"overloaded_error"}}', null],
     ['codex', 'the CLI ended with 1', null],
+    ['openrouter', 'unexpected status 401 Unauthorized: No auth credentials found', 'other'],
+    ['openrouter', '402 {"error":{"message":"Insufficient credits"}}', 'credit'],
+    // It can be for a moment only, and a 403 is a rule.
+    ['openrouter', 'unexpected status 402 Payment Required: in_flight_budget_exhausted', null],
+    ['openrouter', 'unexpected status 403 Forbidden', null],
   ])('%s: %s: %s', (provider, text, word) => {
     expect(lastCallInError(provider, { text })).toBe(word);
   });

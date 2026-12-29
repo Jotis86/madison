@@ -17,6 +17,8 @@ const OPEN_DURING_SETUP: ReadonlySet<string> = new Set([
   // The model and its login, self-hosted and in the cloud.
   'setup/model',
   'setup/model/keys',
+  'setup/model/openrouter',
+  'setup/model/openrouter/sign-in',
   'setup/model/codex-login',
   'setup/model/codex-login/device/start',
   'setup/model/codex-login/device/cancel',
@@ -47,6 +49,7 @@ const OPEN_FOR_THE_BUILD: ReadonlySet<string> = new Set([
   'chat/interrupt',
   'chat/staged',
   'chat/mode',
+  'chat/session-model',
   'chat/rewind',
 ]);
 

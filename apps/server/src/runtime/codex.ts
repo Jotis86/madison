@@ -14,23 +14,32 @@ import { basename, join } from 'node:path'
 import type { McpServerConfig } from '@anthropic-ai/claude-agent-sdk'
 import { programLineForLog } from '@madison/errors'
 import { modelErrorForLog } from '../last-calls.ts'
-import type { ProxyScope } from '../mcp-proxy.ts'
+import type { ProxyScope, ReadOnlyGate } from '../mcp-proxy.ts'
 import { codexConfigToml, OPENAI_KEY_ENV, PROXY_KEY_ENV, type CodexLogin } from './codex-config.ts'
 import { CodexRpc, RpcError, startCodexRpc, type RpcMessage } from './codex-rpc.ts'
 import { programLine } from './program-lines.ts'
-import type { AgentEvent, AgentProcess, AssistantBlock, ChainPoint, UserTurn } from './types.ts'
+import type { AgentEvent, AgentProcess, AssistantBlock, ChainPoint, TurnResult, UserTurn } from './types.ts'
 
+/** The company that a Codex process works with: OpenAI (or the endpoint of the settings), or OpenRouter (runtime/openrouter.ts), each in a process of its own. */
+export type CodexCompany = 'codex' | 'openrouter'
 const CODEX_PREFIX = 'codex:'
+const OPENROUTER_PREFIX = 'openrouter:'
+const PREFIX: Record<CodexCompany, string> = { codex: CODEX_PREFIX, openrouter: OPENROUTER_PREFIX }
 /** What the chat says when Codex's login does not work; the person who runs Madison fixes it on the server. */
 export const CODEX_LOGIN_MESSAGE =
   'OpenAI did not accept the key or the login of Madison. The person who runs Madison checks it in Settings, or OPENAI_API_KEY in its .env when the key is there.'
 export const isCodexConversation = (id: string | null | undefined): boolean => !!id && id.startsWith(CODEX_PREFIX)
-const threadOf = (conversationId: string) => conversationId.slice(CODEX_PREFIX.length)
+/** A chat that runs on Codex with OpenRouter: its history goes to no other company, and theirs never comes to it. */
+export const isOpenRouterConversation = (id: string | null | undefined): boolean => !!id && id.startsWith(OPENROUTER_PREFIX)
+const threadOf = (conversationId: string) => conversationId.slice(conversationId.indexOf(':') + 1)
 
 /** What the Codex runtime needs from the MCP proxy (mcp-proxy.ts). */
 export type CodexProxy = {
-  processServers(all: Record<string, McpServerConfig>): { servers: Record<string, McpServerConfig>; key: string; release(): void }
-  bindThread(key: string, threadId: string, scope: ProxyScope): void
+  processServers(
+    all: Record<string, McpServerConfig>,
+    opts?: { gated?: boolean },
+  ): { servers: Record<string, McpServerConfig>; key: string; release(): void }
+  bindThread(key: string, threadId: string, scope: ProxyScope, gate?: ReadOnlyGate | null): void
   unbindThread(key: string, threadId: string): void
 }
 
@@ -57,15 +66,37 @@ export type CodexServerOptions = {
   proxy: CodexProxy
   /** Every configured MCP server, read at each start (the Zernio key can come later); the proxy gives Codex the ones it reaches through it. */
   servers: () => Record<string, McpServerConfig>
+  /** The names in `servers` that only a chat may have: a job and a scheduled run start their thread with these off. */
+  chatOnly?: () => string[]
   log: (msg: string) => void
   version: string
+  /** The company of the process; `codex` when left out. It names the conversations, and the provider in an error. */
+  company?: CodexCompany
+  /** What a turn says when the process has no key; else the words for an endpoint of the settings. */
+  noKey?: string
+  /** The settings of one thread on `model`, as `config` of thread/start: what a model of this company needs. */
+  threadConfig?: (model: string | null) => Record<string, unknown>
+  /**
+   * Why a thread on `model` can only read, or null, read at each of its calls (read-only-gate.ts). With it, no thread runs with no gate.
+   * `endpoint`: the one of the app-server that holds the thread, which goes on there also after another choice.
+   */
+  gate?: (model: string | null, endpoint: string | null) => string | null
+  /** Adds to the text of an error what the company says of the key (runtime/openrouter.ts). */
+  explain?: (message: string) => Promise<string>
   /** For tests: starts the app-server with this env. */
   start?: (env: NodeJS.ProcessEnv) => Promise<CodexRpc>
 }
 
+/**
+ * A running app-server. `endpoint`: the custom endpoint that it calls, or null for the company's own. `noOwn`: the settings of a thread
+ * that may not have the servers for chats only. A key for each server, and only for one that this app-server has: Codex does not take the
+ * settings of a server without an address.
+ */
+type Connection = { rpc: CodexRpc; key: string; generation: number; endpoint: string | null; noOwn: Record<string, false> }
+
 /** The one app-server of the install: started on first use, and again after it ended. */
 export class CodexServer {
-  private running: Promise<{ rpc: CodexRpc; key: string; generation: number }> | null = null
+  private running: Promise<Connection> | null = null
   /** Each start has its own number: a process that ends only ends the threads of its own start. */
   private generation = 0
   private threads = new Map<string, ThreadHandler & { generation: number }>()
@@ -73,6 +104,8 @@ export class CodexServer {
   private startedWith = ''
   /** App-servers started with an old server list: each stops when the last of its threads ends. */
   private retired = new Map<number, CodexRpc>()
+  /** By thread: the end of the chat that had it, while it is on its way (`leave`). */
+  private leaving = new Map<string, Promise<unknown>>()
   /** By start number: the threads that asked for the app-server and are not registered yet. They keep it running too. */
   private opening = new Map<number, number>()
 
@@ -83,6 +116,52 @@ export class CodexServer {
 
   constructor(opts: CodexServerOptions) {
     this.opts = opts
+  }
+
+  get company(): CodexCompany {
+    return this.opts.company ?? 'codex'
+  }
+
+  /** What a thread on `model` starts with on top, with `own`: the settings that leave out the servers for chats only. */
+  configFor(model: string | null, own: Record<string, false> = {}): { config?: Record<string, unknown> } {
+    const config = { ...this.opts.threadConfig?.(model), ...own }
+    return Object.keys(config).length > 0 ? { config } : {}
+  }
+
+  /** Binds a thread in the proxy, with the gate of the model that it runs on (`runs`) at `endpoint`. */
+  bind(key: string, threadId: string, scope: ProxyScope, model: string | null, endpoint: string | null): void {
+    const { gate, proxy } = this.opts
+    proxy.bindThread(key, threadId, scope, gate ? () => gate(model, endpoint) : null)
+  }
+
+  /**
+   * The model that a thread runs on, from the answer of Codex that opened it. On OpenRouter it is the one that was asked for, or null: Codex
+   * keeps the old model of a thread that it still has open, and each model there has its own gate.
+   */
+  runs(answer: { model?: unknown } | null | undefined, asked: string | null): { model: string | null; right: boolean } {
+    const model = typeof answer?.model === 'string' && answer.model ? answer.model : null
+    return { model: model ?? asked, right: this.company !== 'openrouter' || (model !== null && model === asked) }
+  }
+
+  /** A chat lets its thread go: the next one that opens it waits for that (`left`), or Codex would not take its settings. */
+  leave(threadId: string, done: Promise<unknown>): void {
+    this.leaving.set(threadId, done)
+    void done.then(() => {
+      if (this.leaving.get(threadId) === done) this.leaving.delete(threadId)
+    })
+  }
+
+  async left(threadId: string): Promise<void> {
+    const done = this.leaving.get(threadId)
+    if (!done) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([done, new Promise((resolve) => (timer = setTimeout(resolve, LEAVE_MS)))])
+    clearTimeout(timer)
+  }
+
+  /** An error text with what the company says of the key; the text itself when that takes too long. */
+  async explained(message: string): Promise<string> {
+    return (await this.opts.explain?.(message).catch(() => message)) ?? message
   }
 
   /** An error of the app-server as the log may show it. */
@@ -116,7 +195,7 @@ export class CodexServer {
    * (the Zernio key came or went), or the login, its key or its login file did, new threads go to a new app-server; the old one keeps its
    * threads until they end (renewProcesses closes them after their turn), then stops.
    */
-  async connection(): Promise<{ rpc: CodexRpc; key: string; generation: number }> {
+  async connection(): Promise<Connection> {
     const current = this.running
     if (current && this.startedWith !== this.started()) {
       this.running = null
@@ -169,13 +248,14 @@ export class CodexServer {
     }
   }
 
-  private async boot(): Promise<{ rpc: CodexRpc; key: string; generation: number }> {
+  private async boot(): Promise<Connection> {
     const { opts } = this
     const generation = ++this.generation
     const all = opts.servers()
+    const chatOnly = opts.chatOnly?.() ?? []
     const login = this.login()
     this.startedWith = this.started()
-    const mcp = opts.proxy.processServers(all)
+    const mcp = opts.proxy.processServers(all, { gated: opts.gate !== undefined })
     try {
       const urls: Record<string, string> = {}
       for (const [name, s] of Object.entries(mcp.servers)) if ('url' in s && typeof s.url === 'string') urls[name] = s.url
@@ -191,7 +271,7 @@ export class CodexServer {
         // provider takes the key from this variable only, never from the ChatGPT login.
         const key = opts.apiKey?.()
         if (key) env[OPENAI_KEY_ENV] = key
-        else if (login.baseUrl) opts.log(`codex: ${NO_ENDPOINT_KEY}`)
+        else if (login.baseUrl) opts.log(`${this.company}: ${opts.noKey ?? NO_ENDPOINT_KEY}`)
         else throw new Error('Codex is set to an OpenAI API key, and there is none')
       }
       this.given = [env[OPENAI_KEY_ENV], mcp.key]
@@ -205,7 +285,7 @@ export class CodexServer {
       rpc.onServerRequest = (method, params) => this.serverRequest(method, params)
       void rpc.exited.then(({ code, signal }) => {
         // Masked line by line, and cut after it.
-        const lines = rpc.stderr.map((line) => programLineForLog('codex', programLine(line, [env[OPENAI_KEY_ENV], mcp.key], 500)))
+        const lines = rpc.stderr.map((line) => programLineForLog(this.company, programLine(line, [env[OPENAI_KEY_ENV], mcp.key], 500)))
         this.opts.log(`codex app-server ended (${signal ?? code})${lines.length ? `: ${lines.join('\n').slice(-500)}` : ''}`)
         mcp.release()
         this.retired.delete(generation)
@@ -216,7 +296,9 @@ export class CodexServer {
           t.lost('The Codex agent program stopped.')
         }
       })
-      return { rpc, key: mcp.key, generation }
+      const noOwn = chatOnly.filter((name) => name in urls).map((name) => [`mcp_servers.${name}.enabled`, false] as const)
+      const endpoint = (login.kind === 'apiKey' && login.baseUrl) || null
+      return { rpc, key: mcp.key, generation, endpoint, noOwn: Object.fromEntries(noOwn) }
     } catch (err) {
       mcp.release()
       if (this.generation === generation) this.running = null
@@ -350,9 +432,14 @@ async function deleteThread(rpcs: readonly CodexRpc[], threadId: string): Promis
  */
 export async function deleteCodexThreads(
   conversations: readonly string[],
-  { server, home, start }: { server: Pick<CodexServer, 'runningRpcs'> | null; home: string; start: () => Promise<CodexRpc> },
+  {
+    server,
+    home,
+    start,
+    company = 'codex',
+  }: { server: Pick<CodexServer, 'runningRpcs'> | null; home: string; start: () => Promise<CodexRpc>; company?: CodexCompany },
 ): Promise<void> {
-  const threads = conversations.filter(isCodexConversation).map(threadOf)
+  const threads = conversations.filter((id) => id.startsWith(PREFIX[company])).map(threadOf)
   let left = threads.toReversed()
   if (left.length === 0) return
   // With no folder of threads, there is none to delete, and maybe no Codex to ask.
@@ -398,8 +485,12 @@ export class CodexMapper {
 
   private conversationId: string
 
-  constructor(conversationId: string) {
+  /** What a turn says when the process has no key (CodexServerOptions.noKey). */
+  private noKey: string | undefined
+
+  constructor(conversationId: string, noKey?: string) {
     this.conversationId = conversationId
+    this.noKey = noKey
   }
 
   startTurn(turnId: string): void {
@@ -505,7 +596,7 @@ export class CodexMapper {
           result: {
             ok,
             text: this.lastText,
-            error: ok ? null : plainCodexError(error?.message ?? status),
+            error: ok ? null : plainCodexError(error?.message ?? status, this.noKey),
             ...(!ok && endpointKeyMissing(error?.message ?? '') ? { ownWords: true } : {}),
             numTurns: 1,
             durationMs: this.startedAt ? Date.now() - this.startedAt : 0,
@@ -574,10 +665,14 @@ export type CodexThreadOptions = {
   cwd: string
   model: string | null
   baseInstructions: string
+  /** A scheduled run: its thread starts without the servers for chats only (`chatOnly`). */
+  forRun?: boolean
   /** The chat's stored conversation (`codex:<threadId>`), and the turn to keep up to after a rewind. */
   resume: { conversationId: string; lastTurnId: string | null } | null
   /** Called with the thread's conversation id as soon as Codex has it, also when the chat closed meanwhile. */
-  onConversation?: (conversationId: string) => void
+  onConversation?: (conversationId: string, endpoint: string | null) => void
+  /** Why the stored conversation does not go on at the endpoint that Codex calls now, in words for the person, or null. */
+  refuses?: (conversationId: string, endpoint: string | null) => string | null
   ask: AskPerson
   /** A folder only this service and Codex read, for a turn's images. */
   imageDir: string
@@ -585,6 +680,22 @@ export type CodexThreadOptions = {
 }
 
 const EXT: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' }
+
+/** How long a chat waits for another process to let its thread go. */
+const LEAVE_MS = 5_000
+/** Codex closes a thread that nobody has open a moment after its last chat left. A chat that opens it meanwhile asks again so often. */
+const OPEN_TRIES = 10
+const OPEN_TRY_MS = 300
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
+/** A conversation that does not go on; the message is Madison's own words for the person. `over`: it never does, else a new message tries again. */
+class Refused extends Error {
+  over: boolean
+  constructor(message: string, over = true) {
+    super(message)
+    this.over = over
+  }
+}
 
 /** One chat's Codex thread, as an AgentProcess. Turns sent before the thread is ready wait for it. */
 export function codexProcess(server: CodexServer, opts: CodexThreadOptions): AgentProcess {
@@ -606,7 +717,7 @@ export function codexProcess(server: CodexServer, opts: CodexThreadOptions): Age
     }
     turnImages = []
   }
-  const fail = (message: string) => {
+  const fail = (message: string, own: Pick<TurnResult, 'ownWords' | 'chatOver'> = {}) => {
     batches.push([
       {
         type: 'result',
@@ -614,6 +725,7 @@ export function codexProcess(server: CodexServer, opts: CodexThreadOptions): Age
           ok: false,
           text: null,
           error: message,
+          ...own,
           numTurns: 0,
           durationMs: 0,
           totalCostUsd: 0,
@@ -623,13 +735,22 @@ export function codexProcess(server: CodexServer, opts: CodexThreadOptions): Age
     ])
   }
 
-  const openThread = async (rpc: CodexRpc, key: string, generation: number) => {
+  const explain = async (events: AgentEvent[]) => {
+    for (const e of events) if (e.type === 'result' && e.result.error) e.result.error = await server.explained(e.result.error)
+    batches.push(events)
+  }
+
+  const openThread = async ({ rpc, key, generation, endpoint, noOwn }: Connection) => {
+    // Asked with the app-server that takes the conversation: the choice can change while the chat opens.
+    const refused = opts.resume && opts.refuses?.(opts.resume.conversationId, endpoint)
+    if (refused) throw new Refused(refused)
     const params = {
       cwd: opts.cwd,
       model: opts.model,
       baseInstructions: opts.baseInstructions,
       approvalPolicy: 'never',
       sandbox: 'read-only',
+      ...server.configFor(opts.model, opts.forRun ? noOwn : {}),
     }
     // Without its old turns, which can be more than one line may hold: Madison has them in its own log.
     const old = { ...params, excludeTurns: true }
@@ -644,25 +765,58 @@ export function codexProcess(server: CodexServer, opts: CodexThreadOptions): Age
         throw err
       }
     }
-    const r = opts.resume
-      ? opts.resume.lastTurnId
-        ? await open('thread/fork', { threadId: threadOf(opts.resume.conversationId), lastTurnId: opts.resume.lastTurnId, ...old })
-        : await open('thread/resume', { threadId: threadOf(opts.resume.conversationId), ...old })
-      : await rpc.request('thread/start', params)
-    const id = String(r?.thread?.id ?? '')
-    if (!id) throw new Error('Codex gave no thread id')
+    const from = opts.resume && threadOf(opts.resume.conversationId)
+    if (from) await server.left(from)
+    const openOnce = () =>
+      opts.resume
+        ? opts.resume.lastTurnId
+          ? open('thread/fork', { threadId: from, lastTurnId: opts.resume.lastTurnId, ...old })
+          : open('thread/resume', { threadId: from, ...old })
+        : rpc.request('thread/start', params)
+    // Only a resume can meet the thread as another process left it: still open on the old model, or closing. Each other way makes a new thread.
+    const tries = opts.resume && !opts.resume.lastTurnId ? OPEN_TRIES : 0
+    let opened: { id: string; runs: string | null } | null = null
+    for (let n = 0; !opened; n++) {
+      const r = await openOnce().catch((err: unknown) => {
+        if (n <= tries && err instanceof RpcError && /is closing/i.test(err.message)) return null
+        throw err
+      })
+      const { model, right } = server.runs(r, opts.model)
+      if (r) {
+        const id = String(r?.thread?.id ?? '')
+        if (!id) throw new Error('Codex gave no thread id')
+        if (right) opened = { id, runs: model }
+        else await rpc.request('thread/unsubscribe', { threadId: id }).catch(() => {})
+      }
+      if (opened) break
+      if (closed || n >= tries) {
+        opts.log(
+          `${server.company}: ${r ? `the thread runs on ${model}, not on ${opts.model}` : 'the thread is still closing'}: no turn starts`,
+        )
+        throw new Refused(
+          r
+            ? 'This chat did not change to its new model yet. Send your message again.'
+            : 'This chat is not ready yet. Send your message again.',
+          false,
+        )
+      }
+      await sleep(OPEN_TRY_MS)
+    }
+    const { id, runs } = opened
     threadId = id
-    const conversationId = CODEX_PREFIX + id
+    const conversationId = PREFIX[server.company] + id
     // Before anything that waits: Codex has the thread now, and a chat that closes meanwhile reads no init.
-    opts.onConversation?.(conversationId)
-    mapper = new CodexMapper(conversationId)
+    opts.onConversation?.(conversationId, endpoint)
+    mapper = new CodexMapper(conversationId, server.opts.noKey)
     // Before any turn: the proxy refuses a call of a thread it does not know.
-    server.opts.proxy.bindThread(key, id, opts.scope)
+    server.bind(key, id, opts.scope, runs, endpoint)
     server.register(id, generation, {
       notify: (n) => {
         const events = mapper!.apply(n)
         if (n.method === 'turn/completed') dropImages()
-        batches.push(events)
+        // The end of a failed turn waits for what the company says of its key. Nothing of the thread comes after it before the next turn.
+        if (server.opts.explain && events.some((e) => e.type === 'result' && e.result.error)) void explain(events)
+        else batches.push(events)
       },
       ask: (questions, signal) => {
         ask = new AbortController()
@@ -679,25 +833,31 @@ export function codexProcess(server: CodexServer, opts: CodexThreadOptions): Age
       {
         type: 'init',
         conversationId,
-        model: String(r?.model ?? opts.model ?? ''),
+        model: runs ?? '',
         permissionMode: 'default',
         tools: [],
         mcpServers: servers,
       },
     ])
-    return { rpc, key, id }
+    return { rpc, key, id, bind: () => server.bind(key, id, opts.scope, runs, endpoint) }
   }
 
   const ready = (async () => {
-    const { rpc, key, generation } = await server.connection()
+    const connection = await server.connection()
     try {
-      return await openThread(rpc, key, generation)
+      return await openThread(connection)
     } finally {
-      server.opened(generation)
+      server.opened(connection.generation)
     }
   })()
+  let unopened = false
   ready.catch((err: Error) => {
-    opts.log(`codex: the thread did not start: ${modelErrorForLog('codex', server.forLog(err.message))}`)
+    opts.log(`${server.company}: the thread did not start: ${modelErrorForLog(server.company, server.forLog(err.message))}`)
+    // Each message says it (`send`), as for a chat whose provider does not run (`unavailableProcess`).
+    if (err instanceof Refused) {
+      unopened = !err.over
+      return
+    }
     fail(`The Codex agent program did not start: ${err.message}`)
     batches.end()
   })
@@ -705,7 +865,7 @@ export function codexProcess(server: CodexServer, opts: CodexThreadOptions): Age
   return {
     send(turn: UserTurn) {
       void ready
-        .then(async ({ rpc, key, id }) => {
+        .then(async ({ rpc, id, bind }) => {
           if (closed) return
           const input: unknown[] = []
           if (turn.text) input.push({ type: 'text', text: turn.text, text_elements: [] })
@@ -717,7 +877,7 @@ export function codexProcess(server: CodexServer, opts: CodexThreadOptions): Age
             input.push({ type: 'localImage', path })
           }
           // Bound again for each turn: Stop unbinds it, so that no call or card of the stopped turn goes on.
-          server.opts.proxy.bindThread(key, id, opts.scope)
+          bind()
           starting = true
           stopWhenStarted = false
           let answer: any
@@ -736,7 +896,11 @@ export function codexProcess(server: CodexServer, opts: CodexThreadOptions): Age
         })
         .catch((err: Error) => {
           dropImages()
-          fail(`The Codex agent program refused the message: ${err.message}`)
+          if (err instanceof Refused) {
+            fail(err.message, { ownWords: true, chatOver: err.over })
+            // The next message starts a new process, which asks Codex again.
+            if (!err.over) batches.end()
+          } else fail(`The Codex agent program refused the message: ${err.message}`)
         })
     },
     async interrupt() {
@@ -749,9 +913,15 @@ export function codexProcess(server: CodexServer, opts: CodexThreadOptions): Age
     },
     // Plan mode is a Claude Code mode: a Codex chat always works in the default mode.
     async setPermissionMode() {},
+    unopened: () => unopened,
     async mcpServerStatus() {
-      const { rpc, id } = await ready
-      return mcpStatus(rpc, id)
+      try {
+        const { rpc, id } = await ready
+        return await mcpStatus(rpc, id)
+      } catch (err) {
+        if (err instanceof Refused) return []
+        throw err
+      }
     },
     close() {
       if (closed) return
@@ -760,7 +930,7 @@ export function codexProcess(server: CodexServer, opts: CodexThreadOptions): Age
       if (starting) stopWhenStarted = true
       dropImages()
       batches.end()
-      void ready
+      const gone = ready
         .then(async ({ rpc, key, id }) => {
           server.unregister(id)
           server.opts.proxy.unbindThread(key, id)
@@ -770,6 +940,8 @@ export function codexProcess(server: CodexServer, opts: CodexThreadOptions): Age
           await rpc.request('thread/unsubscribe', { threadId: id }).catch(() => {})
         })
         .catch(() => {})
+      const thread = threadId ?? (opts.resume && threadOf(opts.resume.conversationId))
+      if (thread) server.leave(thread, gone)
       if (threadId) server.unregister(threadId)
     },
     [Symbol.asyncIterator]: () => batches[Symbol.asyncIterator](),
@@ -819,7 +991,11 @@ export function unavailableProcess(message: string): AgentProcess {
  * once, at any step; the thread is closed after it.
  */
 export function codexOnce(server: CodexServer, opts: OnceOptions): Promise<string> {
-  const work = onceTurn(server, opts)
+  const work = onceTurn(server, opts).catch(async (err: Error) => {
+    // The same error, with what the company says of its key: `isCodexUnauthorized` still knows it.
+    if (server.opts.explain) err.message = await server.explained(err.message)
+    throw err
+  })
   const { signal } = opts
   if (!signal) return work
   work.catch(() => {})
@@ -837,8 +1013,8 @@ export const NO_ENDPOINT_KEY =
   'Madison has no API key for the chosen OpenAI-compatible endpoint. Type its key in Settings, under Model provider, or in the settings file when the endpoint is set there (docs/user/model-providers.md).'
 
 /** Codex's error text, with its missing-key line (our variable's name) said as what to do. */
-export function plainCodexError(message: string): string {
-  return endpointKeyMissing(message) ? NO_ENDPOINT_KEY : message
+export function plainCodexError(message: string, noKey: string = NO_ENDPOINT_KEY): string {
+  return endpointKeyMissing(message) ? noKey : message
 }
 const endpointKeyMissing = (message: string): boolean => message.includes(`Missing environment variable: \`${OPENAI_KEY_ENV}\``)
 
@@ -880,7 +1056,9 @@ const STOPPED_TURN_GRACE_MS = 10_000
 
 async function onceTurn(server: CodexServer, opts: OnceOptions): Promise<string> {
   const { signal } = opts
-  const { rpc, key, generation } = await server.connection()
+  const { rpc, key, generation, noOwn, endpoint } = await server.connection()
+  // Read once: the gate of the thread is that of the model that it runs on.
+  const { model } = server.opts
   let id = ''
   let turnId = ''
   let bound = false
@@ -896,15 +1074,18 @@ async function onceTurn(server: CodexServer, opts: OnceOptions): Promise<string>
     if (signal?.aborted) throw new Error('stopped')
     const r = await rpc.request('thread/start', {
       cwd: opts.cwd,
-      model: server.opts.model,
+      model,
       baseInstructions: opts.instructions,
       approvalPolicy: 'never',
       sandbox: 'read-only',
       ephemeral: true,
+      ...server.configFor(model, noOwn),
     })
     id = String(r?.thread?.id ?? '')
     if (!id) throw new Error('Codex gave no thread id')
     const threadId = id
+    const { model: runs, right } = server.runs(r, model)
+    if (!right) throw new Error(`Codex runs ${runs}, not ${model}`)
     let answer = ''
     let toolCalls = 0
     // The last error Codex gave up on (`error` with willRetry false), as the chat's mapper keeps it.
@@ -931,7 +1112,7 @@ async function onceTurn(server: CodexServer, opts: OnceOptions): Promise<string>
             const error = turn.error ?? lastError
             reject(
               new CodexTurnError(
-                plainCodexError(String(error?.message ?? `the turn ended ${turn.status ?? 'without an answer'}`)),
+                plainCodexError(String(error?.message ?? `the turn ended ${turn.status ?? 'without an answer'}`), server.opts.noKey),
                 error?.codexErrorInfo,
               ),
             )
@@ -944,7 +1125,7 @@ async function onceTurn(server: CodexServer, opts: OnceOptions): Promise<string>
     })
     done.catch(() => {})
     if (opts.scope) {
-      server.opts.proxy.bindThread(key, threadId, opts.scope)
+      server.bind(key, threadId, opts.scope, runs, endpoint)
       bound = true
     }
     if (signal?.aborted) throw new Error('stopped')
@@ -985,6 +1166,7 @@ export async function checkCodexServers(server: CodexServer, cwd: string): Promi
       approvalPolicy: 'never',
       sandbox: 'read-only',
       ephemeral: true,
+      ...server.configFor(server.opts.model),
     })
     id = String(r?.thread?.id ?? '')
     if (!id) throw new Error('Codex gave no thread id')

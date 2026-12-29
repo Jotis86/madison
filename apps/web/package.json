@@ -12,6 +12,7 @@
     "typecheck": "next typegen && tsc --noEmit"
   },
   "dependencies": {
+    "@madison/chat-tools": "workspace:*",
     "@madison/config": "workspace:*",
     "@madison/core": "workspace:*",
     "@madison/errors": "workspace:*",

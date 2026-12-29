@@ -9,7 +9,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { McpServerConfig } from '@anthropic-ai/claude-agent-sdk'
+import { UNATTENDED_MARK } from '@madison/chat-tools'
+import { isUnattendedTurn } from '../src/agent-actions.ts'
 import { SessionManager } from '../src/agent.ts'
+import { CustomMcp } from '../src/custom-mcp.ts'
 import { LOGIN_NEEDED } from '../src/login.ts'
 import { McpProxy } from '../src/mcp-proxy.ts'
 import { type AcpMcpServer, GEMINI_LOGIN_MESSAGE, GeminiHost } from '../src/runtime/gemini.ts'
@@ -18,7 +21,7 @@ import { FakeAcpAgent, type FakeStep, toolCall, toolDone } from './gemini-fake-a
 
 const settle = () => new Promise((r) => setTimeout(r, 10))
 
-function setup(opts: { apiKey?: string | null } = {}) {
+function setup(opts: { apiKey?: string | null; custom?: string } = {}) {
   const sent: string[] = []
   const fetchFn = (async (url: string, init: RequestInit) => {
     sent.push(`${url} ${String(init.body)}`)
@@ -34,7 +37,7 @@ function setup(opts: { apiKey?: string | null } = {}) {
     command: 'gemini',
     root: join(home, 'gemini'),
     model: 'gemini-fake',
-    servers: ['madison', 'zernio'],
+    servers: opts.custom ? ['madison', 'zernio', `custom-${opts.custom}`] : ['madison', 'zernio'],
     instructions: 'You are Madison.',
     apiKey: () => (opts.apiKey === undefined ? 'fake-gemini-key' : opts.apiKey),
     log: () => {},
@@ -52,6 +55,13 @@ function setup(opts: { apiKey?: string | null } = {}) {
     sessionIdleMs: 60_000,
     maxLiveSessions: 4,
   } as any
+  if (opts.custom) {
+    const custom = new CustomMcp({ isUnattended: (id) => isUnattendedTurn(store, id) })
+    const tool = { name: 'search', remote: 'search', description: '', inputSchema: { type: 'object' }, rule: 'allow' as const }
+    custom.use([{ id: '1', name: opts.custom, url: 'https://docs.example/mcp', headers: {}, ownNetwork: false, tools: [tool] }])
+    proxy.setCustom(custom)
+    cfg.customMcp = custom
+  }
   const workspaces = {
     ensure: () => {
       throw new Error('no worktree in this test')
@@ -197,5 +207,22 @@ test('a Gemini chat: an edit after a resume that failed is refused; it would sta
   assert.equal(t.store.getMessage(t.S, twelve)?.anchor?.sdkSessionId, 'gemini:sess-old')
   assert.throws(() => t.manager.rewind(t.S, twelve), /go back only to the first message/)
   assert.equal(t.store.getSession(t.S)?.sdkSessionId, 'gemini:sess-old')
+  t.manager.shutdown()
+})
+
+test("a person's own MCP server is in a chat, and not in the process of a scheduled run in the same chat", async () => {
+  const t = setup({ custom: 'docs' })
+  const texts = ['hello', `${UNATTENDED_MARK} the daily run`, 'and now I write again']
+  t.agent.prompts = texts.map(() => [{ end: { stopReason: 'end_turn' } }])
+  for (const [n, text] of texts.entries()) {
+    t.store.append(t.S, 'user.message', { messageId: `m${n}`, text, images: [], userEmail: 'a@example.com' })
+    t.manager.submit(t.S, { text, images: [] })
+    await t.until(() => t.events('turn.completed').length === n + 1)
+  }
+  // Each of the three got a session with its own list: opened first, then loaded again.
+  const lists = t.agent.received
+    .filter((m) => m.method === 'session/new' || m.method === 'session/load')
+    .map((m) => (m.params.mcpServers as AcpMcpServer[]).map(({ name }) => name).filter((name) => name.startsWith('custom-')))
+  assert.deepEqual(lists, [['custom-docs'], [], ['custom-docs']])
   t.manager.shutdown()
 })

@@ -85,9 +85,10 @@ export const putBeforeWaiting = (queue: QueuedMessage[], message: QueuedMessage)
 /** A message that could not go out goes back to the front, so the order stays as typed. */
 export const requeue = (queue: QueuedMessage[], message: QueuedMessage) => [message, ...queue.filter((other) => other.id !== message.id)];
 
-/** One line for the queue: the text, or what the message carries when it has only images. */
-export function describeQueued({ text, images }: MessageDraft): string {
-  const pictures = images.length === 1 ? '1 image' : `${images.length} images`;
-  if (!text) return pictures;
-  return images.length > 0 ? `${text} (+ ${pictures})` : text;
+/** One line for the queue: the text, or what the message carries when it has only files. */
+export function describeQueued({ text, images, files }: MessageDraft): string {
+  const count = files?.length || images.length;
+  const added = `${count} ${files?.length ? 'file' : 'image'}${count === 1 ? '' : 's'}`;
+  if (!text) return added;
+  return count > 0 ? `${text} (+ ${added})` : text;
 }

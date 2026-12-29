@@ -414,6 +414,17 @@ describe('the model in Settings of a self-hosted Madison', () => {
     expect(document.querySelector('#provider-key-gemini')).toBeNull();
   });
 
+  it('removes a key of OpenRouter that is still stored while this Madison does not offer it', async () => {
+    show(setupOf(), modelOf('claude', { leftOpenRouterKey: STORED }));
+    expect(await screen.findByRole('group', { name: 'OpenRouter login' })).toBeTruthy();
+    expect(row('OpenRouter login').getByText('Not in use')).toBeTruthy();
+    expect(buttons('OpenRouter login')).toEqual(['Remove saved key']);
+    answer(modelOf('claude'));
+    await userEvent.click(row('OpenRouter login').getByRole('button', { name: 'Remove saved key' }));
+    await waitFor(() => expect(screen.queryByText(/OpenRouter/)).toBeNull());
+    expect(vi.mocked(fetch)).toHaveBeenCalledWith('/api/setup/model/keys/openrouter', expect.objectContaining({ method: 'DELETE' }));
+  });
+
   it('says one time, with a way to try again, that the page could not read the model', async () => {
     show(setupOf(codex(NEEDS_KEY)), null as never);
     expect(await row('OpenAI login').findByRole('button', { name: 'Try again' })).toBeTruthy();

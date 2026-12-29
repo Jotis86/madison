@@ -1,21 +1,17 @@
 'use client';
 
-import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type Ref } from 'react';
-import type { FileUIPart } from 'ai';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react';
+import { CHAT_FILE_TYPES, CHAT_IMAGES_MAX_TOTAL_BYTES, isVideoType } from '@madison/chat-tools';
 import { ListChecks, Mic, Plus } from '@/components/ui/icons';
 import { CalendarClock } from '@/components/ui/icons';
-import { Attachment, AttachmentInfo, AttachmentPreview, AttachmentRemove, Attachments } from '@/components/ai-elements/attachments';
 import {
   PromptInput,
   PromptInputBody,
   PromptInputButton,
   PromptInputFooter,
-  PromptInputHeader,
   PromptInputSubmit,
   PromptInputTools,
   usePromptInputAttachments,
-  type PromptInputMessage,
-  type PromptInputProps,
 } from '@/components/ai-elements/prompt-input';
 import { ErrorMark } from '@/components/ui/marks';
 import { keepDraft, takeDraft } from '@/libs/auth/signed-out';
@@ -24,64 +20,22 @@ import { CatalogMenu } from './CatalogMenu';
 
 /** One line: the full list of what `@` reaches lives in the menu itself and in the routine prompt's help. */
 const COMPOSER_PLACEHOLDER = '/ for skills, @ for products, alerts, assets…';
+import { AttachedFiles } from './AttachedFiles';
 import type { MessageDraft } from './chat-api';
 import { CustomTools } from './CustomTools';
+import { DraftFiles, mustWait } from './draft-files';
+import { picturesToKeep } from './file-copies';
 import { McpStatus } from './McpStatus';
+import { ModelButton, type ModelButtonProps } from './ModelButton';
 import { TokenField, typedAfter, type TokenFieldProps } from './TokenField';
 import type { McpServer } from './transcript';
 import { useCatalogMenu } from './use-catalog-menu';
 import { useDictation } from './use-dictation';
 
-const ACCEPTED = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
-const MAX_IMAGES = 5;
-// The server refuses more; checked here first so the message is not uploaded only to be turned away.
-const MAX_TOTAL_BYTES = 4 * 1024 * 1024;
-
-const REFUSALS: Record<Parameters<NonNullable<PromptInputProps['onError']>>[0]['code'], string> = {
-  accept: 'Madison reads images only: PNG, JPEG, GIF or WebP',
-  max_files: `A message takes at most ${MAX_IMAGES} images`,
-  max_file_size: 'The images of one message can total at most 4 MB',
-};
-
-async function toFile(part: FileUIPart): Promise<File> {
-  const blob = await (await fetch(part.url)).blob();
-  return new File([blob], part.filename ?? 'image', { type: part.mediaType });
-}
-
-function tooLarge(images: File[]): string | null {
-  const total = images.reduce((sum, image) => sum + image.size, 0);
-  return total > MAX_TOTAL_BYTES ? `${REFUSALS.max_file_size}; these come to ${(total / (1024 * 1024)).toFixed(1)} MB` : null;
-}
-
-interface DraftImages {
-  restore: (images: File[]) => void;
-}
-
-function AttachedAssets({ onRemoved, ref }: { onRemoved: () => void; ref: Ref<DraftImages> }) {
-  const { files, add, remove } = usePromptInputAttachments();
-  useImperativeHandle(ref, () => ({ restore: add }), [add]);
-  if (files.length === 0) return null;
-  return (
-    <PromptInputHeader>
-      <Attachments variant="inline" role="group" aria-label="Assets">
-        {files.map((file) => (
-          <Attachment
-            key={file.id}
-            data={file}
-            onRemove={() => {
-              remove(file.id);
-              onRemoved();
-            }}
-          >
-            <AttachmentPreview />
-            <AttachmentInfo className="max-w-[14rem]" />
-            <AttachmentRemove label={`Remove ${file.filename}`} />
-          </Attachment>
-        ))}
-      </Attachments>
-    </PromptInputHeader>
-  );
-}
+/** The ends of the names too: not each browser knows the type of a MOV file. */
+const ACCEPTED = [...Object.keys(CHAT_FILE_TYPES), '.mp4', '.mov'].join(',');
+const TOO_LARGE = 'These pictures are too large to send together. Remove some of them.';
+const NO_FILES: ReturnType<DraftFiles['read']> = [];
 
 function AddAssetsButton() {
   const { openFileDialog } = usePromptInputAttachments();
@@ -93,7 +47,7 @@ function AddAssetsButton() {
 }
 
 /** PromptInput has no field of its own, so its keys live here: Enter sends unless Shift is held, and Backspace in an empty draft takes the last asset off. */
-function DraftField({ onKeyDown, ...field }: TokenFieldProps) {
+function DraftField({ onKeyDown, onRemoveLast, ...field }: TokenFieldProps & { onRemoveLast: (() => void) | null }) {
   const attachments = usePromptInputAttachments();
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     onKeyDown?.(event);
@@ -103,10 +57,9 @@ function DraftField({ onKeyDown, ...field }: TokenFieldProps) {
       const form = event.currentTarget.closest('form');
       if (!form?.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled) form?.requestSubmit();
     }
-    const lastAsset = attachments.files.at(-1);
-    if (event.key === 'Backspace' && field.value === '' && lastAsset) {
+    if (event.key === 'Backspace' && field.value === '' && onRemoveLast) {
       event.preventDefault();
-      attachments.remove(lastAsset.id);
+      onRemoveLast();
     }
   };
   return (
@@ -123,26 +76,30 @@ function DraftField({ onKeyDown, ...field }: TokenFieldProps) {
 function SendOrInterrupt({
   busy,
   sending,
-  hasText,
+  hasDraft,
+  waits,
+  preparing,
   onInterrupt,
 }: {
   busy: boolean;
   sending: boolean;
-  hasText: boolean;
+  hasDraft: boolean;
+  /** A file is not at Zernio yet. */
+  waits: boolean;
+  /** Its pictures get smaller. */
+  preparing: boolean;
   onInterrupt: () => void;
 }) {
-  const { files } = usePromptInputAttachments();
-  const hasDraft = hasText || files.length > 0;
   const stop = (
     <PromptInputSubmit status="streaming" onStop={onInterrupt} aria-label="Interrupt Madison" variant="outline" className="rounded-full" />
   );
   if (busy && !hasDraft) return stop;
   const submit = (
     <PromptInputSubmit
-      status={sending && !hasDraft ? 'submitted' : undefined}
+      status={preparing || (sending && !hasDraft) ? 'submitted' : undefined}
       aria-label={busy ? 'Queue message' : 'Send'}
       className="rounded-full"
-      disabled={!hasDraft}
+      disabled={!hasDraft || waits || preparing}
     />
   );
   if (!busy) return submit;
@@ -154,15 +111,8 @@ function SendOrInterrupt({
   );
 }
 
-/** `claude-opus-5-5` reads as `Opus 5.5`; an id of another shape is shown as it is. */
-function describeModel(model: string): string {
-  const match = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(model);
-  if (!match) return model;
-  const [, family, major, minor] = match;
-  return `${family[0].toUpperCase()}${family.slice(1)} ${minor ? `${major}.${minor}` : major}`;
-}
-
 export function Composer({
+  chatId = null,
   busy,
   planMode,
   model,
@@ -175,10 +125,12 @@ export function Composer({
   onInterrupt,
   onFollowUp,
 }: {
+  /** The chat that is open; null for a new one. */
+  chatId?: string | null;
   /** Madison is working: the interrupt shows, and a message sent now is queued. */
   busy: boolean;
-  /** The model answering this conversation, once the service has said. */
-  model: string | null;
+  /** The model button: what this chat, or a new one, runs on. */
+  model: ModelButtonProps;
   mcpServers: McpServer[];
   /** Madison's own tools, by their own names. */
   customTools: string[];
@@ -198,7 +150,9 @@ export function Composer({
   const [text, setText] = useState('');
   const [assetError, setAssetError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
-  const draftImages = useRef<DraftImages>(null);
+  const [draftFiles] = useState(() => new DraftFiles());
+  const files = useSyncExternalStore(draftFiles.subscribe, draftFiles.read, () => NO_FILES);
+  useEffect(() => () => draftFiles.stop(), [draftFiles]);
   const dictation = useDictation((phrase) => setText((current) => (current ? `${current} ${phrase}` : phrase)));
   const catalog = useCatalogMenu({ value: text, onValueChange: setText });
   const [seeded, setSeeded] = useState<string | null>(null);
@@ -244,21 +198,39 @@ export function Composer({
    * finishes: the message leaves the box on the click, and a send that fails puts it back, before what was typed since.
    */
   const refusedText = useRef<string | null>(null);
-  const submit = async ({ files }: PromptInputMessage) => {
-    if (!text.trim() && files.length === 0) throw new Error('Nothing to send');
-    const images = await Promise.all(files.map(toFile));
-    const refusal = tooLarge(images);
-    setAssetError(refusal);
-    if (refusal) throw new Error(refusal);
-    const message = text.trim();
+  const makingRoom = useRef(false);
+  const [preparing, setPreparing] = useState(false);
+  const openChat = useRef(chatId);
+  useEffect(() => {
+    openChat.current = chatId;
+  }, [chatId]);
+  const submit = async () => {
+    if (makingRoom.current || (!text.trim() && files.length === 0) || mustWait(files)) throw new Error('Nothing to send');
+    const stills = files.flatMap(({ still }) => still ?? []);
+    const pictures = files.filter(({ type }) => !isVideoType(type)).map(({ file }) => file);
+    // Large pictures get smaller first. Until then the message stays in the box: in the thread and the queue nobody would see it.
+    makingRoom.current = true;
+    setPreparing(true);
+    const images = await picturesToKeep(
+      pictures,
+      CHAT_IMAGES_MAX_TOTAL_BYTES - stills.reduce((total, { size }) => total + size, 0),
+    ).finally(() => {
+      makingRoom.current = false;
+      setPreparing(false);
+    });
+    setAssetError(images ? null : TOO_LARGE);
+    // With another chat open or other files by now, the person presses Send again.
+    if (!images || openChat.current !== chatId || draftFiles.read() !== files) return;
+    const message = unsent.current.trim();
     setSending(true);
     setText('');
-    void onSend({ text: message, images }).then((accepted) => {
+    draftFiles.take(files);
+    void onSend({ text: message, images, ...(files.length > 0 ? { files, stills } : {}) }).then((accepted) => {
       setSending(false);
       if (accepted) return;
       refusedText.current = message;
       setText((current) => (current ? typedAfter(message, current) : message));
-      if (images.length > 0) draftImages.current?.restore(images);
+      draftFiles.restore(files);
     });
   };
 
@@ -281,20 +253,26 @@ export function Composer({
         </p>
       ) : null}
       <CatalogMenu menu={catalog.menu}>
-        <PromptInput
-          accept={ACCEPTED.join(',')}
-          multiple
-          maxFiles={MAX_IMAGES}
-          maxFileSize={MAX_TOTAL_BYTES}
-          onError={({ code }) => setAssetError(REFUSALS[code])}
-          onSubmit={submit}
-        >
-          <AttachedAssets ref={draftImages} onRemoved={() => setAssetError(null)} />
+        <PromptInput accept={ACCEPTED} multiple onFiles={(added) => setAssetError(draftFiles.add(added))} onSubmit={submit}>
+          <AttachedFiles
+            files={files}
+            onRemove={(id) => {
+              draftFiles.remove(id);
+              setAssetError(null);
+            }}
+            onRetry={(id) => draftFiles.retry(id)}
+          />
           <PromptInputBody>
-            <DraftField {...catalog.field} value={text} placeholder={COMPOSER_PLACEHOLDER} aria-label="Message Madison" />
+            <DraftField
+              {...catalog.field}
+              value={text}
+              placeholder={COMPOSER_PLACEHOLDER}
+              aria-label="Message Madison"
+              onRemoveLast={files.length > 0 ? () => draftFiles.remove(files.at(-1)!.id) : null}
+            />
           </PromptInputBody>
           {/* The row looks at its own width, not at the window's: a column beside it makes it narrow too. `max-[40rem]`: icons with no words.
-              A part more than fits goes to a second line, and never under the send button. */}
+              A part more than fits goes to a second line, and never under the send button: on a phone, the model and the MCP servers. */}
           <PromptInputFooter className="@container">
             <PromptInputTools className="flex-wrap">
               <AddAssetsButton />
@@ -317,11 +295,7 @@ export function Composer({
                 </PromptInputButton>
               ) : null}
               <CustomTools tools={customTools} />
-              {model ? (
-                <span className="whitespace-nowrap px-2 text-xs text-muted-foreground @max-[40rem]:hidden" title={model}>
-                  {describeModel(model)}
-                </span>
-              ) : null}
+              <ModelButton {...model} />
               <McpStatus servers={mcpServers} />
             </PromptInputTools>
             <PromptInputTools className="shrink-0">
@@ -339,7 +313,14 @@ export function Composer({
                   <Mic className="size-4" />
                 </PromptInputButton>
               ) : null}
-              <SendOrInterrupt busy={busy} sending={sending} hasText={text.trim().length > 0} onInterrupt={onInterrupt} />
+              <SendOrInterrupt
+                busy={busy}
+                sending={sending}
+                hasDraft={text.trim().length > 0 || files.length > 0}
+                waits={mustWait(files)}
+                preparing={preparing}
+                onInterrupt={onInterrupt}
+              />
             </PromptInputTools>
           </PromptInputFooter>
         </PromptInput>

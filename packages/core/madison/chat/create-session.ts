@@ -6,6 +6,7 @@ import { PgLimitsRepository } from '../../limits/pg';
 import { effectiveCaps, readCaps } from '../../limits/policy';
 import { momentText } from '../../limits/retry-time';
 import { cloudMode } from '../install-mode';
+import type { ChatModelChoice } from '../providers/chat-models';
 import { countNewChatSessions, deleteChatSession, insertChatSession } from '../repositories/chat.repository';
 import { requireModel } from '../services/require-model';
 import { agentBackend } from './agent-backend';
@@ -38,32 +39,34 @@ export async function createChatSession({
   workspaceId,
   userEmail,
   permissionMode,
-  model,
+  choice,
   title,
   routine,
 }: {
   workspaceId: string;
   userEmail: string;
   permissionMode: ChatSession['permissionMode'];
-  model?: string;
+  /** The provider and the model that the person chose for this chat (`requireNewChatModel` checked it); without it, the workspace's. */
+  choice?: ChatModelChoice;
   /** Given, the first message does not name the chat; a routine names its chat after itself. */
   title?: string;
   /** The routine whose run opens the chat. */
   routine?: { id: string; name: string };
 }): Promise<ChatSession> {
-  await requireModel({ workspaceId });
+  // A choice is only of a provider that is connected.
+  if (!choice) await requireModel({ workspaceId });
   if (cloudMode()) await requireRoomForChat(workspaceId);
   const db = getDb();
   const row = await insertChatSession(db, {
     workspaceId,
     userEmail,
     permissionMode,
-    model: model ?? null,
+    model: choice?.model ?? null,
     title: title ?? null,
     routineId: routine?.id ?? null,
   });
   try {
-    await agentBackend().createSession({ id: row.id, userEmail, permissionMode, model });
+    await agentBackend().createSession({ id: row.id, userEmail, permissionMode, choice });
   } catch (error) {
     await deleteChatSession(db, { workspaceId, sessionId: row.id });
     throw error;

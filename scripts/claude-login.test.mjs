@@ -364,11 +364,12 @@ test('an .env that is a link stays a link, and its file is changed', (t) => {
 const written = (c, name) => new RegExp(`^${name}='(.*)'$`, 'm').exec(c.dotenv())?.[1] ?? null;
 const command = (c) => written(c, 'MADISON_LOGIN_COMMAND');
 const update = (c) => written(c, 'MADISON_UPDATE_COMMAND');
-/** Makes the folder a clone: on this branch, or on no branch, as after a clone of a tag. */
-function clone(c, branch = null) {
+/** Makes the folder a clone of this address: on this branch, or on no branch, as after a clone of a tag. */
+function clone(c, branch = null, from = 'https://github.com/zernio-dev/madison') {
   const git = (...args) =>
     execFileSync('git', ['-C', c.dir, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], { env: c.options.env });
   git('init', '-q', '-b', branch ?? 'main');
+  if (from) git('remote', 'add', 'origin', from);
   if (branch) return;
   git('commit', '-q', '--allow-empty', '-m', 'A release');
   git('checkout', '-q', '--detach');
@@ -415,8 +416,7 @@ test('setup writes the command of the update that fits how the folder was made',
   // A clone. The folder of the test has a space.
   clone(c);
   setup();
-  const steps = `cd "${c.dir}" && scripts/backup && git describe --tags --always && git fetch --tags && git checkout {version} && scripts/setup`;
-  assert.equal(update(c), steps);
+  assert.equal(update(c), `cd "${c.dir}" && scripts/update`);
   const before = c.dotenv();
   setup();
   assert.equal(c.dotenv(), before, 'a second run changes nothing');
@@ -489,7 +489,7 @@ test('a folder with ; & | ( ) or * in its name stays one word of the command', (
   const c = install(t, { env: null, folder: 'a; touch x & (b) | * ~' });
   clone(c);
   assert.equal(c.run(null, ['--yes', '--no-start']).status, 0);
-  const [cd] = update(c).split(' && scripts/backup');
+  const [cd] = update(c).split(' && scripts/update');
   assert.equal(
     spawnSync('sh', ['-c', `${cd} && pwd`], {
       ...c.options,
@@ -500,24 +500,41 @@ test('a folder with ; & | ( ) or * in its name stays one word of the command', (
   );
 });
 
-test('a clone on main gets its new version with git pull; any other branch, or a .git that git cannot read, gives no command', (t) => {
-  const commandOf = (make) => {
-    const c = install(t, { env: null });
-    make(c);
+test('a clone of the public repository on main has the command of a clone; what setup does not know gives none, and the page shows the guide', (t) => {
+  const c = install(t, { env: null });
+  const commandOf = (...how) => {
+    rmSync(join(c.dir, '.git'), { recursive: true, force: true });
+    if (how.length > 0) clone(c, ...how);
+    else mkdirSync(join(c.dir, '.git'));
     const { status, said } = c.run(null, ['--yes', '--no-start']);
     assert.equal(status, 0, said);
+    assert.ok(!`${said}${c.dotenv()}`.includes('a-made-up-token'), 'the address of the remote is not shown');
     return update(c)?.replace(c.dir, 'F') ?? null;
   };
-  assert.equal(
-    commandOf((c) => clone(c, 'main')),
-    'cd "F" && scripts/backup && git describe --tags --always && git pull && scripts/setup',
-  );
-  assert.equal(
-    commandOf((c) => clone(c, 'mine')),
-    null,
-  );
-  assert.equal(
-    commandOf((c) => mkdirSync(join(c.dir, '.git'))),
-    null,
-  );
+  const short = 'cd "F" && scripts/update';
+  assert.equal(commandOf('main'), short);
+  for (const from of [
+    'https://github.com/zernio-dev/madison.git',
+    'https://github.com/Zernio-dev/Madison/',
+    'https://person:a-made-up-token@github.com/zernio-dev/madison.git',
+    'git@github.com:zernio-dev/madison.git',
+    'ssh://git@github.com/zernio-dev/madison',
+  ])
+    assert.equal(commandOf('main', from), short, from);
+  assert.equal(commandOf('mine'), null, 'another branch');
+  assert.equal(commandOf(), null, 'a .git that git cannot read');
+  assert.equal(commandOf('main', null), null, 'a clone with no remote');
+
+  // Another repository, or a file: the page says nothing of the public releases.
+  for (const from of [
+    'https://person:a-made-up-token@github.com/zernio-dev/madison-other.git',
+    'git@github.com:a-person/madison.git',
+    'https://example.com/not-zernio-dev/madison',
+    '/srv/madison.bundle',
+  ])
+    assert.equal(commandOf('main', from), 'none', from);
+  // A copy of a person that knows the public repository too.
+  execFileSync('git', ['-C', c.dir, 'remote', 'add', 'upstream', 'https://github.com/zernio-dev/madison'], { env: c.options.env });
+  assert.equal(c.run(null, ['--yes', '--no-start']).status, 0);
+  assert.equal(update(c)?.replace(c.dir, 'F'), short);
 });

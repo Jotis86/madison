@@ -138,9 +138,9 @@ export async function agentFetch(
 
 type AgentRequest = Pick<Parameters<typeof agentFetch>[1], 'path' | 'method' | 'body'>;
 
-/** A short title for a chat, from its first message. madison-agentd writes it, with the same Claude login as the chats. */
-export function agentTitleRequest({ text }: { text: string }): AgentRequest {
-  return { path: '/titles', method: 'POST', body: { text } };
+/** A short title for a chat, from its first message. madison-agentd writes it on the provider of that chat. */
+export function agentTitleRequest({ text, sessionId }: { text: string; sessionId: string }): AgentRequest {
+  return { path: '/titles', method: 'POST', body: { text, sessionId } };
 }
 
 /**
@@ -164,7 +164,8 @@ export function agentSessionRequest(session: {
   id: string;
   userEmail: string;
   permissionMode: 'default' | 'plan';
-  model?: string;
+  provider?: 'claude' | 'codex' | 'gemini' | 'openrouter';
+  model?: string | null;
   app?: string;
 }): AgentRequest {
   return { path: '/sessions', method: 'POST', body: session };
@@ -180,6 +181,10 @@ export function agentMessageRequest({
   text: string;
   /** `data` is base64 with no `data:` prefix. */
   images: Array<{ data: string; mediaType: string }>;
+  /** The files that the person added, their list as the agent reads it, and the stills of its videos. */
+  files?: object[];
+  filesNote?: string;
+  stills?: Array<{ data: string; mediaType: string }>;
   /** What the app tells the agent with this message; the chat does not show it. */
   note?: string;
   userEmail: string;

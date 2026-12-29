@@ -428,10 +428,13 @@ test('a Zernio write outside ads: a card when staff are in the chat, refused in 
 test('the Allow on a card, and nothing else, lets the MCP proxy run that Zernio write', async () => {
   const { store } = fixture()
   const approved: unknown[] = []
+  let server = ''
   const cfg = {
     agentCwd: '/nonexistent',
     mcp: { servers: {} },
     mcpProxy: { approve: (...args: unknown[]) => approved.push(args) },
+    // The person's own servers can change while the card waits.
+    customMcp: { serverOf: () => server },
   } as unknown as Config
   const manager = new SessionManager(store, cfg, () => {})
   const inner = manager as unknown as { live: Map<string, unknown>; canUseTool: (...args: unknown[]) => Promise<{ behavior: string }> }
@@ -439,7 +442,9 @@ test('the Allow on a card, and nothing else, lets the MCP proxy run that Zernio 
   const input = { operation_id: 'createPost', arguments: { body: { content: 'Hi' } } }
   say(store, 'Publish that post')
   for (const decision of ['deny', 'allow'] as const) {
+    server = 'at the card'
     const answer = inner.canUseTool(SESSION, 'mcp__zernio__call_operation', input, `toolu_${decision}`, new AbortController().signal)
+    server = 'after it'
     const card = store.lastEvent(SESSION, 'request.opened')!.payload as {
       requestId: string
       kind: string
@@ -451,7 +456,7 @@ test('the Allow on a card, and nothing else, lets the MCP proxy run that Zernio 
     assert.equal(card.actsFor, 'mia@example.com')
     assert.ok(manager.reply(card.requestId, { kind: 'permission', decision } as never))
     assert.equal((await answer).behavior, decision)
-    assert.deepEqual(approved, decision === 'allow' ? [[SESSION, 'mcp__zernio__call_operation', input]] : [])
+    assert.deepEqual(approved, decision === 'allow' ? [[SESSION, 'mcp__zernio__call_operation', input, 'at the card']] : [])
   }
 })
 

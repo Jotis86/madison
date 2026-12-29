@@ -32,6 +32,7 @@ function setup(opts: { proxy?: boolean; env?: NodeJS.ProcessEnv } = {}) {
   const host = {
     useCodex: (c: unknown) => calls.push(`codex ${c ? 'on' : 'off'}`),
     useGemini: (g: unknown) => calls.push(`gemini ${g ? 'on' : 'off'}`),
+    useOpenRouter: (o: unknown) => calls.push(`openrouter ${o ? 'on' : 'off'}`),
     setNewRuntime: (p: Provider) => calls.push(`new ${p}`),
     renewProcesses: () => calls.push('renew'),
   }

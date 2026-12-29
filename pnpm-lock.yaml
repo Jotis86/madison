@@ -367,6 +367,9 @@ importers:
 
   apps/web:
     dependencies:
+      '@madison/chat-tools':
+        specifier: workspace:*
+        version: link:../../packages/chat-tools
       '@madison/config':
         specifier: workspace:*
         version: link:../../packages/config

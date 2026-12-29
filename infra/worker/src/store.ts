@@ -44,6 +44,10 @@ const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS chat_image_bytes (chat_id TEXT PRIMARY KEY, bytes INTEGER NOT NULL)',
   // The chats in plan mode. A chat can be here before its first message.
   'CREATE TABLE IF NOT EXISTS plan_chats (chat_id TEXT PRIMARY KEY)',
+  // The chats with a provider and a model of their own (`model` null: the provider's default). A chat can be here before its first message.
+  // `turn`: what its last message ran on, for the runs that go on from a card: `workspace` (the workspace's model) or `own`, then `turn_model`.
+  `CREATE TABLE IF NOT EXISTS chat_models (chat_id TEXT PRIMARY KEY, provider TEXT NOT NULL, model TEXT, turn TEXT NOT NULL DEFAULT 'workspace',
+     turn_model TEXT)`,
   // The chats whose message waits for a sandbox, the lowest `ord` first. `seq`: the event of that message. `counted`: the limiter counted
   // its turn already. `shown`: the place in the line that the chat was told.
   `CREATE TABLE IF NOT EXISTS line (chat_id TEXT PRIMARY KEY, ord INTEGER NOT NULL, seq INTEGER NOT NULL, counted INTEGER NOT NULL DEFAULT 0,
@@ -488,6 +492,41 @@ export class Store {
     this.sql.exec(on ? 'INSERT OR IGNORE INTO plan_chats (chat_id) VALUES (?)' : 'DELETE FROM plan_chats WHERE chat_id = ?', chatId);
   }
 
+  /** The provider and the model that a person chose for this chat; null when it follows the workspace. Not of another provider than it runs on. */
+  chatModel(chatId: string): { provider: Provider; model: string | null } | null {
+    const row = this.sql
+      .exec(
+        `SELECT m.provider, m.model FROM chat_models m LEFT JOIN chats c ON c.id = m.chat_id
+         WHERE m.chat_id = ? AND (c.provider IS NULL OR c.provider = m.provider)`,
+        chatId,
+      )
+      .toArray()[0];
+    return row ? { provider: s(row.provider) as Provider, model: row.model === null ? null : s(row.model) } : null;
+  }
+  setChatModel(chatId: string, provider: Provider, model: string | null): void {
+    this.sql.exec(
+      `INSERT INTO chat_models (chat_id, provider, model) VALUES (?, ?, ?)
+       ON CONFLICT (chat_id) DO UPDATE SET provider = excluded.provider, model = excluded.model`,
+      chatId,
+      provider,
+      model,
+    );
+  }
+  /** The chat follows the workspace again. It keeps the provider that it started on. */
+  dropChatModel(chatId: string): void {
+    this.sql.exec('DELETE FROM chat_models WHERE chat_id = ?', chatId);
+  }
+  /**
+   * The model that a run of this chat has: null when it is the workspace's. A new message takes the choice of now, and a run that goes on from
+   * a card keeps the one of its message.
+   */
+  turnModel(chatId: string, newMessage: boolean): { model: string | null } | null {
+    const own = newMessage ? this.chatModel(chatId) : null;
+    if (own) this.sql.exec("UPDATE chat_models SET turn = 'own', turn_model = ? WHERE chat_id = ?", own.model, chatId);
+    const row = this.sql.exec("SELECT turn_model FROM chat_models WHERE chat_id = ? AND turn = 'own'", chatId).toArray()[0];
+    return row ? { model: row.turn_model === null ? null : s(row.turn_model) } : null;
+  }
+
   /**
    * Everything this object keeps of a chat goes: its events, its cards, its Allows and its staged changes. The copy of its HOME goes on the
    * list of what to remove in the same step, with the other copies of this chat that the storage has (`copies`).
@@ -502,6 +541,7 @@ export class Store {
     this.sql.exec('DELETE FROM decided_ad_changes WHERE change_id NOT IN (SELECT change_id FROM ad_changes)');
     this.sql.exec('DELETE FROM ad_change_sources WHERE change_id NOT IN (SELECT change_id FROM ad_changes)');
     this.setPlanMode(chatId, false);
+    this.dropChatModel(chatId);
     this.sql.exec('DELETE FROM chat_image_bytes WHERE chat_id = ?', chatId);
     this.sql.exec('DELETE FROM events WHERE chat_id = ?', chatId);
     this.sql.exec('DELETE FROM chats WHERE id = ?', chatId);

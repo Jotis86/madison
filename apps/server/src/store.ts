@@ -43,6 +43,11 @@ CREATE TABLE IF NOT EXISTS requests (
   open INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS requests_open ON requests (session_id, open);
+CREATE TABLE IF NOT EXISTS custom_answers (
+  session_id TEXT NOT NULL,
+  server TEXT NOT NULL,
+  PRIMARY KEY (session_id, server)
+);
 CREATE TABLE IF NOT EXISTS jobs (
   id TEXT PRIMARY KEY,
   kind TEXT NOT NULL,
@@ -74,6 +79,7 @@ const toSession = (r: Row): Session => ({
   sdkSessionId: r.sdk_session_id ?? null,
   userEmail: r.user_email,
   permissionMode: r.permission_mode,
+  provider: r.provider ?? null,
   model: r.model ?? null,
   status: r.status,
   lastSeq: r.last_seq,
@@ -138,6 +144,8 @@ export class Store {
     add('sessions', 'chain_uuid', 'TEXT')
     add('sessions', 'resume_at', 'TEXT')
     add('sessions', 'compacted_seq', 'INTEGER NOT NULL DEFAULT 0')
+    // The host of OpenRouter where the conversation ran, while that was a custom endpoint of Codex (`openRouterHostOf`).
+    add('conversations', 'openrouter_host', 'TEXT')
     add('sessions', 'undo_known', 'INTEGER NOT NULL DEFAULT 0')
     add('sessions', 'undo_sdk_session', 'TEXT')
     add('sessions', 'undo_chain_sdk_session', 'TEXT')
@@ -145,6 +153,8 @@ export class Store {
     add('messages', 'anchor_known', 'INTEGER NOT NULL DEFAULT 0')
     add('messages', 'anchor_sdk_session', 'TEXT')
     add('messages', 'anchor_uuid', 'TEXT')
+    // The provider that a person chose for the chat (POST /sessions/:id/model). Chats from before have none.
+    add('sessions', 'provider', 'TEXT')
     // When the chat was deleted, so the purge knows when its 30 days are over. Sessions closed before the column existed
     // count from the first start that has it, so no deleted chat loses its days at the deploy.
     const hadClosedAt = (this.db.prepare('PRAGMA table_info(sessions)').all() as Row[]).some((row) => row.name === 'closed_at')
@@ -166,16 +176,17 @@ export class Store {
     id: string
     userEmail: string
     permissionMode: PermissionMode
+    provider?: Session['provider']
     model: string | null
     callbackApp?: string | null
   }): Session {
     const ts = this.ts()
     this.db
       .prepare(
-        `INSERT INTO sessions (id, user_email, permission_mode, model, status, created_at, updated_at, callback_app)
-         VALUES (?, ?, ?, ?, 'idle', ?, ?, ?)`,
+        `INSERT INTO sessions (id, user_email, permission_mode, provider, model, status, created_at, updated_at, callback_app)
+         VALUES (?, ?, ?, ?, ?, 'idle', ?, ?, ?)`,
       )
-      .run(input.id, input.userEmail, input.permissionMode, input.model, ts, ts, input.callbackApp ?? null)
+      .run(input.id, input.userEmail, input.permissionMode, input.provider ?? null, input.model, ts, ts, input.callbackApp ?? null)
     return this.getSession(input.id)!
   }
 
@@ -194,7 +205,13 @@ export class Store {
 
   updateSession(
     id: string,
-    patch: Partial<{ sdkSessionId: string | null; permissionMode: PermissionMode; status: SessionStatus; model: string | null }>,
+    patch: Partial<{
+      sdkSessionId: string | null
+      permissionMode: PermissionMode
+      status: SessionStatus
+      provider: Session['provider']
+      model: string | null
+    }>,
   ): void {
     const sets: string[] = []
     const vals: (string | null)[] = []
@@ -214,6 +231,10 @@ export class Store {
     if (patch.status) {
       sets.push('closed_at = ?')
       vals.push(patch.status === 'closed' ? this.ts() : null)
+    }
+    if ('provider' in patch) {
+      sets.push('provider = ?')
+      vals.push(patch.provider ?? null)
     }
     if ('model' in patch) {
       sets.push('model = ?')
@@ -236,9 +257,13 @@ export class Store {
    * Keeps the id of a conversation that Codex or Gemini has just made for the chat, also when the chat closed meanwhile and never reads
    * from it: its files are there. False when the chat is gone.
    */
-  addConversation(id: string, conversation: string): boolean {
+  addConversation(id: string, conversation: string, openRouterHost: string | null = null): boolean {
     if (!this.getSession(id)) return false
     this.db.prepare('INSERT OR IGNORE INTO conversations (session_id, conversation) VALUES (?, ?)').run(id, conversation)
+    if (openRouterHost !== null)
+      this.db
+        .prepare('UPDATE conversations SET openrouter_host = ? WHERE session_id = ? AND conversation = ?')
+        .run(openRouterHost, id, conversation)
     return true
   }
 
@@ -263,11 +288,42 @@ export class Store {
     return [...new Set(rows.flatMap(({ conversation }) => (typeof conversation === 'string' && conversation ? [conversation] : [])))]
   }
 
+  /** The host of OpenRouter where the conversation ran while that was a custom endpoint of Codex, or null. */
+  openRouterHostOf(conversation: string): string | null {
+    const row = this.db
+      .prepare('SELECT openrouter_host AS host FROM conversations WHERE conversation = ? AND openrouter_host IS NOT NULL')
+      .get(conversation)
+    return typeof row?.host === 'string' ? row.host : null
+  }
+
+  /**
+   * Once for a database, at the first start with OpenRouter as a provider: marks the chats that ran there as a custom endpoint before the store
+   * kept that (`addConversation`). They are those whose last model has a company in its name (`z-ai/glm-5.4`). `host`: where they ran; null
+   * while another custom endpoint is in use, so such a model is one of that endpoint, and its chats go on there.
+   */
+  settleOldEndpoint(host: string | null): void {
+    if (this.db.prepare('PRAGMA user_version').get()?.user_version !== 0) return
+    if (host !== null) this.markOpenRouterChats(host)
+    this.db.exec('PRAGMA user_version = 1')
+  }
+
+  private markOpenRouterChats(host: string): void {
+    const chats = this.db
+      .prepare(
+        `SELECT session_id AS id, json_extract(payload, '$.model') AS model, MAX(seq) FROM events WHERE type = 'session.init' GROUP BY session_id`,
+      )
+      .all() as { id: string; model: string | null }[]
+    for (const { id, model } of chats)
+      if (model?.includes('/'))
+        for (const conversation of this.conversationsOf(id))
+          if (conversation.startsWith('codex:')) this.addConversation(id, conversation, host)
+  }
+
   /** Deletes the session and everything stored for it: its event log, its messages and its requests. */
   deleteSession(id: string): void {
     this.db.exec('BEGIN IMMEDIATE')
     try {
-      for (const table of ['events', 'messages', 'conversations', 'requests'])
+      for (const table of ['events', 'messages', 'conversations', 'requests', 'custom_answers'])
         this.db.prepare(`DELETE FROM ${table} WHERE session_id = ?`).run(id)
       this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id)
       this.db.exec('COMMIT')
@@ -374,6 +430,18 @@ export class Store {
       )
       .get(sessionId, card ? Number(card.seq) : Number.MAX_SAFE_INTEGER)
     return row ? { seq: Number(row.seq), person: typeof row.person === 'string' && row.person ? row.person : null } : null
+  }
+
+  /** The person's own MCP servers whose answers this chat has (custom-mcp.ts). */
+  customAnswers(sessionId: string): string[] {
+    return this.db
+      .prepare('SELECT server FROM custom_answers WHERE session_id = ?')
+      .all(sessionId)
+      .map((row) => String(row.server))
+  }
+
+  addCustomAnswer(sessionId: string, server: string): void {
+    this.db.prepare('INSERT OR IGNORE INTO custom_answers (session_id, server) VALUES (?, ?)').run(sessionId, server)
   }
 
   eventsAfter(sessionId: string, after: number, limit = 500): PersistedEvent[] {

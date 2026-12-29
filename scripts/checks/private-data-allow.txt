@@ -42,5 +42,7 @@ packages/core/madison/cloud/disposable-domains.json | vercel | disposable email 
 apps/server/test/web-fetch.test.ts | 93.184.215.14 | a public address that the fake DNS answers: web_fetch lets it through, on purpose
 apps/server/test/web-fetch.test.ts | 172.32.0.1 | a public address next to the private range 172.16 to 172.31: the test says it is public, on purpose
 apps/server/test/web-fetch.test.ts | 100.128.0.1 | a public address next to the shared range 100.64 to 100.127: the test says it is public, on purpose
+apps/server/src/custom-mcp-address.ts | 168.63.129.16 | the address of Azure's own service inside each of its machines, the same for everyone: Madison refuses to connect to it, on purpose
+apps/server/test/custom-mcp-client.test.ts | 168.63.129.16 | the same address of Azure: the test says that it is refused, on purpose
 infra/worker/test/fakes.ts | 93.184.215.14 | a public address that the fake DNS answers: web_fetch lets it through, on purpose
 .github/fake-internet/server.mjs | 93.184.215.14 | a public address that the fake DNS answers: web_fetch lets it through, on purpose

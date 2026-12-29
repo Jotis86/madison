@@ -1,5 +1,6 @@
 import { Ajv, type ValidateFunction } from 'ajv'
 import { JOB_KINDS } from '@madison/jobs'
+import { MAX_IMAGES_PER_MESSAGE } from './chat-images.ts'
 import { MAX_IMAGE_BASE64_CHARS } from './images.ts'
 import { invalid } from './types.ts'
 import type { OpenConfirm } from './ad-change-results.ts'
@@ -30,11 +31,11 @@ function compile<T>(schema: object): (body: unknown) => T {
 export const isId = (value: string): boolean => /^[0-9a-f]{24}$/.test(value)
 
 /** The first message of a chat; the app sends at most 2000 characters. */
-export const parseTitle = compile<{ text: string }>({
+export const parseTitle = compile<{ text: string; sessionId?: string }>({
   type: 'object',
   required: ['text'],
   additionalProperties: false,
-  properties: { text: { type: 'string', minLength: 1, maxLength: 4000 } },
+  properties: { text: { type: 'string', minLength: 1, maxLength: 4000 }, sessionId: { type: 'string', minLength: 1, maxLength: 100 } },
 })
 
 export const parseRuleDraft = compile<{ text: string; userEmail: string; customerId: string; context: Record<string, unknown> }>({
@@ -50,10 +51,16 @@ export const parseRuleDraft = compile<{ text: string; userEmail: string; custome
   },
 })
 
+type ChatProvider = 'claude' | 'codex' | 'gemini' | 'openrouter'
+const PROVIDER = { enum: ['claude', 'codex', 'gemini', 'openrouter'] } as const
+/** A model id: never one that starts as a flag of a program. `[1m]` is Claude Code's own ending. */
+const MODEL = { type: ['string', 'null'], pattern: '^[A-Za-z0-9][A-Za-z0-9._:/\\[\\]-]{0,99}$' } as const
+
 export const parseCreateSession = compile<{
   id: string
   userEmail: string
   permissionMode?: 'default' | 'plan'
+  provider?: ChatProvider
   model?: string | null
   app?: string
 }>({
@@ -64,7 +71,8 @@ export const parseCreateSession = compile<{
     id: ID,
     userEmail: EMAIL,
     permissionMode: MODE,
-    model: { type: ['string', 'null'], pattern: '^[A-Za-z0-9._\\[\\]-]{1,100}$' },
+    provider: PROVIDER,
+    model: MODEL,
     // The app the session's events go to, by its name in the config (`callbackApps`); none is APP_CALLBACK_URL.
     app: { type: 'string', pattern: '^[a-z][a-z0-9-]{0,31}$' },
   },
@@ -74,9 +82,25 @@ export type MessageBody = {
   messageId: string
   text?: string
   images?: { data: string; mediaType: (typeof MEDIA_TYPES)[number] }[]
+  /** One picture of a video, kept after the images. The agent does not get it. */
+  stills?: { data: string; mediaType: (typeof MEDIA_TYPES)[number] }[]
+  /** The files that the person added, as the web app checked them, and their list as the agent reads it. */
+  files?: { name: string; type: string; size: number; url: string | null; until: string | null; image: number | null }[]
+  filesNote?: string
   /** What the web app tells the agent with this message. The person does not see it. */
   note?: string
   userEmail: string
+}
+
+const IMAGES = {
+  type: 'array',
+  maxItems: MAX_IMAGES_PER_MESSAGE,
+  items: {
+    type: 'object',
+    required: ['data', 'mediaType'],
+    additionalProperties: false,
+    properties: { data: { type: 'string', minLength: 4, maxLength: MAX_IMAGE_BASE64_CHARS }, mediaType: { enum: MEDIA_TYPES } },
+  },
 }
 
 export const parseMessage = compile<MessageBody>({
@@ -86,16 +110,26 @@ export const parseMessage = compile<MessageBody>({
   properties: {
     messageId: ID,
     text: { type: 'string', maxLength: 200_000 },
-    images: {
+    images: IMAGES,
+    stills: IMAGES,
+    files: {
       type: 'array',
-      maxItems: 5,
+      maxItems: MAX_IMAGES_PER_MESSAGE,
       items: {
         type: 'object',
-        required: ['data', 'mediaType'],
+        required: ['name', 'type', 'size', 'url', 'until', 'image'],
         additionalProperties: false,
-        properties: { data: { type: 'string', minLength: 4, maxLength: MAX_IMAGE_BASE64_CHARS }, mediaType: { enum: MEDIA_TYPES } },
+        properties: {
+          name: { type: 'string', maxLength: 200 },
+          type: { type: 'string', maxLength: 100 },
+          size: { type: 'integer', minimum: 0 },
+          url: { type: ['string', 'null'], maxLength: 2000, pattern: '^https?://' },
+          until: { type: ['string', 'null'], maxLength: 40 },
+          image: { type: ['integer', 'null'], minimum: 0, maximum: MAX_IMAGES_PER_MESSAGE - 1 },
+        },
       },
     },
+    filesNote: { type: 'string', minLength: 1, maxLength: 60_000 },
     note: { type: 'string', minLength: 1, maxLength: 10_000 },
     userEmail: EMAIL,
   },
@@ -212,6 +246,22 @@ export const parseMode = compile<{ permissionMode: 'default' | 'plan' }>({
   required: ['permissionMode'],
   additionalProperties: false,
   properties: { permissionMode: MODE },
+})
+
+/** The provider and the model that a person chose for a chat. `model` null: the provider's own. */
+export const parseChatModel = compile<{ provider: ChatProvider; model: string | null }>({
+  type: 'object',
+  required: ['provider', 'model'],
+  additionalProperties: false,
+  properties: { provider: PROVIDER, model: MODEL },
+})
+
+/** What the owner does with the chosen model of OpenRouter. It names the model, so that a late click is never for another one. */
+export const parseOpenRouterModel = compile<{ action: 'test' | 'read-only'; model: string }>({
+  type: 'object',
+  required: ['action', 'model'],
+  additionalProperties: false,
+  properties: { action: { enum: ['test', 'read-only'] }, model: { ...MODEL, type: 'string' } },
 })
 
 // ---- jobs: the kinds' params and result schemas are in @madison/jobs (packages/jobs/src/results.ts)

@@ -124,6 +124,11 @@ describe('projectSessionState', () => {
     ).toEqual({ sdkSessionId: 'sdk-1', model: 'claude-opus-5-5', permissionMode: 'default', status: 'waiting' });
   });
   it('projects nothing from a payload the table would reject', () => {
+    expect(
+      projectSessionState([event(1, 'session.init', { sessionId: 's', model: 'old' }), event(2, 'model.changed', { model: null })]),
+    ).toMatchObject({
+      model: null,
+    });
     expect(projectSessionState([event(1, 'session.status', { status: 'exploded' }), event(2, 'mode.changed', {})])).toEqual({});
   });
 });

@@ -133,18 +133,42 @@ export function modelErrorKind(signal: ModelErrorSignal): ModelErrorKind {
   return byStatus(code) ?? said ?? (code === 429 ? 'limit' : 'other');
 }
 
-export type ModelProviderName = 'claude' | 'codex' | 'gemini';
+/** OpenRouter's own word for a key that used up its limit. Madison also adds it, when the state of the key says so (the agent service's runtime/openrouter.ts). */
+export const OPENROUTER_KEY_LIMIT = 'openrouter_key_limit';
+const OPENROUTER_KEY_LIMIT_WORDS = /openrouter_key_limit|key limit exceeded/i;
+
+/**
+ * OpenRouter gives its statuses a meaning of its own: a 402 is about credit, also for a moment only, and a 403 is a rule of the account, the
+ * region or the content. The limit of the key is behind both. A 404 or a 503 says that no host has the model now. Null for any other error.
+ */
+function openRouterKind(signal: ModelErrorSignal): ModelErrorKind | null {
+  const words = wordsOf(signal);
+  if (OPENROUTER_KEY_LIMIT_WORDS.test(words)) return 'limit';
+  const code = modelErrorStatus(signal);
+  if (code === 402 || /insufficient credits/i.test(words)) return 'credit';
+  if (code === 403) return 'place';
+  if (code === 404 || code === 503 || /no (?:allowed providers|endpoints?|available model provider)\b/i.test(words)) return 'model';
+  return code === 429 ? 'busy' : null;
+}
+
+/** The kind of an error of `provider`. */
+export const modelErrorKindOf = (provider: ModelProviderName, signal: ModelErrorSignal): ModelErrorKind => {
+  const kind = modelErrorKind(signal);
+  return provider === 'openrouter' && kind !== 'request' ? (openRouterKind(signal) ?? kind) : kind;
+};
+
+export type ModelProviderName = 'claude' | 'codex' | 'gemini' | 'openrouter';
 
 /** The company, as a person knows it. */
-const COMPANY: Record<ModelProviderName, string> = { claude: 'Anthropic', codex: 'OpenAI', gemini: 'Google' };
+const COMPANY: Record<ModelProviderName, string> = { claude: 'Anthropic', codex: 'OpenAI', gemini: 'Google', openrouter: 'OpenRouter' };
 export const companyOf = (provider: ModelProviderName): string => COMPANY[provider];
-/** The plan of a login. Gemini has none here: Madison works with a key of it. */
-const PLAN: Record<ModelProviderName, string> = { claude: 'Claude', codex: 'ChatGPT', gemini: 'Google' };
+/** The plan of a login. Gemini and OpenRouter have none here: Madison works with a key of them. */
+const PLAN: Record<ModelProviderName, string> = { claude: 'Claude', codex: 'ChatGPT', gemini: 'Google', openrouter: 'OpenRouter' };
 
 export const planOf = (provider: ModelProviderName): string => PLAN[provider];
 
 /** The name of its key, as Settings has it. */
-const KEY_NAME: Record<ModelProviderName, string> = { claude: 'Anthropic', codex: 'OpenAI', gemini: 'Gemini' };
+const KEY_NAME: Record<ModelProviderName, string> = { claude: 'Anthropic', codex: 'OpenAI', gemini: 'Gemini', openrouter: 'OpenRouter' };
 
 /** No key of this provider: every place that finds it says it in these words. */
 export const noKeyText = (provider: ModelProviderName): string =>
@@ -193,6 +217,14 @@ export function modelErrorText({
   const company = COMPANY[provider];
   const later = ' Later checks run as planned.';
   const over = run === 'job' ? later : '';
+  if (provider === 'openrouter') {
+    if (kind === 'limit') return `The key reached its limit at OpenRouter. The owner can raise this limit there.${over}`;
+    if (kind === 'credit')
+      return `OpenRouter refused the call for its credit. ${run === 'job' ? 'The' : 'Try again in a minute, or the'} owner can add credit at OpenRouter.${over}`;
+    if (kind === 'place')
+      return `OpenRouter refused this request: a rule of the account, the region or the content. The owner can check the account at OpenRouter.${over}`;
+    if (kind === 'model') return `No host at OpenRouter offers this model now. The owner can choose another model in Settings.${over}`;
+  }
   switch (kind) {
     case 'key':
       return `${company} refused the key that Madison uses. The owner can change it in Settings.${over}`;

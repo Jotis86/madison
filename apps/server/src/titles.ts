@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { cliLaunch } from './agent-user.ts'
 import { type CodexServer, codexOnce, isCodexUnauthorized } from './runtime/codex.ts'
-import { geminiHostOf, geminiOnce, type GeminiSource } from './runtime/gemini.ts'
+import { type GeminiHost, geminiHostOf, geminiOnce, type GeminiSource } from './runtime/gemini.ts'
 
 /** A Codex server, or a getter read at each call: a runtime chosen while the service runs (the page's choice). */
 export type CodexSource = CodexServer | (() => CodexServer | null) | null
@@ -40,7 +40,10 @@ export function smallTurnOptions(cfg: Config, onStderr: (line: string) => void, 
   }
 }
 
-export type TitleWriter = (text: string) => Promise<string>
+/** The runtime of one chat: its Codex server or its Gemini host, or neither on Claude. */
+export type ChatHosts = { codex: CodexServer | null; gemini: GeminiHost | null }
+/** `on`: the runtime of the chat that gets the title. Without it, the runtime of new work. */
+export type TitleWriter = (text: string, on?: ChatHosts) => Promise<string>
 type Run = typeof query
 
 /**
@@ -60,7 +63,7 @@ export function titleWriter(
   let inFlight = 0
   // An empty folder of its own: no CLAUDE.md, skills or settings around the call.
   let cwd: string | undefined
-  return async (text) => {
+  return async (text, on) => {
     if (inFlight >= MAX_TITLES_IN_FLIGHT) throw new HttpError(503, 'busy', 'too many titles in flight')
     // Before the slot is taken: a failed mkdtemp must not hold a slot for good.
     if (cwd === undefined) {
@@ -69,9 +72,9 @@ export function titleWriter(
       if (cfg.agentUser) chmodSync(dir, 0o755)
       cwd = dir
     }
-    const codex = codexServerOf(codexSource)
-    const gemini = geminiHostOf(geminiSource)
-    const provider = codex ? 'codex' : gemini ? 'gemini' : 'claude'
+    const codex = on ? on.codex : codexServerOf(codexSource)
+    const gemini = on ? on.gemini : geminiHostOf(geminiSource)
+    const provider = codex?.company ?? (gemini ? 'gemini' : 'claude')
     const call = lastCalls?.start(provider)
     inFlight++
     const abort = new AbortController()

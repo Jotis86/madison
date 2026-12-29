@@ -214,6 +214,31 @@ function callsStep({ messages = [], tools = [] }) {
 }
 
 /**
+ * "One ad for each video" with files (the list of packages/chat-tools/src/chat-files.ts): one staged ad for each video of the list, with
+ * the name and the address that the list gives. So an ad of this turn says that the list reached the model.
+ */
+const FILES = /^\[Madison: the person added [^\]]*\]\n(?:\d+\. .*\n?)+/m;
+function filesStep({ messages = [], tools = [] }) {
+  const textsOf = (message) => (message.role === 'user' ? blocksOf(message).map(({ text = '' }) => text) : []);
+  const asked = messages.findLastIndex((message) => textsOf(message).some((text) => FILES.test(text)));
+  const said = asked < 0 ? '' : textsOf(messages[asked]).join('\n');
+  if (tools.length === 0 || !/one ad for each video/i.test(said)) return null;
+  const videos = [...FILES.exec(said)[0].matchAll(/^\d+\. "(.+)" \(video, [^)]*\): (https:\S+)$/gm)];
+  const since = messages.slice(asked + 1).flatMap(blocksOf);
+  if (since.some(({ type, text }) => type === 'text' && /^I staged /.test(text ?? ''))) return null;
+  const answers = since.filter(({ type }) => type === 'tool_result');
+  if (answers.length >= videos.length) return { type: 'text', text: `I staged ${videos.length} ads, one for each video.` };
+  const [, name, videoUrl] = videos[answers.length];
+  const body = { name, headline: 'Receipts, sorted', body: 'You lose one receipt in ten.', videoUrl };
+  return {
+    type: 'tool_use',
+    id: `toolu_${answers.length}_${Date.now()}`,
+    name: 'mcp__zernio__call_operation',
+    input: { operation_id: 'createAdAccountAd', arguments: { stage: 'true', body } },
+  };
+}
+
+/**
  * A refusal of the provider (`refuse:` and a base64 JSON object `{ status, body }` in the last message of the person): the browser suite
  * puts made-up keys, emails, SQL and paths in it, and looks at what reaches the browser (e2e/tests/19-errors.spec.ts).
  */
@@ -258,6 +283,8 @@ function reply({ messages = [], tools = [], system }) {
   if (job) return job;
   const several = callsStep({ messages, tools });
   if (several) return several;
+  const files = filesStep({ messages, tools });
+  if (files) return files;
   const fresh = messages.slice(messages.findLastIndex(({ role }) => role === 'assistant') + 1);
   const images = fresh.flatMap(blocksOf).filter(({ type }) => type === 'image');
   // Its type and its size say that the model got the picture itself.

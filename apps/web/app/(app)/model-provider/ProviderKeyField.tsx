@@ -18,13 +18,18 @@ import { useWait } from '@/hooks/use-wait';
 
 import { MODEL_KEY, type ModelStatus, providerKeyProblem, removeProviderKey, saveProviderKey } from './model-api';
 
-const PLACEHOLDERS: Record<ProviderKeyName, string> = { openai: 'sk-…', gemini: 'AIza…', endpoint: 'The key of the endpoint' };
+const PLACEHOLDERS: Record<ProviderKeyName, string> = {
+  openai: 'sk-…',
+  gemini: 'AIza…',
+  endpoint: 'The key of the endpoint',
+  openrouter: 'sk-or-…',
+};
 
 /** Shown as text. The other messages are for a screen reader: the check mark, or the empty field, shows the rest. */
 const UNCHECKED = 'Saved. Madison could not check this key. The first chat shows if it works.';
 
 /**
- * One key of a provider (`openai`, `gemini` or the custom `endpoint`), as AnthropicKeyPanel does it: a hidden field, read from the
+ * One key of a provider (`openai`, `gemini`, `openrouter` or the custom `endpoint`), as AnthropicKeyPanel does it: a hidden field, read from the
  * form when it is sent and emptied at once, so the page never has the key after, and never gets it back. With a key it shows a
  * check mark, and offers to change or remove it. `inSettings`: the agent's `.env` has one, which wins.
  */

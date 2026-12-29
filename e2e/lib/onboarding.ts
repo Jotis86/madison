@@ -56,11 +56,12 @@ export function withProvider(provider: ProviderCase): void {
 
 /**
  * The token that `scripts/setup --web` writes in .env when it kept the data of an earlier Madison: the page then asks whether to keep
- * it (apps/web/libs/setup/earlier-data.ts). The caller starts the services again.
+ * it (apps/web/libs/setup/earlier-data.ts). The caller starts the services again. It gives the token, for a test that asks as setup does.
  */
-export function withEarlierDataToken(): void {
+export function withEarlierDataToken(): string {
   const token = Array.from({ length: 64 }, (_, n) => '0123456789abcdef'[(n * 7 + 3) % 16]).join('');
   writeFileSync(ENV, `${readFileSync(ENV, 'utf8').replace(SETUP_TOKEN_LINE, '')}MADISON_SETUP_TOKEN=${token}\n`);
+  return token;
 }
 
 /** Codex's ChatGPT login is in the agent's data volume, which `freshMadison` keeps: the fake forgets it. */

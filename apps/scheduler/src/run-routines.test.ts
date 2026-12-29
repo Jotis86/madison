@@ -472,6 +472,32 @@ describe('runDueRoutines', () => {
       nextRunAt: new Date('2026-10-31T07:00:00Z'),
     });
   });
+  it('tries again in 5 minutes while the model of the chat starts: nothing was sent', async () => {
+    store.routines = [routine()];
+    fetchMock
+      .mockResolvedValueOnce(Response.json({}, { status: 200 }))
+      .mockResolvedValueOnce(Response.json({ error: { code: 'starting', message: 'Gemini is starting.' } }, { status: 503 }));
+    await run();
+    expect(store.sessions).toEqual([]);
+    expect(stored()).toMatchObject({
+      lastError: 'Madison was restarting; she tries again in 5 minutes',
+      nextRunAt: new Date('2026-10-30T07:12:00Z'),
+      runCount: 0,
+      lastRunAt: null,
+    });
+  });
+  it('does not send again soon after another 503: the message can be stored already', async () => {
+    store.routines = [routine()];
+    fetchMock
+      .mockResolvedValueOnce(Response.json({}, { status: 200 }))
+      .mockResolvedValueOnce(Response.json({ error: { code: 'busy', message: 'The disk is full.' } }, { status: 503 }));
+    await run();
+    expect(store.sessions).toHaveLength(1);
+    expect(stored()).toMatchObject({
+      lastError: expect.stringMatching(/^Madison got no clear answer/),
+      nextRunAt: new Date('2026-10-31T07:00:00Z'),
+    });
+  });
   it('claims a one-off for an hour, so a run that dies before it is recorded comes round again', async () => {
     const at = '2026-10-30T07:00:00.000Z';
     store.routines = [

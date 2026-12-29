@@ -2,12 +2,33 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { MessageDraft } from './chat-api';
 import { Composer } from './Composer';
+import type { ModelButtonProps } from './ModelButton';
 import { readDraft } from './token-field-dom';
 
 afterEach(cleanup);
+
+const MODEL: ModelButtonProps = {
+  menu: {
+    groups: [{ provider: 'claude', models: ['claude-opus-5-5'] }],
+    current: { provider: 'claude', model: 'claude-opus-5-5' },
+    chosen: false,
+    defaults: {},
+    connectable: [],
+  },
+  failed: false,
+  answered: null,
+  inChat: false,
+  open: false,
+  onOpenChange: vi.fn(),
+  onChoose: vi.fn(),
+  onNeedModel: vi.fn(),
+  onConnect: vi.fn(),
+  onRetry: vi.fn(),
+};
 
 describe('Composer seed', () => {
   it('a new "Ask Madison to change this" replaces the older draft, also an edited one, and the two are never joined', async () => {
@@ -17,7 +38,7 @@ describe('Composer seed', () => {
         <Composer
           busy={false}
           planMode={false}
-          model={null}
+          model={MODEL}
           mcpServers={[]}
           customTools={[]}
           seed={seed}
@@ -48,7 +69,7 @@ describe('Composer told to send', () => {
       <Composer
         busy={false}
         planMode={false}
-        model={null}
+        model={MODEL}
         mcpServers={[]}
         customTools={[]}
         sendNow={sendNow}
@@ -97,7 +118,7 @@ describe('Composer where there is no plan mode', () => {
         <Composer
           busy={false}
           planMode={false}
-          model={null}
+          model={MODEL}
           mcpServers={[]}
           customTools={[]}
           onSend={vi.fn(async () => true)}
@@ -111,8 +132,34 @@ describe('Composer where there is no plan mode', () => {
     rerender(show());
     expect(screen.queryByRole('button', { name: 'Plan' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Add assets' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Model: Opus 5.5' })).toBeTruthy();
   });
 });
+
+vi.mock('./chat-api', async (original) => ({
+  ...(await original<object>()),
+  startUpload: async () => ({ id: 'up-1', uploadUrl: 'https://storage.example.com/1' }),
+  completeUpload: async () => {},
+}));
+
+/** Zernio's storage: each file waits there until `arrive`. */
+const storage = { arrive: [] as (() => void)[] };
+class FakeRequest {
+  status = 200;
+  upload = {};
+  onload = () => {};
+  open() {}
+  setRequestHeader() {}
+  abort() {}
+  send() {
+    storage.arrive.push(() => this.onload());
+  }
+}
+beforeEach(() => {
+  storage.arrive = [];
+  vi.stubGlobal('XMLHttpRequest', FakeRequest);
+});
+afterEach(() => vi.unstubAllGlobals());
 
 describe('Composer with files that a message does not take', () => {
   const file = (name: string, type: string, size = 3) => new File([new Uint8Array(size)], name, { type });
@@ -124,7 +171,7 @@ describe('Composer with files that a message does not take', () => {
         <Composer
           busy={false}
           planMode={false}
-          model={null}
+          model={MODEL}
           mcpServers={[]}
           customTools={[]}
           onSend={vi.fn(async () => true)}
@@ -138,15 +185,69 @@ describe('Composer with files that a message does not take', () => {
   const added = () => vi.mocked(URL.createObjectURL).mock.calls.map(([one]) => (one as File).name);
 
   it('adds the image and says why the other file is not there', async () => {
-    expect(await choose(file('shoe.png', 'image/png'), file('plan.pdf', 'application/pdf'))).toMatch(/images only/);
+    expect(await choose(file('shoe.png', 'image/png'), file('plan.pdf', 'application/pdf'))).toMatch(/^plan\.pdf: Only pictures/);
     expect(added()).toEqual(['shoe.png']);
   });
-  it('adds the small image and says why the large one is not there', async () => {
-    expect(await choose(file('shoe.png', 'image/png'), file('large.png', 'image/png', 4 * 1024 * 1024 + 1))).toMatch(/at most 4 MB/);
-    expect(added()).toEqual(['shoe.png']);
+  it('adds twenty files, and says that a message takes no more', async () => {
+    expect(await choose(...Array.from({ length: 21 }, (_, n) => file(`shoe-${n}.png`, 'image/png')))).toMatch(/at most 20 files/);
+    expect(added()).toHaveLength(20);
   });
   it('says nothing when each file is taken', async () => {
     expect(await choose(file('shoe.png', 'image/png'), file('hat.png', 'image/png'))).toBeNull();
     expect(added()).toEqual(['shoe.png', 'hat.png']);
   });
+});
+
+it('sends the message only when its files are at Zernio, and puts all of it back when it is refused', async () => {
+  URL.createObjectURL = vi.fn(() => 'blob:fake');
+  URL.revokeObjectURL = vi.fn();
+  const onSend = vi.fn(async (_draft: MessageDraft) => false);
+  const { container } = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <Composer busy={false} planMode={false} model={MODEL} mcpServers={[]} customTools={[]} onSend={onSend} onInterrupt={vi.fn()} />
+    </QueryClientProvider>,
+  );
+  const user = userEvent.setup();
+  const hat = new File(['hat'], 'hat.png', { type: 'image/png' });
+  await user.upload(container.querySelector<HTMLInputElement>('input[type="file"]')!, hat);
+  const send = () => screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement;
+  expect(screen.getByRole('progressbar', { name: 'hat.png' })).toBeTruthy();
+  await user.type(screen.getByRole('textbox'), 'Make an ad{Enter}');
+  expect(send().disabled).toBe(true);
+  expect(onSend).not.toHaveBeenCalled();
+  await act(async () => storage.arrive[0]!());
+  await waitFor(() => expect(send().disabled).toBe(false));
+  await user.click(send());
+  await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+  const [draft] = onSend.mock.calls[0]!;
+  expect(draft).toMatchObject({ text: 'Make an ad', images: [hat], files: [{ name: 'hat.png', upload: 'up-1' }], stills: [] });
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Remove hat.png' })).toBeTruthy());
+  expect(readDraft(screen.getByRole('textbox')).text).toBe('Make an ad');
+});
+
+it('keeps a message with large pictures in the box until they are smaller, and sends it once', async () => {
+  URL.createObjectURL = vi.fn(() => 'blob:fake');
+  URL.revokeObjectURL = vi.fn();
+  let decoded = () => {};
+  vi.stubGlobal('createImageBitmap', () => new Promise((_resolve, reject) => (decoded = () => reject(new Error('not read')))));
+  const onSend = vi.fn(async (_draft: MessageDraft) => true);
+  const { container } = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <Composer busy={false} planMode={false} model={MODEL} mcpServers={[]} customTools={[]} onSend={onSend} onInterrupt={vi.fn()} />
+    </QueryClientProvider>,
+  );
+  const user = userEvent.setup();
+  const large = new File([new Uint8Array(4 * 1024 * 1024 + 1)], 'large.png', { type: 'image/png' });
+  await user.upload(container.querySelector<HTMLInputElement>('input[type="file"]')!, large);
+  await act(async () => storage.arrive[0]!());
+  await user.type(screen.getByRole('textbox'), 'Look{Enter}{Enter}');
+  expect(onSend).not.toHaveBeenCalled();
+  expect(readDraft(screen.getByRole('textbox')).text).toBe('Look');
+  // This browser cannot read the picture: it says so, and the message stays.
+  for (let side = 0; side < 5; side += 1) await act(async () => decoded());
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/too large to send together/));
+  expect(readDraft(screen.getByRole('textbox')).text).toBe('Look');
+  await user.click(screen.getByRole('button', { name: 'Remove large.png' }));
+  await user.click(screen.getByRole('button', { name: 'Send' }));
+  await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
 });

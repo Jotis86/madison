@@ -11,11 +11,13 @@ import { Textarea } from '@/components/ui/textarea';
 export function MessageEditor({
   text: sent,
   imageCount,
+  fileCount = 0,
   onCancel,
   onSave,
 }: {
   text: string;
   imageCount: number;
+  fileCount?: number;
   onCancel: () => void;
   /** Resolves false when the chat could not go back; the error shows elsewhere. */
   onSave: (text: string) => Promise<boolean>;
@@ -55,7 +57,11 @@ export function MessageEditor({
       />
       <p className="text-[11px] text-muted-foreground">
         Saving removes this message and every message below it, then sends the new text.
-        {imageCount > 0 ? ` ${imageCount === 1 ? 'Its image is' : 'Its images are'} not sent again.` : ''}
+        {fileCount > 0
+          ? ` ${fileCount === 1 ? 'Its file is' : 'Its files are'} not sent again.`
+          : imageCount > 0
+            ? ` ${imageCount === 1 ? 'Its image is' : 'Its images are'} not sent again.`
+            : ''}
       </p>
       <div className="flex justify-end gap-2">
         <Button type="button" variant="ghost" size="sm" onClick={onCancel} disabled={saving}>

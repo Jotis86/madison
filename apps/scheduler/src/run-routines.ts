@@ -26,6 +26,8 @@ import type { SourceLogger } from './sources';
 const REQUEST_TIMEOUT_MS = 20_000;
 const MESSAGE_TIMEOUT_MS = 60_000;
 const RETRY_MS = 60 * 60 * 1000;
+/** The words of ROUTINE_WAITS.restarting say it. */
+const STARTING_RETRY_MS = 5 * 60 * 1000;
 /** So many due routines are read at a time. */
 const PAGE = 10;
 /** A new chat waiting on a question does not hold the next run back; a thread waiting on one does, since the run would post into it. */
@@ -61,6 +63,9 @@ export interface RoutineAgent {
   retryFirstMs?: number;
 }
 
+/** The runtime of the chat still starts: the agent service stored nothing. Not its `busy`, which can come after a message is stored. */
+class AgentStarting extends Error {}
+
 async function callAgent({
   agent,
   request,
@@ -71,6 +76,10 @@ async function callAgent({
   timeoutMs: number;
 }): Promise<void> {
   const response = await agentFetch(agent, { ...request, signal: AbortSignal.timeout(timeoutMs) });
+  if (response.status === 503) {
+    const said = (await response.json().catch(() => null)) as { error?: { code?: unknown } } | null;
+    if (said?.error?.code === 'starting') throw new AgentStarting(`madison-agentd still starts the model for ${request.path}`);
+  }
   if (!response.ok) throw new Error(`madison-agentd answered ${request.path} with HTTP ${response.status}`);
 }
 
@@ -124,12 +133,17 @@ export function agentdRoutines({
         timeoutMs: REQUEST_TIMEOUT_MS,
       }),
     send: async ({ chatId, messageId, text, userEmail }) => {
-      await callAgent({
-        agent,
-        request: agentMessageRequest({ sessionId: chatId, messageId, text, images: [], userEmail }),
-        timeoutMs: MESSAGE_TIMEOUT_MS,
-      });
-      return null;
+      try {
+        await callAgent({
+          agent,
+          request: agentMessageRequest({ sessionId: chatId, messageId, text, images: [], userEmail }),
+          timeoutMs: MESSAGE_TIMEOUT_MS,
+        });
+        return null;
+      } catch (error) {
+        if (!(error instanceof AgentStarting)) throw error;
+        return { wait: ROUTINE_WAITS.restarting, retryMs: STARTING_RETRY_MS };
+      }
     },
   };
 }

@@ -18,6 +18,7 @@ import { signInErrorMessage } from '@/libs/auth/sign-in-errors';
 import { startZernioLogin, useBackFromZernio } from '@/libs/auth/start-zernio-login';
 
 import { saveZernioKey } from './connect-api';
+import { refreshAfterLogin } from './login-opens';
 import { StoryAction } from './StoryAction';
 import { SETUP_KEY } from './use-setup';
 
@@ -51,7 +52,7 @@ export function useZernioKeyChange(status: ZernioKeyStatus, from: LoginPage) {
       await send();
       await queryClient.invalidateQueries({ queryKey: SETUP_KEY });
       // The name of the owner may be another now (a new key is another person's); the sidebar is rendered by the server.
-      router.refresh();
+      refreshAfterLogin(() => router.refresh());
       setStep('idle');
       toast.success('Zernio key saved.');
     } catch (error) {

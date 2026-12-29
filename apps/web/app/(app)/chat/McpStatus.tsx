@@ -2,6 +2,7 @@
 
 import { Tooltip } from '@/components/ui/tooltip';
 import { cn } from '@/libs/utils/cn';
+import { serverLabel } from './tool-names';
 import type { McpServer } from './transcript';
 
 type Health = 'connected' | 'connecting' | 'broken';
@@ -19,9 +20,10 @@ const DOT: Record<Health, string> = {
 const ORDER: Record<Health, number> = { broken: 0, connecting: 1, connected: 2 };
 
 function describe(server: McpServer): { name: string; health: Health; note: string | null } {
-  if (server.status === 'connected') return { name: server.name, health: 'connected', note: null };
+  const name = serverLabel(server.name);
+  if (server.status === 'connected') return { name, health: 'connected', note: null };
   const problem = PROBLEMS[server.status];
-  return problem ? { name: server.name, health: 'broken', note: problem } : { name: server.name, health: 'connecting', note: 'connecting' };
+  return problem ? { name, health: 'broken', note: problem } : { name, health: 'connecting', note: 'connecting' };
 }
 
 function Dot({ health, className }: { health: Health; className?: string }) {

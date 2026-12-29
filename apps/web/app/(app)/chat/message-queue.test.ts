@@ -66,5 +66,6 @@ describe('message queue', () => {
     expect(describeQueued({ text: 'Check spend', images: [] })).toBe('Check spend');
     expect(describeQueued({ text: 'Check spend', images: [image] })).toBe('Check spend (+ 1 image)');
     expect(describeQueued({ text: '', images: [image, image] })).toBe('2 images');
+    expect(describeQueued({ text: 'Make ads', images: [image], files: [{}, {}] as never })).toBe('Make ads (+ 2 files)');
   });
 });

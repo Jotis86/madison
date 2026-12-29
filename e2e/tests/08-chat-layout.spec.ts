@@ -70,6 +70,7 @@ const PARTS = [
   ['button', 'Plan'],
   ['button', 'Follow up'],
   ['button', /^2 custom tools: /],
+  ['button', /^Model: /],
   ['button', 'Send'],
 ] as const;
 
@@ -130,9 +131,17 @@ for (const { width, changes, words } of [
     );
     expect.soft(over).toEqual([]);
     expect.soft(parts.filter(({ left, right }) => left < box.left - 0.5 || right > box.right + 0.5).map(({ name }) => name)).toEqual([]);
-    // One line, also in the smallest column.
-    const lowestTop = Math.max(...parts.map(({ top }) => top));
-    expect.soft(lowestTop, 'the row has more than one line').toBeLessThan(Math.min(...parts.map(({ bottom }) => bottom)));
+    // One line. In the column of a phone two, so that the name of the model has room.
+    const lines: number[] = [];
+    for (const { top, bottom } of [...parts].sort((one, two) => one.top - two.top))
+      if (lines.length === 0 || top >= lines[lines.length - 1]! - 0.5) lines.push(bottom);
+    expect
+      .soft(lines.length, `the lines of a row of ${Math.round(box.right - box.left)} px`)
+      .toBeLessThanOrEqual(box.right - box.left < 480 ? 2 : 1);
+    const model = await row
+      .getByRole('button', { name: /^Model: / })
+      .evaluate((one) => one.querySelector('span.truncate')!.getBoundingClientRect().width);
+    expect.soft(model, 'the name of the model').toBeGreaterThan(30);
     // Room for the words: they are there. No room: the icons alone.
     const plan = await row.getByText('Plan', { exact: true }).evaluate((word) => word.getBoundingClientRect().width);
     expect.soft(plan > 5, 'the button Plan shows its word').toBe(words);

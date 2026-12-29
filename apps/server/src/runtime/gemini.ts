@@ -775,6 +775,8 @@ export function geminiProcess(
     /** The session's servers and thread (geminiMcp): released when the session ends. */
     mcp: GeminiMcp
     resumeId: string | null
+    /** The model that a person chose for this chat; without one it has the model of the CLI. */
+    model?: string | null
     /** A session nobody resumes (a title, a draft, a job): its file is removed when it ends, as it holds the person's text. */
     ephemeral?: boolean
     /** Called with the id of a new conversation as soon as the CLI has made it, also when the chat closed meanwhile. */
@@ -842,6 +844,13 @@ export function geminiProcess(
     finish()
   })
 
+  /** Only this session changes its model: the CLI keeps one for each. One that it refuses is no session, or another model would answer. */
+  const withModel = async (id: string, current: string): Promise<{ id: string; model: string }> => {
+    if (!opts.model) return { id, model: current }
+    await conn.request('session/set_model', { sessionId: id, modelId: opts.model })
+    return { id, model: opts.model }
+  }
+
   const started = (async () => {
     await host.prepare(conn)
     if (resumeId) {
@@ -863,17 +872,14 @@ export function geminiProcess(
         }
         throw err
       }
-      return { id: resumeId, model: runningModel }
+      return withModel(resumeId, runningModel)
     }
     const r = (await conn.request('session/new', {
       cwd,
       mcpServers: opts.mcp.servers,
     })) as { sessionId: string; models?: { currentModelId?: string } }
     opts.onConversation?.(GEMINI_PREFIX + r.sessionId)
-    return {
-      id: r.sessionId,
-      model: r.models?.currentModelId ?? runningModel,
-    }
+    return withModel(r.sessionId, r.models?.currentModelId ?? runningModel)
   })().then(
     ({ id, model }) => {
       sessionId = id

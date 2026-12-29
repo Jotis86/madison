@@ -17,7 +17,7 @@
 name: madison
 
 x-app: &app
-  image: ghcr.io/zernio-dev/madison-web:${MADISON_VERSION:-0.1.8}
+  image: ghcr.io/zernio-dev/madison-web:${MADISON_VERSION:-0.1.9}
   restart: unless-stopped
   networks: [app, database]
   volumes:
@@ -30,7 +30,7 @@ x-app: &app
         # A missing folder stops the start, in place of an empty one that Docker makes.
         create_host_path: false
 
-x-agent-image: &agent-image ghcr.io/zernio-dev/madison-agent:${MADISON_VERSION:-0.1.8}
+x-agent-image: &agent-image ghcr.io/zernio-dev/madison-agent:${MADISON_VERSION:-0.1.9}
 
 x-app-environment: &app-environment
   DATABASE_URL: postgres://madison:${MADISON_POSTGRES_PASSWORD:?Run scripts/setup first}@postgres:5432/madison
@@ -46,6 +46,10 @@ x-app-environment: &app-environment
   MADISON_AGENT_CALLBACK_APP: madison
   # A self-hosted install. The scheduler and the agent read it too.
   MADISON_AUTH: local
+  # The switch of OpenRouter (docs/user/model-providers.md). The agent has it too.
+  MADISON_OPENROUTER: ${MADISON_OPENROUTER:-}
+  # The owner's own MCP servers: off, but where .env turns them on. The agent has the same line.
+  MADISON_CUSTOM_MCP:
 
 services:
   postgres:
@@ -203,8 +207,13 @@ services:
       GEMINI_API_KEY:
       GEMINI_MODEL:
       GOOGLE_GEMINI_BASE_URL:
+      MADISON_OPENROUTER:
+      OPENROUTER_API_KEY:
+      OPENROUTER_MODEL:
       # Commands in scheduled routines: off, but where .env turns them on.
       MADISON_SHELL_IN_ROUTINES:
+      # The owner's own MCP servers: off, but where .env turns them on.
+      MADISON_CUSTOM_MCP:
     # Cloud credentials for a team (Bedrock, Vertex). A file of its own, so that the keys which a terminal often has
     # (AWS_ACCESS_KEY_ID) do not get into this container by accident. A key in `environment` above wins over this file.
     env_file:

@@ -32,6 +32,7 @@ const STREAMED_TYPES = [
   'request.opened',
   'request.resolved',
   'mode.changed',
+  'model.changed',
   'session.status',
   'session.mcp',
   'turn.completed',

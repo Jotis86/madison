@@ -100,8 +100,9 @@ const stateOf = (status: { source: string; last4: string | null }): CloudKeyStat
  */
 async function readCloudModel(db: () => MadisonDb, env: Env): Promise<CloudModel> {
   const { choice } = await readModelChoice(db, env);
-  return (CLOUD_PROVIDERS as readonly string[]).includes(choice.provider)
-    ? { provider: choice.provider, model: choice.model && isCloudModelId(choice.model) ? choice.model : null }
+  const provider = CLOUD_PROVIDERS.find((id) => id === choice.provider);
+  return provider
+    ? { provider, model: choice.model && isCloudModelId(choice.model) ? choice.model : null }
     : { provider: 'claude', model: null };
 }
 

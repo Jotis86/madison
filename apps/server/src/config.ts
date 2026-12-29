@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { type AgentUser, readAgentUser } from './agent-user.ts'
 import { codeRepoName } from './codebase.ts'
 import type { ZernioApiVersion } from './ad-changes.ts'
+import type { CustomMcp } from './custom-mcp.ts'
 import { type LoadedMcpServers, loadMcpServers } from './mcp.ts'
 import { McpProxy } from './mcp-proxy.ts'
 import { type Overlay, readOverlay } from './overlay.ts'
@@ -98,6 +99,8 @@ export type Config = {
   mcp: LoadedMcpServers
   /** AGENT_MCP_PROXY=on: the CLI reaches the HTTP MCP servers through the service, never with their tokens (mcp-proxy.ts). */
   mcpProxy?: McpProxy | null
+  /** The person's own MCP servers (custom-mcp-setup.ts), set at the start; null or missing: the feature is off. */
+  customMcp?: CustomMcp | null
   /** The Zernio key the service uses to list staged ad changes and apply a staff decision; the agent never sees it. */
   zernioApiKey: string | null
   /** The API that holds the changes Madison stages: the version of her Zernio MCP server, so `MCP_ZERNIO_URL` moves both. */

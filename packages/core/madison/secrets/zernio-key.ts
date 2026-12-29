@@ -115,13 +115,27 @@ export const readTypedZernioKey = async (db: () => MadisonDb, env: Env = process
 export async function zernioKeyOfOtherWorkspace(db: () => MadisonDb): Promise<string | null> {
   // An install that waits for a new owner had one of these rows, and says so in their place.
   if (await waitsForNewOwner(db())) return null;
-  const rows = [rowOf(), ...['zernio-owner', OWNER_OPEN].map((name) => ({ ...rowOf(), name }))];
-  for (const row of rows) if (await findSecret(db(), row)) return null;
-  for (const row of rows) {
+  for (const row of zernioRows()) if (await findSecret(db(), row)) return null;
+  return zernioElsewhere(db);
+}
+
+/** The rows that a connected install has: its key, its owner, or the place of the owner that it waits for. */
+const zernioRows = () => [rowOf(), ...['zernio-owner', OWNER_OPEN].map((name) => ({ ...rowOf(), name }))];
+async function zernioElsewhere(db: () => MadisonDb): Promise<string | null> {
+  for (const row of zernioRows()) {
     const other = await findSecretElsewhere(db(), row);
     if (other) return other;
   }
   return null;
+}
+
+/**
+ * Whether the database is of a Madison that somebody connected to Zernio: also of another company folder, with keys that do not open, or
+ * one that waits for a new owner (`OWNER_OPEN`).
+ */
+export async function wasConnected(db: () => MadisonDb): Promise<boolean> {
+  for (const row of zernioRows()) if (await findSecret(db(), row)) return true;
+  return (await zernioElsewhere(db)) !== null;
 }
 
 /**

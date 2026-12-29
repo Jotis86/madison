@@ -1009,14 +1009,14 @@ test('the chat socket replays the stored events after a seq, and the chat RPCs c
     resolution: { kind: 'permission', decision: 'deny', message: 'No' },
     resolvedBy: 'a@b.c',
   });
-  assert.deepEqual(await h.workspace.chatRuntime('chat-1'), { runtime: 'claude', newChats: 'claude' });
-  assert.deepEqual(await h.workspace.chatRuntime('chat-9'), { runtime: null, newChats: 'claude' });
+  assert.deepEqual(await h.workspace.chatRuntime('chat-1'), { runtime: 'claude', newChats: 'claude', chosen: null });
+  assert.deepEqual(await h.workspace.chatRuntime('chat-9'), { runtime: null, newChats: 'claude', chosen: null });
 
   assert.deepEqual(await h.workspace.purgeChat('chat-1'), { ok: true });
   const after = new FakeSocket();
   h.workspace.replay(after, 'chat-1', 0);
   assert.equal(after.sent.length, 0, 'a purged chat keeps no event');
-  assert.deepEqual(await h.workspace.chatRuntime('chat-1'), { runtime: null, newChats: 'claude' });
+  assert.deepEqual(await h.workspace.chatRuntime('chat-1'), { runtime: null, newChats: 'claude', chosen: null });
 });
 
 test('a long chat is replayed in parts: each socket gets one and is closed, and the next goes on with no event lost or twice', () => {
@@ -1069,12 +1069,12 @@ test('the model choice is read before each run; a choice that cannot be read kee
       },
     },
   });
-  assert.deepEqual(await h.workspace.chatRuntime('chat-1'), { runtime: null, newChats: 'gemini' });
+  assert.deepEqual(await h.workspace.chatRuntime('chat-1'), { runtime: null, newChats: 'gemini', chosen: null });
   choice = new Error('down');
-  assert.deepEqual(await h.workspace.chatRuntime('chat-1'), { runtime: null, newChats: 'gemini' });
+  assert.deepEqual(await h.workspace.chatRuntime('chat-1'), { runtime: null, newChats: 'gemini', chosen: null });
   assert.ok(h.logs.some((l) => l.includes('model choice was not read')));
   choice = { provider: 'codex', model: null };
-  assert.deepEqual(await h.workspace.chatRuntime('chat-1'), { runtime: null, newChats: 'codex' });
+  assert.deepEqual(await h.workspace.chatRuntime('chat-1'), { runtime: null, newChats: 'codex', chosen: null });
 });
 
 test('with no key for its CLI, a chat says so at once: no sandbox, no CLI, the turn ends; the message takes a turn of the limiter', async () => {

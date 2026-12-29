@@ -60,6 +60,17 @@ test('a title is one turn of the small model, with no tools, MCP servers, projec
   })
 })
 
+test('a title for a chat is written on the runtime of that chat, not on the one of new work', async () => {
+  const calls: Call[] = []
+  const newWork = () => {
+    throw new Error('the runtime of new work was asked')
+  }
+  const write = titleWriter(cfg, () => {}, fakeRun([success('Meta leads CPA')], calls), newWork, newWork)
+  assert.equal(await write('Why did Meta CPA jump?', { codex: null, gemini: null }), 'Meta leads CPA')
+  assert.equal(calls.length, 1)
+  await assert.rejects(write('Why did Meta CPA jump?'), /new work/)
+})
+
 test('a failed, empty or missing result is a 502, never a made-up title', async () => {
   const lines: string[] = []
   const failed = titleWriter(

@@ -17,14 +17,15 @@ import { type BrainFolder, localBrainFiles, scriptBrainFiles } from './harness-t
 import { type HeldCall, mcpServersFor, type ProxyHost } from './mcp-proxy.ts'
 import { keysIn, maskForLog, programLine, ProgramLines } from './runtime/program-lines.ts'
 import { callbackTargetOf, type Config } from './config.ts'
-import { STEP_FAILED, storable } from '@madison/chat-tools'
+import { CUSTOM_PREFIX, STEP_FAILED, storable } from '@madison/chat-tools'
+import type { CustomMcp } from './custom-mcp.ts'
 import {
   errorForLog,
   keyErrorForLog,
   type ModelErrorKind,
   type ModelErrorSignal,
   type ModelProviderName,
-  modelErrorKind,
+  modelErrorKindOf,
   modelErrorText,
   programLineForLog,
   reportError,
@@ -70,15 +71,21 @@ import {
   type CodexServer,
   codexProcess,
   isCodexConversation,
+  isOpenRouterConversation,
   unavailableProcess,
 } from './runtime/codex.ts'
+import { GEMINI_DEFAULT_MODEL } from './runtime/gemini-base.ts'
+import { OPENROUTER_DEFAULT_MODEL, OPENROUTER_LOGIN_MESSAGE, openRouterWasOn } from './runtime/openrouter.ts'
 import { GEMINI_LOGIN_MESSAGE, type GeminiHost, geminiMcp, geminiProcess, isGeminiConversation } from './runtime/gemini.ts'
+import { openRouterHost } from './features.ts'
+import { providerName } from './model-choice.ts'
 import type { AgentEvent, AgentProcess, UserTurn } from './runtime/types.ts'
 import { MADISON_SERVER, MADISON_TOOLS, madisonServer } from './tools.ts'
 import { webUrl } from './web-page.ts'
 import {
   CHAT_CLOSED,
   conflict,
+  HttpError,
   notFound,
   type AgentRequest,
   type PermissionMode,
@@ -112,8 +119,8 @@ type TurnError = { text: string; logged?: string | null; kind?: ModelErrorKind; 
 
 /** What the person reads when the model or its program failed, by the kind of the error. */
 const modelText = (live: Live, signal: ModelErrorSignal): TurnError => {
-  const kind = modelErrorKind(signal)
   const provider = live.runtime ?? 'claude'
+  const kind = modelErrorKindOf(provider, signal)
   return { text: modelErrorText({ provider, kind, run: 'chat' }), logged: keyErrorForLog(provider, signal), kind, provider }
 }
 
@@ -142,15 +149,22 @@ type TurnDetails = {
   usage: { inputTokens: number; outputTokens: number }
 }
 
-type Runtime = 'claude' | 'codex' | 'gemini'
-const RUNTIME_NAME: Record<Runtime, string> = { claude: 'CLI', codex: 'Codex', gemini: 'Gemini' }
+/** A turn's images that a crash left behind. */
+function removeLeftImages(dir: string): void {
+  try {
+    for (const name of readdirSync(dir)) unlinkSync(join(dir, name))
+  } catch {}
+}
+
+type Runtime = 'claude' | 'codex' | 'gemini' | 'openrouter'
+const RUNTIME_NAME: Record<Runtime, string> = { claude: 'CLI', codex: 'Codex', gemini: 'Gemini', openrouter: 'Codex on OpenRouter' }
 
 /**
  * The chat's line when a scheduled run (a routine or a follow-up) cannot go on in a Claude chat: new chats run on `now`,
  * and Claude Code's login is refused. The page shows no Claude sign-in on such an install, so the line names who can.
  */
 export const claudeChatMessage = (now: Runtime): string =>
-  `This chat runs on Claude, and Claude Code has no working login, so this scheduled run did not run. New chats run on ${now === 'gemini' ? 'Gemini' : 'OpenAI'}: set the routine to "A new chat each run", or ask for the follow-up again in a new chat. Else the person who runs Madison logs in to Claude (docs/user/claude-login.md).`
+  `This chat runs on Claude, and Claude Code has no working login, so this scheduled run did not run. New chats run on ${now === 'codex' ? 'OpenAI' : providerName(now)}: set the routine to "A new chat each run", or ask for the follow-up again in a new chat. Else the person who runs Madison logs in to Claude (docs/user/claude-login.md).`
 
 type Live = {
   sessionId: string
@@ -162,8 +176,12 @@ type Live = {
   releaseMcp?: () => void
   /** The MCP servers that this process started with: the configured ones can change while it runs (zernio-key.ts). */
   expectedServers: string[]
-  /** The Zernio key changed: the process closes after its turn, and the next message starts a new one. */
+  /** The Zernio key or the chat's model changed: the process closes after its turn, or at the next message, which starts a new one. */
   outdated?: boolean
+  /** A Claude process that started with no model asked for: it runs on the default of Claude Code. */
+  byDefault?: boolean
+  /** With the person's own MCP servers on: this process started for a scheduled run, so it has none of them (customServers). */
+  forRun?: boolean
   /** The process has a shell (hasShell): fixed at its start. Only Claude Code has one. */
   shell?: boolean
   /** Resolves once the pre-flight connector check passed; rejects when it failed. */
@@ -237,6 +255,9 @@ const mcpSummary = (servers: readonly { name: string; status: string }[]) =>
 
 /** Every MCP server the agent may have: the configured ones plus the in-process madison server. */
 export const expectedServers = (cfg: Config): string[] => [...Object.keys(cfg.mcp.servers), MADISON_SERVER]
+
+/** As `expectedServers`, on Codex: one app-server runs the chats and the jobs, so each can see the names of the person's own servers too. */
+const expectedOnCodex = (cfg: Config): string[] => [...expectedServers(cfg), ...Object.keys(cfg.customMcp?.configs() ?? {})]
 
 export type Log = (msg: string) => void
 
@@ -348,6 +369,15 @@ const zernioRoutineHook = (store: Store, sessionId: string, log: Log): HookCallb
   ],
 })
 
+/**
+ * The person's own MCP servers in a chat: a card for `ask`, a refusal for a tool that is off and in a scheduled run (custom-mcp.ts).
+ * The proxy has the same rule: this hook is what shows the card.
+ */
+const customMcpHook = (custom: CustomMcp, sessionId: string): HookCallbackMatcher => ({
+  matcher: `mcp__${CUSTOM_PREFIX}.*`,
+  hooks: [denyThroughHook((_input, toolName) => custom.decide(sessionId, toolName))],
+})
+
 /** Claude Code's own WebFetch in a scheduled run: the same sites as Madison's web_fetch. It gives a redirect to another host back to the model, whose next call comes here. */
 export const webFetchRoutineHook = (store: Store, sessionId: string, log: Log): HookCallbackMatcher => ({
   matcher: 'WebFetch',
@@ -424,6 +454,7 @@ export function chatSessionOptions(
         zernioRoutineHook(store, sessionId, log),
         webFetchRoutineHook(store, sessionId, log),
         ...agentWriteHooks(store, sessionId, { hasTarget: target !== null, log }),
+        ...(cfg.customMcp ? [customMcpHook(cfg.customMcp, sessionId)] : []),
         ...(jobs && cfg.agentUser ? [jobsFolderHook({ jobsDir: jobs, home: cfg.agentUser.home })] : []),
       ],
     },
@@ -490,7 +521,7 @@ function probeOptions(cfg: Config, log: Log, servers: Options['mcpServers']): Op
  * reaches each of them, Madison's own included, through the MCP proxy, so the proxy needs its host first (useCodex).
  */
 export function probeCodexConnectors(cfg: Config, server: CodexServer): Promise<{ name: string; status: string }[]> {
-  return assertNoConnectors({ mcpServerStatus: () => checkCodexServers(server, cfg.agentCwd) }, expectedServers(cfg))
+  return assertNoConnectors({ mcpServerStatus: () => checkCodexServers(server, cfg.agentCwd) }, expectedOnCodex(cfg))
 }
 
 /** The startup check of a Gemini install: the CLI starts and is of Madison's version; the same rule on its servers. */
@@ -498,11 +529,28 @@ export function probeGeminiConnectors(cfg: Config, host: GeminiHost): Promise<{ 
   return assertNoConnectors({ mcpServerStatus: () => host.check() }, expectedServers(cfg))
 }
 
+const DEFAULT_MODEL_MS = 5_000
+
+/** The model behind the CLI's own `default`, from the list that it gives at its start. Null when it does not say: nothing may wait for a name. */
+export async function defaultModelOf(q: Pick<Query, 'supportedModels'>): Promise<string | null> {
+  let timer: NodeJS.Timeout | undefined
+  const late = new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), DEFAULT_MODEL_MS)))
+  try {
+    const models = await Promise.race([q.supportedModels(), late])
+    return models?.find(({ value }) => value === 'default')?.resolvedModel ?? null
+  } catch {
+    return null
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /**
  * Startup check: spawns the CLI without sending a prompt (no tokens spent) and inspects its MCP
  * servers. Returns each configured server's status; one that failed to connect is not fatal.
+ * `onDefault` gets the model that Claude Code uses when none is chosen, if it names one.
  */
-export async function probeConnectors(cfg: Config, log: Log): Promise<McpServerStatus[]> {
+export async function probeConnectors(cfg: Config, log: Log, onDefault?: (model: string) => void): Promise<McpServerStatus[]> {
   const input = new InputQueue<SDKUserMessage>()
   const expected = expectedServers(cfg)
   const mcp = mcpServersFor(cfg, { kind: 'probe' })
@@ -514,7 +562,12 @@ export async function probeConnectors(cfg: Config, log: Log): Promise<McpServerS
     throw err
   }
   try {
-    return await assertNoConnectors(q, expected)
+    const servers = await assertNoConnectors(q, expected)
+    if (onDefault) {
+      const model = await defaultModelOf(q)
+      if (model) onDefault(model)
+    }
+    return servers
   } finally {
     input.end()
     q.close()
@@ -578,12 +631,14 @@ export class SessionManager {
   private codex: { server: CodexServer; imageDir: string } | null = null
   /** The Gemini runtime, when the install runs on Gemini (main.ts): new chats start on it. */
   private gemini: GeminiHost | null = null
+  /** Codex on OpenRouter, in an app-server of its own (runtime/openrouter.ts), once it was started. */
+  private openrouter: { server: CodexServer; imageDir: string } | null = null
   /**
    * The runtime of new chats and jobs (runtime/switch.ts: the provider that runs, from MADISON_PROVIDER or the page). Null
    * before the switch sets it: Codex when it was started, else Gemini when it was, else Claude. A runtime that stops being the
    * one for new work stays for the chats that run on it.
    */
-  private newRuntime: 'claude' | 'codex' | 'gemini' | null = null
+  private newRuntime: Runtime | null = null
   /**
    * After Codex refused a chat's or a job's sign-in (main.ts: CodexLoginWatch.refused, for /health and the page's gate), and
    * after a turn worked (CodexLoginWatch.worked clears a refusal). Each gets the id of the access its turn started on
@@ -595,6 +650,10 @@ export class SessionManager {
   codexAccessKind: () => 'key' | 'login' = () => 'login'
   /** What the last call with each API key ended in, for Settings (main.ts sets it). The jobs tell it too. */
   lastCalls: LastCalls | null = null
+  /** The model that the settings fix for a provider (main.ts): it wins over the choice of a chat. */
+  settingsModel: (provider: Runtime) => string | null = () => null
+  /** A chat started on Claude with no model asked for: the one that Claude Code took (main.ts). */
+  onClaudeDefault: (model: string) => void = () => {}
   private jobFolders = new Map<string, BrainFolder>()
   private login: LoginWatch | null
 
@@ -619,12 +678,14 @@ export class SessionManager {
     this.codex = codex
     // Codex's tool calls reach Madison's tools and the Allow card through the proxy.
     if (codex) this.cfg.mcpProxy?.setHost(this.proxyHost())
-    // A turn's images that a crash left behind.
-    if (codex) {
-      try {
-        for (const name of readdirSync(codex.imageDir)) unlinkSync(join(codex.imageDir, name))
-      } catch {}
-    }
+    if (codex) removeLeftImages(codex.imageDir)
+  }
+
+  /** Codex on OpenRouter, for the chats and the new work on it; null when it closes. */
+  useOpenRouter(openrouter: { server: CodexServer; imageDir: string } | null): void {
+    this.openrouter = openrouter
+    if (openrouter) this.cfg.mcpProxy?.setHost(this.proxyHost())
+    if (openrouter) removeLeftImages(openrouter.imageDir)
   }
 
   /** The Gemini runtime while Gemini is the runtime of new work: jobs, titles and drafts run on it then. */
@@ -633,12 +694,12 @@ export class SessionManager {
   }
 
   /** The runtime of new chats and jobs from now on; started runtimes stay for the chats that run on them. */
-  setNewRuntime(runtime: 'claude' | 'codex' | 'gemini'): void {
+  setNewRuntime(runtime: Runtime): void {
     this.newRuntime = runtime
   }
 
   /** The runtime of new chats and jobs: the one set, else the one of the started runtimes (see newRuntime). */
-  private forNew(): 'claude' | 'codex' | 'gemini' {
+  private forNew(): Runtime {
     if (this.newRuntime) return this.newRuntime
     return this.codex ? 'codex' : this.gemini ? 'gemini' : 'claude'
   }
@@ -693,9 +754,11 @@ export class SessionManager {
     else this.jobFolders.delete(jobId)
   }
 
-  /** The Codex app-server while Codex is the runtime of new work: jobs, titles and drafts run on it then. */
+  /** The Codex app-server that new work runs on, of OpenAI or of OpenRouter (`company`): jobs, titles and drafts run on it then. */
   get codexServer(): CodexServer | null {
-    return this.forNew() === 'codex' ? (this.codex?.server ?? null) : null
+    const runtime = this.forNew()
+    if (runtime === 'openrouter') return this.openrouter?.server ?? null
+    return runtime === 'codex' ? (this.codex?.server ?? null) : null
   }
 
   /** Shows a card in the chat. That of a call says whom the call acts for, as the web app has it after the Allow (`lastWords`). */
@@ -727,14 +790,33 @@ export class SessionManager {
     return { allow: false, message: reason ? `${REFUSED_ON_CARD}: ${reason}` : `${REFUSED_ON_CARD}.` }
   }
 
-  /** Whether the chat's next process runs on Codex: its conversation did, or it has none yet and Codex is on. */
-  private onCodex(session: Pick<Session, 'sdkSessionId'>): boolean {
-    return isCodexConversation(session.sdkSessionId) || (!session.sdkSessionId && this.codex !== null && this.forNew() === 'codex')
+  /** Whether the chat's next process runs on Codex: its conversation did, or it has none yet and a person chose Codex for it, or Codex is on. */
+  private onCodex(session: Pick<Session, 'sdkSessionId' | 'provider'>): boolean {
+    if (session.sdkSessionId) return isCodexConversation(session.sdkSessionId)
+    return session.provider ? session.provider === 'codex' : this.codex !== null && this.forNew() === 'codex'
   }
 
-  /** Whether the chat's next process runs on Gemini: its conversation did, or it has none yet and Gemini is on. */
-  private onGemini(session: Pick<Session, 'sdkSessionId'>): boolean {
-    return isGeminiConversation(session.sdkSessionId) || (!session.sdkSessionId && this.gemini !== null && this.forNew() === 'gemini')
+  /** The same for Gemini. */
+  private onGemini(session: Pick<Session, 'sdkSessionId' | 'provider'>): boolean {
+    if (session.sdkSessionId) return isGeminiConversation(session.sdkSessionId)
+    return session.provider ? session.provider === 'gemini' : this.gemini !== null && this.forNew() === 'gemini'
+  }
+
+  /** The same for OpenRouter. */
+  private onOpenRouter(session: Pick<Session, 'sdkSessionId' | 'provider'>): boolean {
+    if (session.sdkSessionId) return isOpenRouterConversation(session.sdkSessionId)
+    return session.provider ? session.provider === 'openrouter' : this.openrouter !== null && this.forNew() === 'openrouter'
+  }
+
+  /**
+   * The model of this chat on `runtime`: the one that was chosen for it (null: the provider's default), else `ofService`, the one of new work.
+   * A model of the settings wins, and `ofService` is that one then.
+   */
+  private modelOf(session: Pick<Session, 'provider' | 'model'>, runtime: Runtime, ofService: string | null): string | null {
+    if (session.provider) return session.provider === runtime && !this.settingsModel(runtime) ? session.model : ofService
+    // A chat that was made with a model and no provider: a model for Claude is no model of another one.
+    const ofRuntime = runtime === 'claude' || (runtime === 'codex' && !/^claude/i.test(session.model ?? ''))
+    return (ofRuntime ? session.model : null) ?? ofService
   }
 
   get liveCount(): number {
@@ -841,12 +923,15 @@ export class SessionManager {
     // this turn starts on a new app-server, not on one that may keep the old tokens.
     if (this.live.get(sessionId)?.runtime === 'codex') this.codexAccessId()
     let live = this.live.get(sessionId)
-    // The tools of a process are fixed at its start: a scheduled run in a chat that staff write in, and the message of staff after it,
-    // each go on with the whole conversation in a process of their own.
-    if (live && !live.turnActive && live.shell !== undefined && live.shell !== hasShell(this.cfg, this.store, sessionId)) {
+    // The tools and the model of a process are fixed at its start: a scheduled run in a chat that staff write in, and the message of staff
+    // after it, each go on with the whole conversation in a process of their own. So does the first message on another model (setModel).
+    const otherShell = live?.shell !== undefined && live.shell !== hasShell(this.cfg, this.store, sessionId)
+    const otherServers = live?.forRun !== undefined && live.forRun !== isUnattendedTurn(this.store, sessionId)
+    if (live && !live.turnActive && (live.outdated || otherShell || otherServers)) {
       this.destroyLive(live)
       live = undefined
     }
+    this.cfg.customMcp?.turnStarted(sessionId)
     if (live) return this.beginTurn(live, message)
     const launch = () => {
       const session = this.store.getSession(sessionId)
@@ -882,14 +967,24 @@ export class SessionManager {
       () => {
         if (live.closed || !live.turnActive) return
         // Stopped while the process started: nothing is sent.
-        if (live.interrupted) this.finishTurn(live, 'interrupted')
-        else live.proc.send(message)
+        if (live.interrupted) {
+          // Only a message would end such a process: the next one takes a new process.
+          if (live.proc.unopened?.()) live.outdated = true
+          this.finishTurn(live, 'interrupted')
+        } else live.proc.send(message)
       },
       (err: Error) => {
         if (live.closed) return
         this.failTurn(live, 'could not start the agent', err, err instanceof ConnectorError ? CONNECTOR_REFUSED : AGENT_NOT_STARTED)
       },
     )
+  }
+
+  /** The person's own MCP servers for a chat's process: none in a scheduled run, where nobody answers a card. */
+  private customServers(sessionId: string): { custom: Record<string, McpServerConfig>; forRun?: boolean } {
+    if (!this.cfg.customMcp) return { custom: {} }
+    const forRun = isUnattendedTurn(this.store, sessionId)
+    return { custom: forRun ? {} : this.cfg.customMcp.configs(), forRun }
   }
 
   private createLive(session: Session): Live {
@@ -900,14 +995,16 @@ export class SessionManager {
       this.log(`session ${session.id}: no worktree, working in the live checkout: ${(err as Error).message.split('\n')[0]}`)
     }
     // A chat stays on the runtime it started on: its stored conversation says which.
-    if (this.onCodex(session)) return this.createCodexLive(session, cwd)
+    if (this.onCodex(session)) return this.createCodexLive(session, cwd, 'codex')
+    if (this.onOpenRouter(session)) return this.createCodexLive(session, cwd, 'openrouter')
     if (this.onGemini(session)) return this.createGeminiLive(session, cwd)
-    const model = session.model ?? this.cfg.defaultModel
+    const model = this.modelOf(session, 'claude', this.cfg.defaultModel)
     const resume = resumeOptions({ sdkSessionId: session.sdkSessionId, resumeAt: this.store.getResumeAt(session.id) })
     // Through the MCP auth proxy when it is on: a key for this process only, released when it closes (destroyLive), or
     // here when the process does not start.
-    const expected = expectedServers(this.cfg)
-    const mcp = mcpServersFor(this.cfg, { kind: 'chat', sessionId: session.id })
+    const { custom, forRun } = this.customServers(session.id)
+    const expected = [...expectedServers(this.cfg), ...Object.keys(custom)]
+    const mcp = mcpServersFor(this.cfg, { kind: 'chat', sessionId: session.id }, custom)
     let proc: AgentProcess
     try {
       const options: Options = {
@@ -941,17 +1038,22 @@ export class SessionManager {
           ? ` (resume ${resume.resume})`
           : '',
     )
+    live.byDefault = !model
     live.shell = hasShell(this.cfg, this.store, session.id)
+    live.forRun = forRun
     return live
   }
 
   /** A chat on Codex: a thread of the install's one app-server, its tools through the MCP proxy only. */
-  private createCodexLive(session: Session, cwd: string): Live {
-    const codex = this.codex
-    const expected = [...expectedServers(this.cfg)]
+  private createCodexLive(session: Session, cwd: string, runtime: 'codex' | 'openrouter'): Live {
+    const codex = this[runtime]
+    const name = runtime === 'codex' ? 'Codex' : 'OpenRouter'
+    const { forRun } = this.customServers(session.id)
+    // Also in a scheduled run: one that Codex still names there is no reason to stop the run, as the proxy refuses its calls.
+    const expected = expectedOnCodex(this.cfg)
     if (!codex) {
-      const proc = unavailableProcess('This chat ran on Codex, and Codex does not run in this Madison now. Start a new chat.')
-      return this.startLive(session, proc, cwd, () => {}, expected, false, 'codex', ' (not available: Codex does not run)')
+      const proc = unavailableProcess(`This chat ran on ${name}, and ${name} does not run in this Madison now. Start a new chat.`)
+      return this.startLive(session, proc, cwd, () => {}, expected, false, runtime, ` (not available: ${name} does not run)`)
     }
     // Plan mode is Claude Code's.
     if (session.permissionMode === 'plan') this.syncMode(session.id, 'default')
@@ -960,25 +1062,35 @@ export class SessionManager {
     const proc = codexProcess(codex.server, {
       scope: { kind: 'chat', sessionId: session.id },
       cwd,
-      // A model the chat chose for Claude is no model of Codex.
-      model: session.model && !/^claude/i.test(session.model) ? session.model : codex.server.opts.model,
+      // Codex's own default is a model of OpenAI: Madison names the default of OpenRouter itself.
+      model: this.modelOf(session, runtime, codex.server.opts.model) ?? (runtime === 'openrouter' ? OPENROUTER_DEFAULT_MODEL : null),
       baseInstructions: codexInstructions(cwd),
+      forRun,
       resume,
-      onConversation: (id) => this.keepConversation(session.id, id),
+      onConversation: (id, endpoint) => this.keepConversation(session.id, id, openRouterHost(endpoint)),
+      // OpenRouter was a custom endpoint before it was a provider here: the history of a chat from there goes to no other company.
+      refuses: (id, endpoint) => {
+        const ranAt = this.store.openRouterHostOf(id)
+        return ranAt !== null && ranAt !== openRouterHost(endpoint) && openRouterWasOn(process.env, this.cfg.dataDir)
+          ? 'This chat ran at a model service that Madison does not use now, or does not know. Start a new chat.'
+          : null
+      },
       ask: (questions, signal) => this.askCodexQuestions(session.id, questions, signal),
       imageDir: codex.imageDir,
       log: this.log,
     })
-    return this.startLive(
+    const live = this.startLive(
       session,
       proc,
       cwd,
       () => {},
       expected,
       !!resume?.lastTurnId,
-      'codex',
+      runtime,
       resume ? ` (resume ${resume.conversationId}${resumeAt ? ` at ${resumeAt}, forked` : ''})` : '',
     )
+    live.forRun = forRun
+    return live
   }
 
   /**
@@ -987,7 +1099,8 @@ export class SessionManager {
    */
   private createGeminiLive(session: Session, cwd: string): Live {
     const gemini = this.gemini
-    const expected = [...expectedServers(this.cfg)]
+    const { custom, forRun } = this.customServers(session.id)
+    const expected = [...expectedServers(this.cfg), ...Object.keys(custom)]
     if (!gemini) {
       const proc = unavailableProcess('This chat ran on Gemini, and this Madison does not run on Gemini now. Start a new chat.')
       return this.startLive(
@@ -1013,14 +1126,20 @@ export class SessionManager {
     // The process releases the key when it ends (geminiProcess); it also does when it cannot start.
     let proc: AgentProcess
     try {
-      const mcp = geminiMcp(proxy, this.cfg.mcp.servers, { kind: 'chat', sessionId: session.id })
-      proc = geminiProcess(gemini, { mcp, resumeId: session.sdkSessionId, onConversation: (id) => this.keepConversation(session.id, id) })
+      const mcp = geminiMcp(proxy, { ...this.cfg.mcp.servers, ...custom }, { kind: 'chat', sessionId: session.id })
+      proc = geminiProcess(gemini, {
+        mcp,
+        resumeId: session.sdkSessionId,
+        // Null: the model that the CLI has, for a chat that follows the service. Madison names the default of Gemini itself.
+        model: session.provider ? (this.modelOf(session, 'gemini', gemini.model) ?? GEMINI_DEFAULT_MODEL) : null,
+        onConversation: (id) => this.keepConversation(session.id, id),
+      })
     } catch (err) {
       // Its text can name folders of this computer: the log has it, the chat a short reason.
       this.log(`session ${session.id}: the Gemini CLI did not start: ${(err as Error).message}`)
       proc = unavailableProcess('The Gemini CLI could not start on the agent service. The person who runs Madison finds why in its log.')
     }
-    return this.startLive(
+    const live = this.startLive(
       session,
       proc,
       cwd,
@@ -1030,6 +1149,8 @@ export class SessionManager {
       'gemini',
       session.sdkSessionId ? ` (resume ${session.sdkSessionId})` : '',
     )
+    live.forRun = forRun
+    return live
   }
 
   private startLive(
@@ -1131,12 +1252,12 @@ export class SessionManager {
    * goes back to the conversation as it stood before the edit, and says so. A conversation that is gone was already
    * reported and reset by forgetMissingConversation.
    */
-  private abandonRewind(live: Live, reason: string): void {
+  private abandonRewind(live: Live, reason: string, chatOver = false): void {
     if (!live.rewinding) return
     live.rewinding = false
     if (/no conversation found/i.test(reason)) return this.store.forgetRewindUndo(live.sessionId)
     if (!this.store.undoRewind(live.sessionId)) this.store.setResumeAt(live.sessionId, null)
-    if (live.onceMore) return
+    if (live.onceMore || chatOver) return
     this.report(live.sessionId, 'a rewind failed', reason, {
       logged: modelErrorForLog(live.runtime ?? 'claude', reason),
       text: 'Madison could not go back to the edited message. The next message continues the conversation as it was before the edit, the removed messages included.',
@@ -1170,6 +1291,7 @@ export class SessionManager {
         }
         if (!live.initSent) {
           live.initSent = true
+          if (live.byDefault && ev.model) this.onClaudeDefault(ev.model)
           const mcpServers = mcpSummary(ev.mcpServers)
           live.mcpStatus = JSON.stringify(mcpServers)
           this.store.append(id, 'session.init', {
@@ -1244,8 +1366,13 @@ export class SessionManager {
         if (loginRefused && !claude)
           this.store.append(id, 'error', {
             code: NOTICE,
-            message: live.runtime === 'gemini' ? GEMINI_LOGIN_MESSAGE : CODEX_LOGIN_MESSAGE,
-            kind: live.runtime === 'gemini' ? 'key' : (live.codexKind ?? 'login'),
+            message:
+              live.runtime === 'gemini'
+                ? GEMINI_LOGIN_MESSAGE
+                : live.runtime === 'openrouter'
+                  ? OPENROUTER_LOGIN_MESSAGE
+                  : CODEX_LOGIN_MESSAGE,
+            kind: live.runtime === 'codex' ? (live.codexKind ?? 'login') : 'key',
             provider: live.runtime,
           })
         else if (loginRefused && this.newChatRuntime() !== 'claude' && isUnattendedTurn(this.store, id)) this.claudeChatUnattended(id)
@@ -1262,7 +1389,7 @@ export class SessionManager {
             m.ownWords ? { text: detail } : modelText(live, leftOut ? {} : failure),
           )
           this.forgetMissingConversation(id, detail)
-          this.abandonRewind(live, detail)
+          this.abandonRewind(live, detail, m.chatOver)
         }
         // The cost is cumulative per process (and carried over on resume): report the delta.
         const previous = this.store.getLastCost(id)
@@ -1307,10 +1434,10 @@ export class SessionManager {
     this.store.append(sessionId, 'error', { code: NOTICE, message: claudeChatMessage(this.newChatRuntime()) })
   }
 
-  /** The runtime a chat with no conversation starts on: the one set for new work, once it is started (createLive). */
-  private newChatRuntime(): Runtime {
-    const fresh = { sdkSessionId: null }
-    return this.onCodex(fresh) ? 'codex' : this.onGemini(fresh) ? 'gemini' : 'claude'
+  /** The runtime a chat with no conversation starts on: the one chosen for it, else the one set for new work, once it is started (createLive). */
+  private newChatRuntime(provider: Session['provider'] = null): Runtime {
+    const fresh = { sdkSessionId: null, provider }
+    return this.runtimeFor(fresh)
   }
 
   /**
@@ -1320,7 +1447,22 @@ export class SessionManager {
   runtimeOf(session: Session): Runtime {
     const live = this.live.get(session.id)
     if (live) return live.runtime ?? 'claude'
-    return this.onCodex(session) ? 'codex' : this.onGemini(session) ? 'gemini' : 'claude'
+    return this.runtimeFor(session)
+  }
+
+  private runtimeFor(session: Pick<Session, 'sdkSessionId' | 'provider'>): Runtime {
+    if (this.onCodex(session)) return 'codex'
+    if (this.onOpenRouter(session)) return 'openrouter'
+    return this.onGemini(session) ? 'gemini' : 'claude'
+  }
+
+  /** What runs this chat, for a short call about it (its title). Refused while its runtime does not run: no other one takes its words. */
+  hostsOf(session: Session): { codex: CodexServer | null; gemini: GeminiHost | null } {
+    const runtime = this.runtimeOf(session)
+    const codex = runtime === 'codex' || runtime === 'openrouter' ? (this[runtime]?.server ?? null) : null
+    const gemini = runtime === 'gemini' ? this.gemini : null
+    if (runtime !== 'claude' && !codex && !gemini) throw new HttpError(503, 'busy', `${providerName(runtime)} does not run now.`)
+    return { codex, gemini }
   }
 
   /** The error the chat shows as a "Log in to Claude" card, with what the card needs to name the step. */
@@ -1484,8 +1626,8 @@ export class SessionManager {
     const last = this.store.lastMessage(sessionId)
     // A summary since has the message in it.
     if (!last?.anchor || last.seq <= this.store.getCompactedSeq(sessionId)) return
-    // With no conversation, the chat would start on the provider of new chats.
-    if (!last.anchor.sdkSessionId && this.newChatRuntime() !== 'claude') return
+    // With no conversation, the chat would start on its chosen provider, or on that of new chats.
+    if (!last.anchor.sdkSessionId && this.newChatRuntime(this.store.getSession(sessionId)?.provider) !== 'claude') return
     this.store.updateSession(sessionId, { sdkSessionId: last.anchor.sdkSessionId })
     this.store.setResumeAt(sessionId, last.anchor.uuid)
     this.store.setChainPoint(sessionId, last.anchor)
@@ -1617,6 +1759,8 @@ export class SessionManager {
       return { behavior: 'deny', message: toolName === 'AskUserQuestion' ? NOBODY_ANSWERS : NOBODY_ALLOWS }
     }
     const requestId = randomBytes(12).toString('hex')
+    // The server that the card is for: a person can remove it and add another one of the same name while the card waits.
+    const at = this.cfg.customMcp?.serverOf(toolName)
     const request: AgentRequest =
       toolName === 'AskUserQuestion'
         ? { requestId, kind: 'question', toolUseId, questions: toQuestions(input) }
@@ -1642,7 +1786,7 @@ export class SessionManager {
     }
     if (reply.kind === 'permission') {
       // The MCP proxy runs a Zernio write outside ads only with this approval.
-      if (reply.decision === 'allow') this.cfg.mcpProxy?.approve(sessionId, toolName, input)
+      if (reply.decision === 'allow') this.cfg.mcpProxy?.approve(sessionId, toolName, input, at)
       else live.declined?.add(toolUseId)
       return reply.decision === 'allow'
         ? { behavior: 'allow', updatedInput: input }
@@ -1748,10 +1892,28 @@ export class SessionManager {
     const session = this.store.getSession(sessionId)
     if (!session) return
     if (mode === 'plan' && this.onCodex(session)) throw conflict('Plan mode is not available when Madison runs on Codex.')
+    if (mode === 'plan' && this.onOpenRouter(session)) throw conflict('Plan mode is not available when Madison runs on OpenRouter.')
     if (mode === 'plan' && this.onGemini(session)) throw conflict('Plan mode is not available when Madison runs on Gemini.')
     const live = this.live.get(sessionId)
     if (live) await live.proc.setPermissionMode(this.cliMode(mode))
     this.syncMode(sessionId, mode)
+  }
+
+  /**
+   * The provider and the model of this chat from its next message on; `model` null is the provider's own. An answer that runs now, and the
+   * background work of the last one, end on the model that they have. A chat with a conversation keeps its provider: its history goes to
+   * no other company.
+   */
+  setModel(session: Session, provider: Runtime, model: string | null): void {
+    const live = this.live.get(session.id)
+    const now = this.runtimeOf(session)
+    const started = live !== undefined || session.sdkSessionId !== null || session.status !== 'idle'
+    if (started && now !== provider)
+      throw conflict(`This chat runs on ${providerName(now)}. Start a new chat to use ${providerName(provider)}.`)
+    if (session.provider === provider && session.model === model) return
+    this.store.updateSession(session.id, { provider, model })
+    this.store.append(session.id, 'model.changed', { provider, model })
+    if (live) live.outdated = true
   }
 
   /**
@@ -1894,6 +2056,7 @@ export class SessionManager {
       await removeConversations()
       this.images?.removeSession(sessionId)
       this.store.deleteSession(sessionId)
+      this.cfg.customMcp?.chatDeleted(sessionId)
       this.log(`session ${sessionId}: purged`)
     })()
     this.purging.set(sessionId, purge)
@@ -1908,14 +2071,16 @@ export class SessionManager {
     return removeChatFiles(conversations, {
       dataDir: this.cfg.dataDir,
       codex: this.codex?.server ?? null,
+      openrouter: this.openrouter?.server ?? null,
       gemini: this.gemini,
       log: (msg) => this.log(`session ${sessionId}: ${msg}`),
     })
   }
 
   /** A runtime made a conversation for the chat. When the chat was deleted for good meanwhile, its files go now (a failure is logged). */
-  private keepConversation(sessionId: string, conversation: string): void {
-    if (!this.store.addConversation(sessionId, conversation)) void this.removeFiles(sessionId, [conversation]).catch(() => {})
+  private keepConversation(sessionId: string, conversation: string, openRouterHost: string | null = null): void {
+    if (!this.store.addConversation(sessionId, conversation, openRouterHost))
+      void this.removeFiles(sessionId, [conversation]).catch(() => {})
   }
 
   /**

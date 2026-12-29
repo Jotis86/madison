@@ -55,6 +55,7 @@ function fakeObject() {
     answerQuestion: vi.fn(),
     answerPlan: vi.fn(),
     setChatMode: vi.fn(),
+    setChatModel: vi.fn(),
     rewindChat: vi.fn(),
     writeTitle: vi.fn(),
     draftRule: vi.fn(),
@@ -136,6 +137,9 @@ describe('the chat backend', () => {
       images: [],
       userEmail: 'mia@example.com',
     });
+    const held = { sessionId: SESSION, messageId: 'm2', text: 'Hi', images: [], onWorkspaceModel: true, userEmail: 'mia@example.com' };
+    await inW1(() => agentBackend().sendMessage(held));
+    expect(fake.object.sendMessage).toHaveBeenLastCalledWith('w1', expect.objectContaining({ messageId: 'm2', onWorkspaceModel: true }));
   });
 
   it("gives the object's refusals their status", async () => {
@@ -265,8 +269,8 @@ describe('the chat backend', () => {
 
   it('writes a title and a rule from words in the object, which gets no email', async () => {
     fake.object.writeTitle.mockResolvedValue({ ok: true, title: 'Meta CPA' });
-    expect(await inW1(() => agentBackend().writeTitle({ text: 'Why?' }))).toBe('Meta CPA');
-    expect(fake.object.writeTitle).toHaveBeenCalledWith('w1', { text: 'Why?' });
+    expect(await inW1(() => agentBackend().writeTitle({ sessionId: 'c1', text: 'Why?' }))).toBe('Meta CPA');
+    expect(fake.object.writeTitle).toHaveBeenCalledWith('w1', { chatId: 'c1', text: 'Why?' });
     const words = { text: 'Twice the usual', customerId: '1', context: { platform: 'google' } };
     const draft = { rule: null, problem: 'No such metric.' };
     fake.object.draftRule.mockResolvedValue({ ok: true, draft });
@@ -367,9 +371,28 @@ describe('the chat backend', () => {
     expect(fake.object.sendMessage.mock.lastCall?.[1]).not.toHaveProperty('note');
   });
 
+  it('gives the object the model of a chat, also before its first message, and says what it runs on', async () => {
+    fake.object.setChatModel.mockResolvedValue({ ok: true });
+    const choice = { provider: 'gemini' as const, model: 'gemini-x' };
+    await inW1(() => agentBackend().createSession({ id: SESSION, userEmail: 'mia@example.com', permissionMode: 'default', choice }));
+    await inW1(() => agentBackend().setModel({ sessionId: SESSION, provider: 'gemini', model: null }));
+    expect(fake.object.setChatModel.mock.calls).toEqual([
+      ['w1', { chatId: SESSION, ...choice }],
+      ['w1', { chatId: SESSION, provider: 'gemini', model: null }],
+    ]);
+    fake.object.setChatModel.mockResolvedValue({ ok: false, status: 409, message: 'This chat stays with its provider.' });
+    await expect(inW1(() => agentBackend().setModel({ sessionId: SESSION, ...choice }))).rejects.toMatchObject({ status: 409 });
+    fake.object.chatRuntime.mockResolvedValue({ runtime: 'gemini', newChats: 'claude', chosen: choice });
+    expect(await inW1(() => agentBackend().readRuntimes({ sessionId: SESSION }))).toEqual({
+      runtime: 'gemini',
+      newChats: 'claude',
+      chosen: choice,
+    });
+  });
+
   it('reads no runtime when the object fails, rather than failing the dialog', async () => {
     fake.object.chatRuntime.mockRejectedValue(new Error('down'));
-    expect(await inW1(() => agentBackend().readRuntimes({ sessionId: SESSION }))).toEqual({ runtime: null, newChats: null });
+    expect(await inW1(() => agentBackend().readRuntimes({ sessionId: SESSION }))).toEqual({ runtime: null, newChats: null, chosen: null });
   });
 
   it("relays the chat's socket as madison-agentd's SSE: this chat's events only, each once, in order", async () => {
@@ -663,7 +686,7 @@ describe('a call of the object that hangs', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const read = inW1(() => agentBackend().readRuntimes({ sessionId: SESSION }));
     await vi.advanceTimersByTimeAsync(OBJECT_CALL_MS);
-    expect(await read).toEqual({ runtime: null, newChats: null });
+    expect(await read).toEqual({ runtime: null, newChats: null, chosen: null });
   });
 
   it('fails a stream that does not open in time, and closes the socket that comes too late', async () => {

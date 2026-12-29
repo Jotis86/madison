@@ -3,6 +3,7 @@ import type { NegativeKeyword } from '@madison/core/madison/types';
 import {
   AD_GROUP_NEGATIVES_QUERY,
   CAMPAIGN_NEGATIVES_QUERY,
+  SHARED_LIST_CAMPAIGNS_QUERY,
   SHARED_LIST_NEGATIVES_QUERY,
 } from '@madison/core/ads/google/negative-keyword-queries';
 import { fetchGaqlRows, idSchema } from './gaql';
@@ -18,15 +19,20 @@ const adGroupNegativeRowSchema = z.object({
   adGroup: z.object({ id: idSchema }),
   adGroupCriterion: z.object({ keyword: keywordSchema }),
 });
-const sharedNegativeRowSchema = z.object({ sharedCriterion: z.object({ keyword: keywordSchema }) });
+const sharedNegativeRowSchema = z.object({ sharedSet: z.object({ id: idSchema }), sharedCriterion: z.object({ keyword: keywordSchema }) });
+const sharedListCampaignRowSchema = z.object({ campaign: z.object({ id: idSchema }), sharedSet: z.object({ id: idSchema }) });
 
-/** Campaign and ad-group negative keywords plus every shared negative keyword list of the account. */
+/** Campaign and ad-group negative keywords plus those of each shared list, with the campaigns that the list is attached to. A list attached to none blocks nothing and is left out. */
 export const fetchNegatives: Source<'negatives'> = {
   key: 'negatives',
   async fetch(context): Promise<NegativeKeyword[]> {
     const campaignRows = await fetchGaqlRows({ context, query: CAMPAIGN_NEGATIVES_QUERY, rowSchema: campaignNegativeRowSchema });
     const adGroupRows = await fetchGaqlRows({ context, query: AD_GROUP_NEGATIVES_QUERY, rowSchema: adGroupNegativeRowSchema });
     const sharedRows = await fetchGaqlRows({ context, query: SHARED_LIST_NEGATIVES_QUERY, rowSchema: sharedNegativeRowSchema });
+    const listCampaignRows = await fetchGaqlRows({ context, query: SHARED_LIST_CAMPAIGNS_QUERY, rowSchema: sharedListCampaignRowSchema });
+    const campaignsOfList = new Map<string, Set<string>>();
+    for (const { campaign, sharedSet } of listCampaignRows)
+      campaignsOfList.set(sharedSet.id, (campaignsOfList.get(sharedSet.id) ?? new Set()).add(campaign.id));
     return [
       ...campaignRows.map(({ campaign, campaignCriterion: { keyword } }) => ({
         text: keyword.text,
@@ -40,12 +46,12 @@ export const fetchNegatives: Source<'negatives'> = {
         campaignId: campaign.id,
         adGroupId: adGroup.id,
       })),
-      ...sharedRows.map(({ sharedCriterion: { keyword } }) => ({
-        text: keyword.text,
-        matchType: keyword.matchType ?? null,
-        campaignId: null,
-        adGroupId: null,
-      })),
+      ...sharedRows.flatMap(({ sharedSet, sharedCriterion: { keyword } }) => {
+        const sharedWith = campaignsOfList.get(sharedSet.id);
+        return sharedWith
+          ? [{ text: keyword.text, matchType: keyword.matchType ?? null, campaignId: null, adGroupId: null, sharedWith }]
+          : [];
+      }),
     ];
   },
 };

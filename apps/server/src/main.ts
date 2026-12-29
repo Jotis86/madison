@@ -23,21 +23,27 @@ import { CallbackSender } from './callback.ts'
 import { anthropicKeyInUse } from './anthropic-key.ts'
 import { LastCalls } from './last-calls.ts'
 import { accessDigest } from './runtime/codex-keys.ts'
+import { ClaudeDefault } from './claude-default.ts'
 import { CodexDeviceSignIn, CodexLoginWatch, codexHome, codexLoginStatus, loginFileStamp, signInCommand } from './codex-login.ts'
 import { ChatImages } from './chat-images.ts'
 import { configureCodebase } from './codebase.ts'
 import { brainTransfer } from './brain-transfer.ts'
 import { companyAccounts } from './company-accounts.ts'
 import { type Config, envFilePath, loadEnvFile, readConfig, zernioKeyNote } from './config.ts'
+import { customMcpFor, storedCustomServers } from './custom-mcp-setup.ts'
 import { selfHosted } from './features.ts'
 import { childEnv } from './guard.ts'
 import { JobRunner } from './jobs.ts'
 import { endOnUncaughtError, log, takeConsole, wholeError } from './log-line.ts'
 import { createLoginWatch, readClaudeCode, readSetup } from './login.ts'
 import { PROXY_PATH } from './mcp-proxy.ts'
-import { ModelChoiceWatch, type Provider, RUNTIME_PROVIDERS } from './model-choice.ts'
+import { chatCanRunOn, ModelChoiceWatch, type Provider, RUNTIME_PROVIDERS, WITH_OPENROUTER } from './model-choice.ts'
+import { OPENROUTER_HOST, openRouterHost, openRouterOn } from './features.ts'
+import { OPENROUTER_DEFAULT_MODEL } from './runtime/openrouter.ts'
+import { openRouterSetup, type OpenRouterSetup } from './runtime/openrouter-setup.ts'
 import { askAppsToPurge } from './purge.ts'
 import { codexBinOf, providerOf } from './runtime/codex-env.ts'
+import { GEMINI_DEFAULT_MODEL } from './runtime/gemini-base.ts'
 import { RuntimeSwitch } from './runtime/switch.ts'
 import { storedAnthropicKey, storedZernioKey } from './zernio-key.ts'
 import { Store } from './store.ts'
@@ -66,6 +72,7 @@ if (cfg.overlay) {
   log(`agent folder: defaults/ with ${cfg.overlay.companyDir} on top, merged in ${cfg.overlay.liveDir}`)
 }
 const store = new Store(join(cfg.dataDir, 'agentd.db'))
+cfg.customMcp = customMcpFor(cfg, store, log)
 
 const keyNote = zernioKeyNote(process.env)
 if (keyNote) log(keyNote)
@@ -119,6 +126,7 @@ if (cfg.agentUser) {
 const lastCalls = new LastCalls((provider) => {
   if (provider === 'claude') return anthropicKeyInUse()
   if (provider === 'gemini') return runtimes.gemini?.host.opts.apiKey() ?? null
+  if (provider === 'openrouter') return runtimes.openrouter?.apiKey() ?? null
   const access = runtimes.codex?.access()
   return access?.apiKey ? accessDigest(access) : null
 }, log)
@@ -128,6 +136,13 @@ lastCalls.onWorked = (provider) => {
   if (provider === 'codex') codexLogin.worked(codexLogin.accessId())
 }
 const login = createLoginWatch(cfg, log, lastCalls)
+// The name of Claude Code's own default model (claude-default.ts). A person who logs in sees it before the first chat: asked again then.
+const claudeDefault = new ClaudeDefault(() => login.report())
+login.onWorking(() => {
+  probeConnectors(cfg, log, (model) => claudeDefault.learned(model)).catch((err: Error) =>
+    log(`claude code: its default model is not known: ${err.message.split('\n')[0]}`),
+  )
+})
 // The Anthropic API key that a person typed in the web app (anthropic-key.ts), asked for before the first look at the login. A new
 // one, or none, ends the Claude Code processes that run, so the next turn starts with it, and the login is looked at again.
 let sessions: SessionManager | null = null
@@ -153,7 +168,9 @@ async function runtimeCheck(provider: Provider): Promise<void> {
       ? await probeCodexConnectors(cfg, runtimes.codex.server)
       : provider === 'gemini' && runtimes.gemini
         ? await probeGeminiConnectors(cfg, runtimes.gemini.host)
-        : await probeConnectors(cfg, log)
+        : provider === 'openrouter' && runtimes.openrouter
+          ? await probeCodexConnectors(cfg, runtimes.openrouter.server)
+          : await probeConnectors(cfg, log, (model) => claudeDefault.learned(model))
   log(`connector check passed (${provider}): MCP servers ${servers.map((s) => `${s.name}=${s.status}`).join(', ') || 'none'}`)
 }
 function startupFailed(err: unknown, provider: Provider): never {
@@ -161,7 +178,8 @@ function startupFailed(err: unknown, provider: Provider): never {
   if (err instanceof ConnectorError) log(`FATAL connector check failed: ${message}`)
   // Not made with no MCP proxy: the error says what is missing.
   else if (provider !== 'claude' && !cfg.mcpProxy) log(`FATAL ${message}`)
-  else if (provider === 'codex') log(`FATAL could not start Codex (${codexBinOf(process.env)} app-server): ${message}`)
+  else if (provider === 'codex' || provider === 'openrouter')
+    log(`FATAL could not start Codex (${codexBinOf(process.env)} app-server): ${message}`)
   else if (provider === 'gemini')
     log(`FATAL could not start the Gemini CLI (${process.env.GEMINI_BIN?.trim() || 'gemini'} --acp): ${message}`)
   else log(`FATAL could not start the claude CLI at ${cfg.agentUser?.claudeExecutable ?? cfg.claudeExecutable}: ${message}`)
@@ -169,6 +187,19 @@ function startupFailed(err: unknown, provider: Provider): never {
 }
 let switchReady = false
 let retryWaitingJobs = () => {}
+// OpenRouter: Codex once more, for models of other companies, behind MADISON_OPENROUTER (runtime/openrouter-setup.ts). A choice of it waits
+// for the tool test of its model.
+const openRouter: OpenRouterSetup | null = openRouterOn(process.env)
+  ? openRouterSetup({
+      env: process.env,
+      cfg,
+      log,
+      version,
+      target: cfg.callbackApps.madison ?? null,
+      runtimes: () => runtimes,
+      modelChoice: () => modelChoice,
+    })
+  : null
 const runtimes = new RuntimeSwitch({
   env: process.env,
   cfg,
@@ -181,6 +212,7 @@ const runtimes = new RuntimeSwitch({
   onCodexKey: () => void codexLogin.check(),
   // Jobs that wait for a Claude login run on Codex or Gemini (jobs.ts).
   geminiModel: () => modelChoice.appModel('gemini'),
+  ...(openRouter ? { openRouter: openRouter.runtime, openRouterModel: () => openRouter.choice.model() } : {}),
   onRuntime: (provider) => {
     if (provider !== 'claude') retryWaitingJobs()
   },
@@ -191,15 +223,21 @@ const modelChoice = new ModelChoiceWatch({
   target: cfg.callbackApps.madison ?? null,
   cfg,
   log,
-  available: cfg.mcpProxy ? RUNTIME_PROVIDERS : undefined,
+  available: cfg.mcpProxy ? (openRouter ? WITH_OPENROUTER : RUNTIME_PROVIDERS) : undefined,
   onChange: () => {
     sessions?.renewProcesses()
     runtimes.modelChanged()
+    if (switchReady) void openRouter?.choice.follow()
+  },
+  onFirst: (choice) => {
+    const endpoint = process.env.OPENAI_BASE_URL?.trim() || choice?.endpointUrl || null
+    if (openRouter) store.settleOldEndpoint(endpoint === null ? OPENROUTER_HOST : openRouterHost(endpoint))
   },
   // /health reports the runtime of new work, never one whose check has not passed.
   runningNow: () => runtimes.running,
   onProvider: (provider, retry) => {
     if (!switchReady) return
+    if (provider === 'openrouter' && openRouter) return void openRouter.choice.follow()
     // A try again waits for nothing: a start or a check that runs decides first.
     if (retry && runtimes.busy) return
     if (retry) modelChoice.retrying()
@@ -296,15 +334,19 @@ manager.codexWorked = (access) => codexLogin.worked(access)
 manager.codexAccessId = () => codexLogin.accessId()
 manager.codexAccessKind = () => codexLogin.accessKind()
 manager.lastCalls = lastCalls
+manager.settingsModel = (provider) => modelChoice.report().modelsInSettings[provider] ?? null
+manager.onClaudeDefault = (model) => claudeDefault.learned(model)
 runtimes.attach(manager)
 
 // The provider that runs at start: its runtime starts now and is checked (runtimeCheck). One that MADISON_PROVIDER names and that
 // fails stops the service; one of the page's leaves new work on Claude at start (and on the provider before, for a choice made
 // later), and the log says why.
+await openRouter?.ready
 switchReady = true
 const first = modelChoice.wanted()
 try {
-  await runtimes.use(first)
+  if (first === 'openrouter' && openRouter) await openRouter.choice.atStart()
+  else await runtimes.use(first)
 } catch (err) {
   if (modelChoice.report().chosenFrom === 'settings') startupFailed(err, first)
   log(`provider: ${first} did not start, Claude runs: ${(err as Error).message.split('\n')[0]}`)
@@ -317,6 +359,12 @@ if (runtimes.running === 'claude') {
     startupFailed(err, 'claude')
   }
 }
+// The tool test takes its time: the service does not wait for it.
+void openRouter?.choice.follow()
+if (runtimes.running === 'openrouter')
+  log(
+    `provider: openrouter, model ${openRouter!.choice.model()} (new chats run on OpenRouter; chats that started on another runtime stay on it)`,
+  )
 if (runtimes.running === 'codex') log('provider: codex (new chats run on Codex; chats that started on another runtime stay on it)')
 if (runtimes.running === 'gemini')
   log(`provider: gemini, model ${runtimes.gemini!.host.model} (new chats run on Gemini; chats that started on another runtime stay on it)`)
@@ -329,6 +377,8 @@ retryWaitingJobs = () => jobs.retryWaiting()
 // Before the first job and the first message, where the web app already runs; else it is asked again until it answers.
 const zernioKey = storedZernioKey(cfg, log, () => manager.renewProcesses())
 await zernioKey?.start(3_000)
+const customServers = cfg.customMcp ? storedCustomServers(cfg, cfg.customMcp, log, () => manager.renewProcesses()) : null
+await customServers?.start(3_000)
 
 callback.start()
 manager.recover()
@@ -381,8 +431,19 @@ const app = createApp({
   accounts: companyAccounts(cfg.overlay, log, (fn) => manager.workspaces.exclusive(fn)),
   brain: brainTransfer(cfg.overlay, log, (fn) => manager.workspaces.exclusive(fn)),
   zernioKey,
+  customServers,
   anthropicKey,
   modelChoice,
+  chatRuntimes: {
+    canRun: (provider) => chatCanRunOn(provider, modelChoice.report()),
+    ensure: (provider) => runtimes.ensure(provider),
+  },
+  // Madison names the default of Gemini itself. Codex does not say its own before a chat runs.
+  defaultModels: () => ({
+    claude: claudeDefault.model,
+    gemini: GEMINI_DEFAULT_MODEL,
+    ...(openRouter ? { openrouter: OPENROUTER_DEFAULT_MODEL } : {}),
+  }),
   codexLogin,
   // Where the keys of Codex and Gemini come from while each is started (chats may run on it); no field before.
   codexKey: () => (runtimes.codex && runtimes.isUp('codex') ? runtimes.codex.access().source : undefined),
@@ -394,6 +455,7 @@ const app = createApp({
   codexKeys: { ask: () => runtimes.askKeys() },
   geminiKey: () => (runtimes.gemini && runtimes.isUp('gemini') ? runtimes.gemini.source() : undefined),
   geminiKeys: { ask: () => runtimes.askGeminiKey() },
+  openRouter,
   lastCalls,
   codexDeviceSignIn,
 })
@@ -408,6 +470,7 @@ function shutdown(signal: string): void {
   callback.stop()
   login.stop()
   zernioKey?.stop()
+  customServers?.stop()
   anthropicKey?.stop()
   modelChoice.stop()
   codexDeviceSignIn.close()

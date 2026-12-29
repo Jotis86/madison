@@ -5,12 +5,25 @@ services:
     ports:
       - "127.0.0.1:4010:4010"
 
+  # OpenRouter, for tests/08-openrouter.spec.ts, which turns its switch on. Its pages answer the browser on this computer.
+  fake-openrouter:
+    image: mirror.gcr.io/library/node:24-trixie-slim
+    command: ["node", "/fake/openrouter.mjs"]
+    environment:
+      HOST: 0.0.0.0
+      PORT: "4030"
+    volumes: ["./.github/fake-model:/fake:ro"]
+    networks: [app]
+    ports:
+      - "127.0.0.1:4030:4030"
+
   # A failed try to make Madison's rules is tried again after 30 seconds, not 5 minutes (tests/11-rules-on-server.spec.ts).
   web:
     environment:
       MADISON_RULES_RETRY_MINUTES: "0.5"
       MADISON_OPENAI_URL: http://fake-model:4020
       MADISON_GEMINI_URL: http://fake-model:4020
+      MADISON_OPENROUTER_URL: http://fake-openrouter:4030
     # No test asks the real GitHub for the newest release: here it cannot be reached, which is silent (tests/05-update-notice.spec.ts).
     extra_hosts:
       - "github.com:127.0.0.1"
@@ -28,6 +41,7 @@ services:
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
       CODEX_BIN: /opt/fake-model/codex
       GEMINI_BIN: /opt/fake-model/gemini
+      MADISON_OPENROUTER_URL: http://fake-openrouter:4030
     volumes:
       - ./.github/fake-model:/opt/fake-model:ro
       # The fake codex and gemini say the versions that Madison runs.

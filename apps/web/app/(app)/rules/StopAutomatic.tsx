@@ -17,26 +17,27 @@ const STOP_KEY = [...MADISON_QUERY_KEY, 'stop-automatic-rules'];
 /** Whether a stop runs. A disconnect in that time would end it, and hide the names of the rules that are still on. */
 export const useStopsRules = () => useIsMutating({ mutationKey: STOP_KEY }) > 0;
 
-const rulesWord = (count: number) => (count === 1 ? '1 automatic rule' : `${count} automatic rules`);
+export const rulesWord = (count: number) => (count === 1 ? '1 automatic rule' : `${count} automatic rules`);
 
-const canStillBeOn = ({ failed, unsure }: StoppedRules) => failed.length > 0 || unsure !== null;
+export const canStillBeOn = ({ failed, unsure }: StoppedRules) => failed.length > 0 || unsure !== null;
 
 type Left = StoppedRules & { error?: string };
 
 /**
  * The answer of a stop after which rules can still be on. A long list of names scrolls, so that the buttons under it stay on the screen.
- * `error`: a new try got no answer. Then only that is true now, with the names of the rules that can still be on.
+ * `error`: a new try got no answer. Then only that is true now, with the names of the rules that can still be on. `turnsOff`: under a
+ * choice that says "Turn them off", in place of "pause".
  */
-export const WhatIsLeft = ({ stopped, failed, unsure, error }: Left) => (
+export const WhatIsLeft = ({ stopped, failed, unsure, error, turnsOff = false }: Left & { turnsOff?: boolean }) => (
   <>
     {(error
       ? [error, failed.length > 0 ? `These rules${unsure ? ', and maybe others,' : ''} can still change your ads:` : null]
       : [
-          stopped.length > 0 ? `Paused ${rulesWord(stopped.length)}.` : null,
+          stopped.length > 0 ? `${turnsOff ? 'Turned off' : 'Paused'} ${rulesWord(stopped.length)}.` : null,
           unsure,
           failed.length > 0
-            ? 'These rules can still change your ads. Try again, or pause them in Zernio:'
-            : 'Try again, or pause your rules in Zernio.',
+            ? `These rules can still change your ads. Try again, or ${turnsOff ? 'turn them off' : 'pause them'} in Zernio:`
+            : `Try again, or ${turnsOff ? 'turn your rules off' : 'pause your rules'} in Zernio.`,
         ]
     )
       .filter(Boolean)

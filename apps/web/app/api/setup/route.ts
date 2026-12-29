@@ -9,6 +9,7 @@ import {
   readSetup,
   readStoryRecord,
   storyOf,
+  wasSetupDone,
   type NextRuns,
   type SetupAnswer,
   type SetupStatus,
@@ -30,6 +31,16 @@ async function readStory(live: SetupStatus): Promise<SetupStory | null> {
   } catch {
     logger.warn('[setup] the step of the set-up is not read');
     return null;
+  }
+}
+
+/** Whether the person finished the set-up. False when the database does not say. */
+async function readFinished(): Promise<boolean> {
+  try {
+    return await wasSetupDone();
+  } catch {
+    logger.warn('[setup] not known whether the set-up was finished');
+    return false;
   }
 }
 
@@ -58,7 +69,7 @@ export const GET = withApiErrors('setup', async (request: Request) => {
     return null;
   });
   const setup = await readSetup(undefined, new URL(request.url).searchParams.get('look') === 'quick' ? 'quick' : 'all');
-  const [story, nextRuns] = await Promise.all([readStory(setup), readNextRuns()]);
+  const [story, nextRuns, finished] = await Promise.all([readStory(setup), readNextRuns(), readFinished()]);
   // The person can come back to the last step hours after its check ran.
   const checked = story?.current === 'done' && (await hadFirstChecks());
   const answer: SetupAnswer = {
@@ -69,6 +80,7 @@ export const GET = withApiErrors('setup', async (request: Request) => {
     earlierData: isSelfHosted() ? earlierData() : null,
     story,
     ...(checked ? { checked } : {}),
+    ...(finished ? { finished } : {}),
     nextRuns,
   };
   return NextResponse.json(answer, { headers: NO_STORE });

@@ -1,17 +1,19 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { newDatabaseId } from '@madison/core/api/database-id';
 import type { StagedConflict } from '@madison/core/madison/brain/store/chat-staged';
 import type { ChatResolution, ChatRoutine, ChatRoutineDates, ChatSession } from '@madison/core/madison';
 import { CLOUD_PROVIDER_KEYS } from '@madison/core/madison/setup/cloud-keys-contract';
 import { MODEL_NEEDED, modelNeededOf } from '@madison/core/madison/setup/model-needed';
+import type { ChatModelChoice } from '@madison/core/madison/providers/chat-models';
 import { isOwnerId } from '@madison/core/madison/owner-identity';
 import { ClaudeLoginCard } from '../claude-login/ClaudeLoginCard';
 import { type OnSignedIn, useClaudeLogin } from '../claude-login/claude-login-api';
 import { NoModelGiven, useModelNeed } from '../model-provider/model-need';
+import { ConnectProvider } from '../model-provider/ConnectProvider';
 import { ModelLine } from '../model-provider/ModelLine';
 import { CLOUD_KEYS_KEY, saveCloudModel, useCloudKeys } from '../settings/cloud-keys-api';
 import { ErrorBanner } from '../paged-list';
@@ -54,7 +56,8 @@ import {
   withTry,
 } from './message-queue';
 import { QueuedMessages } from './QueuedMessages';
-import { forgetSentImages, rememberSentImages, sentImageFiles } from './sent-images';
+import { forgetSent, rememberSent, sentAgain } from './sent-images';
+import { filesOfDraft } from './sent-files';
 import {
   didNothingAfter,
   failedMessage,
@@ -68,6 +71,7 @@ import {
   waitingPlan,
 } from './transcript';
 import { useChatSession } from './use-chat-session';
+import { useChatModels } from './use-chat-models';
 import { useConversations } from './use-conversations';
 import { useLiveLists } from './live-lists';
 import { SETUP_KEY, useSetup } from '../setup/use-setup';
@@ -85,14 +89,22 @@ const RECONNECT_NOTICE_MS = 4000;
 /** A queued message that met another chat's turn is tried again after this. */
 const CONFLICT_RETRY_MS = 5000;
 
-const modelChanged = (name: string) => `All chats now use ${name}. Change it in Settings.`;
+const modelChanged = (name: string) => `The model of this workspace is now ${name}. Change it in Settings.`;
 
 /**
  * A conversation started in plan mode is shown only once the service has it in plan mode; when that fails it is
  * deleted again, so a retry cannot run the first message in the default mode.
  */
-async function startConversation({ planFirst, title }: { planFirst: boolean; title?: string }): Promise<ChatSession> {
-  const session = await createSession({ title });
+async function startConversation({
+  planFirst,
+  title,
+  choice,
+}: {
+  planFirst: boolean;
+  title?: string;
+  choice?: ChatModelChoice;
+}): Promise<ChatSession> {
+  const session = await createSession({ title, choice });
   if (!planFirst) return session;
   try {
     await setMode({ sessionId: session.id, permissionMode: 'plan' });
@@ -139,6 +151,10 @@ export function MadisonChat({
   const [planFirst, setPlanFirst] = useState(false);
   const [addingFollowUp, setAddingFollowUp] = useState(false);
   const { needModel, withModel, dropNeed } = useModelNeed();
+  const [modelsOpen, setModelsOpen] = useState(false);
+  const [connecting, setConnecting] = useState(false);
+  const models = useChatModels(sessionId, { changedAt: transcript.modelChangedAt, connecting });
+  const closeConnect = useCallback(() => setConnecting(false), []);
   /** Changed once a model came for a message that waits in the box: the composer then sends it. */
   const [sendNow, setSendNow] = useState<string | null>(null);
   /** The last refusal of a message for want of a model, until a model came: in its chat, the line over the box opens the panel again. */
@@ -239,28 +255,33 @@ export function MadisonChat({
     setActionError(null);
     setDecisionError(null);
     // The id is minted before the request so the sender's previews are filed under it before its event can arrive on the stream.
-    rememberSentImages({ messageId, previews: draft.images.map((image) => URL.createObjectURL(image)) });
+    rememberSent(messageId, draft);
     const images = draft.images.map((image) => ({ mediaType: image.type, bytes: image.size }));
-    setOutgoing({ sessionId, messageId, text: draft.text, images, planMode });
+    setOutgoing({ sessionId, messageId, text: draft.text, images, ...filesOfDraft(draft), planMode });
     try {
       let target = sessionId;
       if (!target) {
         chat.draft();
-        const created = await startConversation({ planFirst: planMode, title: askTitle ?? undefined });
+        const choice = await models.forNewChat();
+        const created = await startConversation({ planFirst: planMode, title: askTitle ?? undefined, choice });
         target = created.id;
+        models.adopt(created.id);
         if (planMode) setStartedInPlan(created.id);
         setPlanFirst(false);
         setOutgoing((current) => (current?.messageId === messageId ? { ...current, sessionId: created.id } : current));
         setQueue((current) => adoptQueued(current, created.id));
         chat.adopt(created);
       }
+      await models.settled();
       await sendMessage({ sessionId: target, messageId, draft });
       setModelAsk((current) => (current?.sessionId === sessionId ? null : current));
       void chat.refresh();
       return null;
     } catch (error) {
-      forgetSentImages(messageId);
+      forgetSent(messageId);
       setOutgoing(null);
+      // A new chat that is refused can be so for its model: the button then shows what is there now.
+      if (!sessionId) void models.refresh();
       return error as Error;
     }
   };
@@ -268,6 +289,7 @@ export function MadisonChat({
   const asksModel = (error: Error, onReady: () => void) => {
     const came = () => {
       setModelAsk(null);
+      void models.refresh();
       if (openChat.current === sessionId) onReady();
     };
     if (openChat.current !== sessionId || !needModel(error, { onReady: came })) return false;
@@ -287,6 +309,13 @@ export function MadisonChat({
     return error === null;
   };
 
+  /** The model of this chat from its next message on. One of another provider starts a new chat: this one keeps its provider. */
+  const chooseModel = (choice: ChatModelChoice) => {
+    setActionError(null);
+    const startsNew = sessionId !== null && choice.provider !== models.menu?.current?.provider;
+    void models.choose(choice, { forNewChat: startsNew }).catch(fail);
+    if (startsNew) chat.draft();
+  };
   const pendingMode: Mode | null = mode.isPending ? mode.variables.permissionMode : null;
   const awaitingPlanEvent = sessionId !== null && sessionId === startedInPlan && transcript.lastSeq === 0;
   const planMode = sessionId ? (pendingMode ?? (awaitingPlanEvent ? 'plan' : transcript.permissionMode)) === 'plan' : planFirst;
@@ -442,17 +471,21 @@ export function MadisonChat({
     setTimeout(() => setRefused((current) => (current?.id === message.id ? null : current)), CONFLICT_RETRY_MS);
   };
   /**
-   * The press on the card of a used-up model: the whole workspace changes to the other one, and the message goes out once more when Madison
+   * The press on the card of a used-up model: the whole workspace changes to the other one, or this chat alone when it has a model of its own. The message goes out once more when Madison
    * neither did nor said anything for it.
    */
-  const changeModel = async ({ model, name }: { model: string | null; name: string }) => {
+  const changeModel = async ({ model, id, name }: NonNullable<ModelFix['otherModel']>) => {
     if (!sessionId || changingModel.current) return;
     changingModel.current = true;
     const failed = failedTurn && !mustQueue && saidNothingAfter(transcript.items, failedTurn.message) ? failedTurn.message : null;
     setActionError(null);
     try {
-      queryClient.setQueryData(CLOUD_KEYS_KEY, await saveCloudModel({ provider: 'gemini', model }));
-      setModelChange({ sessionId, after: transcript.lastSeq, name });
+      if (ownModel) await models.choose({ provider: 'gemini', model: id });
+      else {
+        queryClient.setQueryData(CLOUD_KEYS_KEY, await saveCloudModel({ provider: 'gemini', model }));
+        setModelChange({ sessionId, after: transcript.lastSeq, name });
+        void models.refresh();
+      }
       if (failed) await sendOnceMore(failed);
     } catch (error) {
       // With no answer the choice can still be saved: the page looks again.
@@ -462,7 +495,16 @@ export function MadisonChat({
       changingModel.current = false;
     }
   };
-  const fixFor = ({ what, provider, otherModel }: ModelFix): ChatFix | null => {
+  /** The model that a person chose for this chat, if any: Settings does not change it, and each person can. */
+  const ownModel = sessionId !== null && models.menu?.chosen ? models.menu.current : null;
+  const fixFor = ({ what, provider, otherModel, page }: ModelFix): ChatFix | null => {
+    if (what === 'page') return page ? { ...page, opensTab: true } : null;
+    if (ownModel && what === 'model' && !ofSetup) {
+      if (!cloud || !otherModel || ownModel.provider !== 'gemini') return { label: 'Change model', onOpen: () => setModelsOpen(true) };
+      return mustQueue || ownModel.model === otherModel.id
+        ? null
+        : { label: `Switch to ${otherModel.name}`, onPress: () => changeModel(otherModel) };
+    }
     // Not when the workspace runs on another provider meanwhile. When it has this model already, "Try again" is enough. And as that button,
     // not before the page is connected: the press could not send the message then.
     if (cloud && otherModel && !ofSetup && keys?.model.provider === 'gemini')
@@ -481,15 +523,15 @@ export function MadisonChat({
    */
   const sendOnceMore = async (failed: NonNullable<typeof failedTurn>['message'], { auto = false, afterWork = false, before = '' } = {}) => {
     if (!sessionId) return;
-    const images = await sentImageFiles(failed.messageId).catch(() => []);
+    const again = sentAgain(failed.messageId);
     if (openFailure.current !== failed.messageId) return;
     setActionError(null);
-    if (images.length < failed.images.length) {
+    if (again.images.length < failed.images.length || (again.files?.length ?? 0) < (failed.files?.length ?? 0)) {
       return setActionError(
-        `${before}That message had an image, and this page can no longer send it: attach it and send the message again.`,
+        `${before}That message had ${failed.files ? 'a file' : 'an image'}, and this page can no longer send it: attach it and send the message again.`,
       );
     }
-    const draft = { text: failed.text, images };
+    const draft = { text: failed.text, ...again };
     const unsureBefore = secondTry?.messageId === failed.messageId && secondTry.unsure;
     const thisTry = { sessionId, messageId: failed.messageId, draft };
     setTries((current) => withTry(current, { ...thisTry, going: true, unsure: unsureBefore }));
@@ -647,7 +689,7 @@ export function MadisonChat({
             onRespond={respondTo}
             edit={edit}
             onSignedIn={resendAfterLogin}
-            fix={toFix && owner ? fixFor(toFix) : null}
+            fix={toFix && (owner || (ownModel && toFix.what === 'model')) ? fixFor(toFix) : null}
             note={modelChange?.sessionId === sessionId ? { after: modelChange.after, message: modelChanged(modelChange.name) } : null}
             owner={owner}
             ofSetup={ofSetup}
@@ -674,7 +716,12 @@ export function MadisonChat({
               />
             ) : null}
             {error ? <ErrorBanner message={error} /> : null}
-            {claudeLogin?.state === 'needed' && !setupLoads && setup?.modelNone !== true && !failedLogin && !pending ? (
+            {claudeLogin?.state === 'needed' &&
+            (models.menu?.current?.provider ?? 'claude') === 'claude' &&
+            !setupLoads &&
+            setup?.modelNone !== true &&
+            !failedLogin &&
+            !pending ? (
               <ClaudeLoginCard login={claudeLogin} />
             ) : null}
             {sessionId && !ofSetup ? (
@@ -712,9 +759,23 @@ export function MadisonChat({
               onRemove={removeQueued}
             />
             <Composer
+              chatId={sessionId}
               busy={sessionId !== null && isBusy(transcript)}
               planMode={planMode}
-              model={sessionId ? transcript.model : null}
+              model={{
+                menu: models.menu,
+                failed: models.failed,
+                answered: sessionId ? transcript.model : null,
+                inChat: sessionId !== null,
+                keepsProvider: ofSetup,
+                open: modelsOpen,
+                onOpenChange: setModelsOpen,
+                onChoose: chooseModel,
+                onNeedModel: () =>
+                  void needModel({ details: { reason: MODEL_NEEDED, provider: null } }, { onReady: () => void models.refresh() }),
+                onConnect: () => setConnecting(true),
+                onRetry: () => void models.refresh(),
+              }}
               mcpServers={sessionId ? transcript.mcpServers : []}
               customTools={sessionId ? transcript.customTools : []}
               seed={changeAsk ?? ask}
@@ -772,6 +833,13 @@ export function MadisonChat({
             onDrawerOpenChange={(open) => setStagedDrawer(open ? sessionId : null)}
           />
         ) : null}
+        <ConnectProvider
+          open={connecting}
+          cloud={cloud}
+          providers={models.menu?.connectable ?? []}
+          onSaved={models.refresh}
+          onClose={closeConnect}
+        />
         <ReportDrawer report={shownReport ? reportViewOf(shownReport) : null} bodyRef={reportBody} onClose={() => setOpenReport(null)} />
       </div>
     </ReportsProvider>

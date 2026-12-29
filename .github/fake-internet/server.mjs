@@ -10,6 +10,7 @@
  * - `cloudflare-dns.com` (DNS over HTTPS, web_fetch's check of a name): the names of `DNS` below, and no other.
  * - `api.anthropic.com` and `generativelanguage.googleapis.com` (the check of a typed key): the fake model.
  * - `zernio.com`, `api.zernio.com` and `mcp.zernio.com`: the fake Zernio.
+ * - `storage.example.com` (where the browser sends a file of a chat): the fake Zernio too. The suite points the browser here itself.
  * - `shop.example`: a small page for web_fetch.
  *
  *   node .github/fake-internet/server.mjs names    # the names it answers, one a line (for the certificate and the hosts file)
@@ -126,6 +127,7 @@ const SITES = {
   'zernio.com': (request, response, url) => pass(request, response, FAKE_ZERNIO, `${url.pathname}${url.search}`),
   'api.zernio.com': (request, response, url) => pass(request, response, FAKE_ZERNIO, `${url.pathname}${url.search}`),
   'mcp.zernio.com': (request, response, url) => pass(request, response, FAKE_ZERNIO, `${url.pathname}${url.search}`),
+  'storage.example.com': (request, response, url) => pass(request, response, FAKE_ZERNIO, `${url.pathname}${url.search}`),
   'shop.example': (_request, response) => response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(PAGE),
 };
 

@@ -8,11 +8,13 @@ import { ZERNIO_FOR_ALERTS } from '@madison/core/madison/setup/cloud-keys-contra
 
 import { ANTHROPIC_KEY_KEY } from '../claude-login/anthropic-key-api';
 import { chosenPlatforms, Connections } from './Connections';
+import { loginOpens, loginOpensNoMore } from './login-opens';
 import { SetupPage } from './SetupPage';
 
+const h = vi.hoisted(() => ({ refresh: vi.fn() }));
 vi.mock('next/navigation', () => ({
   usePathname: () => '/setup',
-  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: h.refresh }),
   useSearchParams: () => new URLSearchParams(),
 }));
 
@@ -82,6 +84,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  loginOpensNoMore('google');
   vi.unstubAllGlobals();
 });
 
@@ -116,6 +119,25 @@ describe('the set-up steps', () => {
     expect(screen.getByRole('region', { name: 'Step 1 of 4: Connect your ads' })).toBeTruthy();
     expect(screen.queryAllByRole('group', { name: /^Step \d/ })).toHaveLength(0);
     expect(screen.getByRole('group', { name: 'Choose your ad accounts' })).toBeTruthy();
+  });
+  it('asks for the page with the new company name at once, but while a login opens only once that did not open', async () => {
+    const save = async () => {
+      h.refresh.mockClear();
+      current = setup({ company: { name: 'Acme Bikes', asksName: true } });
+      open();
+      fireEvent.change(await screen.findByLabelText('Company name'), { target: { value: 'Dani Bikes' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save name' }));
+      await vi.waitFor(() => expect(screen.queryByLabelText('Company name')).toBeNull());
+      await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    };
+    await save();
+    expect(h.refresh).toHaveBeenCalledOnce();
+    cleanup();
+    loginOpens('google');
+    await save();
+    expect(h.refresh).not.toHaveBeenCalled();
+    loginOpensNoMore('google');
+    expect(h.refresh).toHaveBeenCalledOnce();
   });
   const showModel = () =>
     render(

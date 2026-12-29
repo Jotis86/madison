@@ -2,14 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ErrorCodes } from '@madison/core/api/error-codes';
 import { ApiError } from '@madison/core/api/errors';
 
-const h = vi.hoisted(() => ({ requireStaffApi: vi.fn() }));
+const h = vi.hoisted(() => ({ requireStaffApi: vi.fn(), readRules: vi.fn() }));
+vi.mock('@madison/core/madison/user-rules/rules-before-delete', () => ({ readRulesBeforeDelete: h.readRules }));
 vi.mock('@madison/core/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('@/libs/auth', () => ({ requireStaffApi: h.requireStaffApi }));
 
 import { earlierData, resetEarlierData, SETUP_WAITS_MS } from '@/libs/setup/earlier-data';
 
 import { DELETE, GET } from '../../internal/setup/earlier-data/route';
-import { POST } from '../earlier-data/route';
+import { GET as readRules, POST } from '../earlier-data/route';
 
 const SITE = 'http://127.0.0.1:3000';
 const TOKEN = 'a1'.repeat(32);
@@ -36,6 +37,7 @@ beforeEach(() => {
   vi.stubEnv('MADISON_AUTH', 'local');
   vi.stubEnv('MADISON_SETUP_TOKEN', TOKEN);
   h.requireStaffApi.mockResolvedValue({ workspaceId: 'zernio' });
+  h.readRules.mockResolvedValue({ state: 'never-connected' });
 });
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -80,6 +82,53 @@ describe('the choice about the data of an earlier Madison', () => {
     // Given once: keep after fresh changes nothing.
     expect((await choose({ choice: 'keep' })).status).toBe(409);
     expect((await setupAsks()).body.choice).toBe('fresh');
+  });
+
+  const on = (over: object = {}) => ({ state: 'read', on: 3, automatic: 0, complete: true, readOnly: false, ...over });
+  const FRESH = { choice: 'fresh', confirm: 'delete' };
+
+  it.each([
+    ['a rule changes ads without asking', on({ automatic: 1 })],
+    ['Madison cannot read all rules', on({ complete: false })],
+    ['Madison has no key that works', { state: 'no-key' }],
+    ['Zernio gives no answer', new Error('made up')],
+  ])('deletes nothing without the choice of the person when %s', async (_, found) => {
+    if (found instanceof Error) h.readRules.mockRejectedValue(found);
+    else h.readRules.mockResolvedValue(found);
+    await setupAsks();
+    const answer = await choose(FRESH);
+    expect(answer.status).toBe(409);
+    expect(JSON.stringify(await answer.json())).toContain(
+      found instanceof Error
+        ? 'Nothing was deleted: Madison could not read your rules in Zernio. Try again.'
+        : 'Nothing was deleted: rules in Zernio can still change your ads.',
+    );
+    expect((await setupAsks()).body.choice).toBeNull();
+    expect((await choose({ ...FRESH, rules: 'off' })).status).toBe(400);
+    expect((await choose({ ...FRESH, rules: 'keep' })).status).toBe(200);
+    expect((await setupAsks()).body.choice).toBe('fresh');
+  });
+
+  it('starts fresh when no rule can change ads without asking, and asks Zernio only while a choice is open', async () => {
+    h.readRules.mockResolvedValue(on());
+    expect((await choose(FRESH)).status).toBe(409);
+    expect(h.readRules).not.toHaveBeenCalled();
+    await setupAsks();
+    expect((await choose(FRESH)).status).toBe(200);
+    expect(h.readRules).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives the page what goes on in Zernio, only to the owner and only while there is earlier data', async () => {
+    const page = () => readRules();
+    h.readRules.mockResolvedValue(on({ automatic: 2 }));
+    expect(await (await page()).json()).toEqual(on({ automatic: 2 }));
+    h.readRules.mockClear();
+    vi.stubEnv('MADISON_SETUP_TOKEN', '');
+    expect((await page()).status).toBe(409);
+    vi.stubEnv('MADISON_SETUP_TOKEN', TOKEN);
+    h.requireStaffApi.mockRejectedValue(new ApiError({ code: ErrorCodes.MISSING_CREDENTIALS, status: 401, message: 'Log in first' }));
+    expect((await page()).status).toBe(401);
+    expect(h.readRules).not.toHaveBeenCalled();
   });
 
   it('keeps the data at any time, and then cannot start fresh from the page', async () => {

@@ -2,3 +2,5 @@
 export const CHOICE_TILE =
   'flex h-20 min-w-0 cursor-pointer flex-col items-center justify-center gap-2 border border-border bg-card px-2 text-sm font-medium text-foreground transition-colors hover:bg-accent';
 export const CHOSEN_TILE = 'border-foreground ring-1 ring-foreground ring-inset';
+/** Four tiles stand two by two. */
+export const tileColumns = (tiles: number): string => (tiles === 4 ? 'grid-cols-2' : 'grid-cols-3');

@@ -20,6 +20,10 @@ const h = vi.hoisted(() => ({
   withdrawAgentApprovalForRequest: vi.fn(),
   interruptAgentSession: vi.fn(),
   readAgentSessionRuntime: vi.fn(),
+  readChatModels: vi.fn(),
+  chooseNewChatModel: vi.fn(),
+  requireNewChatModel: vi.fn(),
+  setChatModel: vi.fn(),
   readAgentProvider: vi.fn(),
   openAgentEventStream: vi.fn(),
   isOpen: vi.fn(async () => true),
@@ -68,6 +72,9 @@ vi.mock('@madison/core/madison', async () => {
     ...(await vi.importActual<typeof import('@madison/core/madison/chat/agent-backend')>('@madison/core/madison/chat/agent-backend')),
     ...(await vi.importActual<typeof import('@madison/core/madison/chat/contract')>('@madison/core/madison/chat/contract')),
     ...(await vi.importActual<typeof import('@madison/core/madison/chat/routine-draft')>('@madison/core/madison/chat/routine-draft')),
+    sentFileSchema: (
+      await vi.importActual<typeof import('@madison/core/madison/chat/chat-uploads')>('@madison/core/madison/chat/chat-uploads')
+    ).sentFileSchema,
     ...services,
   };
 });
@@ -84,6 +91,8 @@ import { GET as listFollowups, POST as createFollowup } from '../sessions/[id]/f
 import { POST as interrupt } from '../sessions/[id]/interrupt/route';
 import { POST as sendMessage } from '../sessions/[id]/messages/route';
 import { POST as setMode } from '../sessions/[id]/mode/route';
+import { GET as readModel, POST as setModel } from '../sessions/[id]/model/route';
+import { GET as readNewModel, PUT as chooseModel } from '../model/route';
 import { POST as respond } from '../sessions/[id]/respond/route';
 import { POST as restoreSession } from '../sessions/[id]/restore/route';
 import { POST as rewind } from '../sessions/[id]/rewind/route';
@@ -110,11 +119,13 @@ const message = ({
   text = 'What changed?',
   images = [],
   messageId = MESSAGE_ID,
-}: { text?: string; images?: File[]; messageId?: string | null } = {}) => {
+  files,
+}: { text?: string; images?: File[]; messageId?: string | null; files?: string } = {}) => {
   const form = new FormData();
   if (messageId) form.set('messageId', messageId);
   form.set('text', text);
   for (const image of images) form.append('images', image);
+  if (files !== undefined) form.set('files', files);
   return sendMessage(new NextRequest(`${BASE}/sessions/${SESSION_ID}/messages`, { method: 'POST', headers: PAGE, body: form }), segment());
 };
 const png = (bytes = 8) => new File([new Uint8Array(bytes)], 'shot.png', { type: 'image/png' });
@@ -256,6 +267,9 @@ describe('chat turn', () => {
       messageId: MESSAGE_ID,
       text: 'What changed?',
       images: [],
+      stills: [],
+      files: [],
+      userId: STAFF.userId,
       userEmail: 'mia@example.com',
       later: expect.any(Function),
     });
@@ -265,13 +279,22 @@ describe('chat turn', () => {
     expect((await message({ text: '', images: [new File([new Uint8Array([1, 2, 3])], 'a.png'), png(2)] })).status).toBe(202);
     expect(h.sendChatMessage.mock.calls[0][0].images).toEqual([Buffer.from([1, 2, 3]), Buffer.from([0, 0])]);
   });
-  it('400s a message with neither text nor image, more than five images, or no 24-hex messageId', async () => {
+  it('400s a message with neither text nor image, more than twenty images, or no 24-hex messageId', async () => {
     expect((await message({ text: '  ' })).status).toBe(400);
-    expect((await message({ images: Array.from({ length: 6 }, () => png()) })).status).toBe(400);
+    expect((await message({ images: Array.from({ length: 21 }, () => png()) })).status).toBe(400);
     expect((await message({ messageId: null })).status).toBe(400);
     expect((await message({ messageId: 'first' })).status).toBe(400);
     expect((await sendMessage(json(`/sessions/${SESSION_ID}/messages`, { text: 'json is not accepted' }), segment())).status).toBe(400);
     expect(h.sendChatMessage).not.toHaveBeenCalled();
+  });
+  it('takes files by the id of their upload, and never an address from the browser', async () => {
+    h.sendChatMessage.mockResolvedValue({ messageId: MESSAGE_ID, seq: 7 });
+    const file = { upload: '0b7f1f0e-3b5c-4f0e-9d59-0a1b2c3d4e5f', name: 'summer.mp4', kept: false };
+    const sent = JSON.stringify([{ ...file, url: 'https://evil.example/x.mp4' }]);
+    expect((await message({ text: '', files: sent })).status).toBe(202);
+    expect(h.sendChatMessage.mock.calls[0][0].files).toEqual([file]);
+    for (const bad of ['no json', '{}', JSON.stringify([{ ...file, upload: '../x' }]), JSON.stringify(Array(21).fill(file))])
+      expect((await message({ files: bad })).status).toBe(400);
   });
   it('413s images that total over 4 MB together, and takes exactly 4 MB', async () => {
     h.sendChatMessage.mockResolvedValue({ messageId: MESSAGE_ID, seq: 7 });
@@ -356,9 +379,58 @@ describe('chat turn', () => {
     expect((await interrupt(json(`/sessions/${SESSION_ID}/interrupt`, {}), segment())).status).toBe(200);
     expect(h.interruptAgentSession).toHaveBeenCalledWith({ sessionId: SESSION_ID });
   });
+  it('reads and changes the model of a chat and of new chats, for this person only, and takes no other form', async () => {
+    const menu = { groups: [], current: null, chosen: false, connectable: ['gemini'] };
+    const choice = { provider: 'claude', model: 'claude-opus-5-5' };
+    h.readChatModels.mockResolvedValue(menu);
+    h.setChatModel.mockResolvedValue(true);
+    const person = { workspaceId: WORKSPACE, userId: STAFF.userId };
+    const read = await readModel(new NextRequest(`${BASE}/sessions/${SESSION_ID}/model`), segment());
+    // No install of its own and no owner: this person can connect nothing.
+    expect(await read.json()).toEqual({ ...menu, connectable: [] });
+    expect(h.readChatModels).toHaveBeenLastCalledWith({ ...person, sessionId: SESSION_ID });
+    expect((await readNewModel()).status).toBe(200);
+    expect(h.readChatModels).toHaveBeenLastCalledWith(person);
+
+    expect((await setModel(json(`/sessions/${SESSION_ID}/model`, choice), segment())).status).toBe(200);
+    expect(h.setChatModel).toHaveBeenCalledExactlyOnceWith({ ...person, sessionId: SESSION_ID, choice });
+    expect((await chooseModel(json('/model', choice, 'PUT'))).status).toBe(200);
+    expect(h.chooseNewChatModel).toHaveBeenCalledExactlyOnceWith(person, choice);
+    for (const wrong of [
+      { provider: 'llama', model: null },
+      { provider: 'claude' },
+      { provider: 'claude', model: '--help' },
+      { provider: 'claude', model: 'a b' },
+      { ...choice, workspaceId: 'other' },
+    ]) {
+      expect((await setModel(json(`/sessions/${SESSION_ID}/model`, wrong), segment())).status).toBe(400);
+      expect((await chooseModel(json('/model', wrong, 'PUT'))).status).toBe(400);
+      expect((await createSession(json('/sessions', { choice: wrong }))).status).toBe(400);
+    }
+    expect(h.setChatModel).toHaveBeenCalledOnce();
+    expect(h.chooseNewChatModel).toHaveBeenCalledOnce();
+
+    h.setChatModel.mockResolvedValue(null);
+    expect((await setModel(json(`/sessions/${SESSION_ID}/model`, choice), segment())).status).toBe(404);
+    h.findChatSession.mockResolvedValue(null);
+    expect((await readModel(new NextRequest(`${BASE}/sessions/${SESSION_ID}/model`), segment())).status).toBe(404);
+  });
+  it('starts a chat with a model only after the check of it', async () => {
+    const choice = { provider: 'gemini', model: 'gemini-3.8-flash' };
+    h.createChatSession.mockResolvedValue({ id: SESSION_ID });
+    // The check says what to store.
+    h.requireNewChatModel.mockResolvedValue({ ...choice, model: null });
+    expect((await createSession(json('/sessions', { choice }))).status).toBe(201);
+    expect(h.requireNewChatModel).toHaveBeenCalledExactlyOnceWith({ workspaceId: WORKSPACE, userId: STAFF.userId }, choice);
+    expect(h.createChatSession).toHaveBeenCalledWith(expect.objectContaining({ choice: { ...choice, model: null } }));
+    h.createChatSession.mockClear();
+    h.requireNewChatModel.mockRejectedValue(new ApiError({ code: ErrorCodes.INVALID_FIELD_VALUE, status: 400, message: 'Not now' }));
+    expect((await createSession(json('/sessions', { choice }))).status).toBe(400);
+    expect(h.createChatSession).not.toHaveBeenCalled();
+  });
   it("says the chat's runtime and the runtime of new chats; null for what the agent does not say; 404 for a chat that is not there", async () => {
     const read = async () => readRuntime(new NextRequest(`${BASE}/sessions/${SESSION_ID}/runtime`), segment());
-    h.readAgentSessionRuntime.mockResolvedValue('claude');
+    h.readAgentSessionRuntime.mockResolvedValue({ runtime: 'claude', chosen: null });
     h.readAgentProvider.mockResolvedValue({ provider: { running: 'codex' }, codexLogin: null });
     expect(await (await read()).json()).toEqual({ runtime: 'claude', newChats: 'codex' });
     expect(h.readAgentSessionRuntime).toHaveBeenCalledWith({ sessionId: SESSION_ID });
@@ -522,7 +594,7 @@ describe('chat images', () => {
     for (const messageId of ['..', '../x', 'A'.repeat(24), `${MESSAGE_ID}.png`, `${MESSAGE_ID}\0`, '']) {
       expect((await read({ messageId })).status, messageId).toBe(404);
     }
-    for (const index of ['5', '-1', '00', '1.5', '0/../1', 'x', '']) expect((await read({ index })).status, index).toBe(404);
+    for (const index of ['20', '-1', '00', '1.5', '0/../1', 'x', '']) expect((await read({ index })).status, index).toBe(404);
     expect((await read({ id: '../x' })).status).toBe(400);
     expect(h.openAgentChatImage).not.toHaveBeenCalled();
   });

@@ -6,6 +6,8 @@ import { chatPermissionModeSchema, type AgentEvent } from './contract';
 const PROJECTIONS: Record<string, z.ZodType<ChatSessionState>> = {
   'session.init': z.object({ sdkSessionId: z.string(), model: z.string().nullable(), permissionMode: chatPermissionModeSchema }),
   'mode.changed': z.object({ permissionMode: chatPermissionModeSchema }),
+  // The choice of a person. With none (the provider's default), the next `session.init` says what runs.
+  'model.changed': z.object({ model: z.string().max(100).nullable() }),
   'session.status': z.object({ status: z.enum(MADISON_CHAT_SESSION_STATUSES) }),
 };
 

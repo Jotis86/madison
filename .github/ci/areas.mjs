@@ -79,7 +79,7 @@ export const AREAS = {
     'apps/web/components/',
   ],
   // With the server files that the Brain of packages/core imports.
-  scheduler: ['apps/scheduler/', 'packages/', 'apps/server/src/agent-paths.ts', 'apps/server/src/example-product.ts'],
+  scheduler: ['apps/scheduler/', 'packages/', 'scripts/stop-rules', 'apps/server/src/agent-paths.ts', 'apps/server/src/example-product.ts'],
   // The landing page: a static site that imports nothing from the other workspaces.
   landing: ['apps/landing/'],
   // The cloud Worker (MADISON_MODE=cloud), with what it bundles (infra/worker/test/imports.test.ts): the core's limits, brain
@@ -132,6 +132,7 @@ export const AREAS = {
     'apps/',
     'packages/core/',
     'scripts/setup',
+    'scripts/stop-rules',
     'scripts/install.sh',
     'compose.yaml',
     '.env.example',
@@ -150,6 +151,7 @@ export const AREAS = {
     'scripts/restore',
     'scripts/backup-lib.sh',
     'scripts/backup_files.py',
+    'scripts/stop-rules',
     'scripts/new-owner',
     'scripts/new-owner.sql',
     '.env.example',

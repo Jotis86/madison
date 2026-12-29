@@ -20,7 +20,7 @@ import type { MadisonQueries } from './types';
  * - `ad_change.ended`: what came of such a confirm later, read from Zernio (chat/confirmed-changes.ts): `confirmId` is the row of the confirm,
  *   and a failure has its reason in words for a person. No person did it.
  * - `ad_change.dismissed`: a person took a failed or unknown confirm out of the list. It changes nothing in the ad account.
- * - `rules.stopped`: a person pressed "Stop all automatic rules" (how many rules are paused and still on, with their ids up to a limit, and
+ * - `rules.stopped`: a person stopped all automatic rules, with the button or before an uninstall (`from: command`) (how many rules are paused and still on, with their ids up to a limit, and
  *   `sure`: whether Madison knows that it saw all rules).
  * - `limits.*`: what staff, the CPU guard or the kill switch did to a workspace's limits (packages/core/limits, its admin page).
  *   The kill switch's rows have the workspace id `_global`, which no workspace has.

@@ -1,7 +1,7 @@
 'use client';
 
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useState, type FormEvent } from 'react';
+import { useId, useState, type FormEvent } from 'react';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -11,8 +11,9 @@ import { Check, Copy, Trash2, UserPlus } from '@/components/ui/icons';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { toast } from '@/components/ui/sonner';
+import { Switch } from '@/components/ui/switch';
 
-import { deleteJson, postJson } from '../paged-list';
+import { deleteJson, postJson, putJson } from '../paged-list';
 import { useCloudKeys } from './cloud-keys-api';
 import { SettingsPanel } from './SettingsPanel';
 import { type Invite, type Member, PEOPLE_KEY, useWorkspacePeople } from './workspace-people';
@@ -52,6 +53,30 @@ function NewLink({ email, link, onDone }: { email: string; link: string; onDone:
           Done
         </Button>
       </div>
+    </div>
+  );
+}
+
+/** The owner's switch: off, each member uses the workspace's model. */
+function ModelSwitch({ on }: { on: boolean }) {
+  const queryClient = useQueryClient();
+  const id = useId();
+  const change = useMutation({
+    mutationFn: (next: boolean) => putJson('/api/settings/member-model', { on: next }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: PEOPLE_KEY }),
+    onError: failed,
+  });
+  return (
+    <div className="flex items-center justify-between gap-3 border-t border-border px-4 py-3">
+      <label htmlFor={id} className="text-sm text-foreground">
+        Members can choose the model
+      </label>
+      <Switch
+        id={id}
+        checked={change.isPending ? change.variables : on}
+        disabled={change.isPending}
+        onCheckedChange={(next) => change.mutate(next)}
+      />
     </div>
   );
 }
@@ -179,6 +204,7 @@ export function MembersPanel({ canInvite = true }: { canInvite?: boolean }) {
           </li>
         ))}
       </ul>
+      {owner && canInvite && data.membersChooseModel !== undefined ? <ModelSwitch on={data.membersChooseModel} /> : null}
     </SettingsPanel>
   );
 }

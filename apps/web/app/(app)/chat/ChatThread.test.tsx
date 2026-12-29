@@ -385,10 +385,12 @@ describe('ChatThread with a failed turn', () => {
     expect(button.disabled).toBe(false);
   });
   it('puts the line of a press after the entry where it was, and before what came later', () => {
-    const message = 'All chats now use Gemini 3.5 Flash-Lite. Change it in Settings.';
+    const message = 'The model of this workspace is now Gemini 3.5 Flash-Lite. Change it in Settings.';
     const asked = (seq: number, text: string) => stored(seq, 'user.message', { messageId: `u${seq}`, text, images: [], userEmail: null });
     const { container } = showEvents([asked(1, 'Before'), asked(12, 'After')], { note: { after: 9, message } });
-    expect(container.textContent).toMatch(/Before.*All chats now use Gemini 3\.5 Flash-Lite\. Change it in Settings\..*After/);
+    expect(container.textContent).toMatch(
+      /Before.*The model of this workspace is now Gemini 3\.5 Flash-Lite\. Change it in Settings\..*After/,
+    );
     expect(screen.getByText(message).closest('[role="alert"]')).toBeNull();
   });
   it('says what to do when the turn failed with no line of its own', () => {

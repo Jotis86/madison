@@ -20,6 +20,7 @@ const FILES = new Set([
   'scripts/restore',
   'scripts/backup-lib.sh',
   'scripts/backup_files.py',
+  'scripts/stop-rules',
   'scripts/new-owner',
   'scripts/new-owner.sql',
   '.env.example',

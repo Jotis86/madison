@@ -1036,6 +1036,12 @@ test('the Gemini runtime from the env: only on gemini, only with the proxy; GEMI
   )
   assert.deepEqual([...fromEnv.host.servers()].sort(), ['madison', 'zernio'])
   assert.ok(lines.some((l) => l.includes('odd_name is left out')))
+  // The person's own MCP servers, as they are at the time: they come and go in Settings.
+  const own: Record<string, McpServerConfig> = { 'custom-docs': { type: 'http', url: 'http://127.0.0.1:1/' } }
+  const withOwn = geminiFromEnv({ MADISON_PROVIDER: 'gemini', GEMINI_API_KEY: 'k' }, { ...cfg, customMcp: { configs: () => own } }, log)!
+  assert.deepEqual([...withOwn.host.servers()].sort(), ['custom-docs', 'madison', 'zernio'])
+  delete own['custom-docs']
+  assert.deepEqual([...withOwn.host.servers()].sort(), ['madison', 'zernio'])
 
   // No key in the settings: the key typed in the page, asked for on the callback route, in the web app's form only.
   const typed = `AIza${'k'.repeat(35)}`

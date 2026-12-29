@@ -1,6 +1,6 @@
 import { query } from '@anthropic-ai/claude-agent-sdk'
 import type { Options, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
-import { errorForLog, jobFailureWords, modelErrorKind, modelErrorText, type ModelProviderName, reportError } from '@madison/errors'
+import { errorForLog, jobFailureWords, modelErrorKindOf, modelErrorText, type ModelProviderName, reportError } from '@madison/errors'
 import { assertNoConnectors, baseOptions, expectedServers, jobGateHook, type Log, type SessionManager } from './agent.ts'
 import type { CallbackSender } from './callback.ts'
 import { callbackTargetOf, type Config } from './config.ts'
@@ -277,8 +277,8 @@ export class JobRunner {
   private failureText(code: string, message: string): string {
     if (!message.startsWith('agent run failed') && message !== LOGIN_NEEDED_MESSAGE) return jobFailureWords(`${code}: ${message}`)
     if (message.includes(NO_ENDPOINT_KEY)) return `${NO_ENDPOINT_KEY} Later checks run as planned.`
-    const provider = this.manager.codexServer ? 'codex' : this.manager.geminiHost ? 'gemini' : 'claude'
-    return modelErrorText({ provider, kind: modelErrorKind({ text: message }), run: 'job' })
+    const provider = this.manager.codexServer?.company ?? (this.manager.geminiHost ? 'gemini' : 'claude')
+    return modelErrorText({ provider, kind: modelErrorKindOf(provider, { text: message }), run: 'job' })
   }
 
   /** A read the gate refused and the job never made with the allowed tool goes in the log and in the result. */
@@ -432,7 +432,7 @@ export class JobRunner {
     // The access this job starts on: its refusal or its success says nothing of one typed while it ran.
     const access = this.manager.codexAccessId()
     const accessKind = this.manager.codexAccessKind()
-    const call = this.manager.lastCalls?.start('codex')
+    const call = this.manager.lastCalls?.start(codex.company)
     try {
       let answer: string
       try {
@@ -451,6 +451,8 @@ export class JobRunner {
         if (abort.signal.aborted) throw new JobError('internal', 'job timed out')
         const { message } = err as Error
         call?.failed({ type: isCodexUnauthorized(err) ? 'unauthorized' : null, text: message })
+        if (isCodexUnauthorized(err) && codex.company === 'openrouter')
+          throw new JobError('internal', 'agent run failed: OpenRouter refused the key (docs/user/model-providers.md): check it')
         if (isCodexUnauthorized(err)) {
           this.manager.codexRefused(access)
           throw new JobError(
@@ -460,10 +462,10 @@ export class JobRunner {
               : 'agent run failed: Codex is not logged in (docs/user/model-providers.md): log it in again',
           )
         }
-        throw new ModelRunError('codex', message)
+        throw new ModelRunError(codex.company, message)
       }
       // Codex answered: its sign-in works.
-      this.manager.codexWorked(access)
+      if (codex.company === 'codex') this.manager.codexWorked(access)
       call?.worked()
       if (!answer.trim()) throw new JobError('internal', 'agent process ended without a result')
       let structured: unknown

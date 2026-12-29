@@ -95,6 +95,9 @@ const COMPOSE_SECRETS = [
   'CODEX_MODEL',
   'GEMINI_MODEL',
   'GOOGLE_GEMINI_BASE_URL',
+  'MADISON_OPENROUTER',
+  'OPENROUTER_API_KEY',
+  'OPENROUTER_MODEL',
 ]
 
 /** An environment without the secrets that compose would pass on. */

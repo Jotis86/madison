@@ -8,6 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { MADISON_QUERY_KEY } from '../paged-list';
 import { Composer } from './Composer';
+import type { ModelButtonProps } from './ModelButton';
 import { keepDraft, leaveWhenSignedOut, takeDraft } from '@/libs/auth/signed-out';
 import { ViewerProvider } from '@/libs/auth/viewer';
 import { readDraft, readSelection } from './token-field-dom';
@@ -31,13 +32,32 @@ function newClient() {
   return client;
 }
 
+const MODEL: ModelButtonProps = {
+  menu: {
+    groups: [{ provider: 'claude', models: ['claude-opus-5-5'] }],
+    current: { provider: 'claude', model: 'claude-opus-5-5' },
+    chosen: false,
+    defaults: {},
+    connectable: [],
+  },
+  failed: false,
+  answered: null,
+  inChat: false,
+  open: false,
+  onOpenChange: vi.fn(),
+  onChoose: vi.fn(),
+  onNeedModel: vi.fn(),
+  onConnect: vi.fn(),
+  onRetry: vi.fn(),
+};
+
 const page = (seed: { token: string; text: string } | null = null, client = newClient()) => (
   <QueryClientProvider client={client}>
     <ViewerProvider userId="ana">
       <Composer
         busy={false}
         planMode={false}
-        model={null}
+        model={MODEL}
         mcpServers={[]}
         customTools={[]}
         seed={seed}

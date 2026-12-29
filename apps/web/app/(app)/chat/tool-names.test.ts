@@ -175,3 +175,18 @@ describe('tool names', () => {
     }
   });
 });
+
+describe('a tool of a server that the owner added', () => {
+  it('shows with the mark of its server and its real name, and never as a tool of Zernio', () => {
+    expect(toolLabel({ name: 'mcp__custom-zernio__posts_create_post', input: {} })).toBe('zernio (custom) · posts_create_post');
+    expect(toolStep({ name: 'mcp__custom-zernio__posts_create_post', input: {} })).toBeNull();
+  });
+  it('is never a gateway: the card shows the tool that runs, with its whole input', () => {
+    const call = { name: 'mcp__custom-numbers__call_operation', input: { operation_id: 'listPosts', arguments: { a: 1 } } };
+    expect(toolLabel(call)).toBe('numbers (custom) · call_operation');
+    expect(toolArguments(call)).toEqual(call.input);
+    const other = { name: 'mcp__custom-numbers__call_tool', input: { name: 'posts_list', arguments: {} } };
+    expect(toolLabel(other)).toBe('numbers (custom) · call_tool');
+    expect(toolArguments(other)).toEqual(other.input);
+  });
+});

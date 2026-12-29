@@ -13,6 +13,8 @@ on:
       - "apps/web/public/brand/madison-wordmark.svg"
       - "scripts/install.test.mjs"
       - "scripts/new-owner*"
+      - "scripts/stop-rules*"
+      - "scripts/update*"
       - "scripts/backup-lib.sh"
       - "scripts/backup-lock.test.mjs"
       - "scripts/checks/test-temp.mjs"
@@ -68,6 +70,10 @@ jobs:
       - run: node --test scripts/install.test.mjs
       # Another person takes over: what the script asks, and what it sends to the database.
       - run: node --test scripts/new-owner.test.mjs
+      # Before Madison goes away: what happens to the rules in Zernio, with a made-up `docker`.
+      - run: node --test scripts/stop-rules.test.mjs
+      # The update of a git clone, with a made-up remote, `docker`, backup and setup: each step, and what it says when one fails.
+      - run: node --test scripts/update.test.mjs
       # One backup or restore at a time, and what the next one says after a run that was cut off.
       - run: node --test scripts/backup-lock.test.mjs
       # scripts/setup in a terminal, as a person runs it on a Mac or on Linux: a clone, a typed name or --browser, and a `docker` that
@@ -80,5 +86,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           shellcheck -S warning scripts/setup
+          shellcheck -S warning scripts/stop-rules
+          shellcheck -S warning scripts/update
           shellcheck -s sh -S warning scripts/install.sh
           shellcheck -S warning scripts/release/release-assets

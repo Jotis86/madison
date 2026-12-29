@@ -3,6 +3,8 @@ import type { Page, Route } from '@playwright/test';
 /** Made-up hosts of pictures and videos: the browser gets their answers from the test, so no request leaves the computer. */
 
 export const MEDIA_HOST = 'https://media.example.com';
+/** Where the browser sends the files of a chat in the suite of cloud chats (.github/fake-internet/server.mjs). */
+export const STORAGE_NAME = 'storage.example.com';
 export const DRIVE_HOST = 'https://drive.google.com';
 
 /** In the place of Google's player. It says of which origin it is, and if it can reach the page around it. */
@@ -14,10 +16,13 @@ const DRIVE_PLAYER = `<!doctype html><title>Player</title><p id="origin"></p><p 
 </script>`;
 
 /** A real 1x1 PNG. */
-const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+export const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64',
+);
 
 /** A video of a phone's shape and six seconds, which the browser itself records from a drawing. */
-async function recordVideo(page: Page): Promise<Buffer> {
+export async function recordVideo(page: Page): Promise<Buffer> {
   const base64 = await page.evaluate(async () => {
     const canvas = document.createElement('canvas');
     canvas.width = 180;
@@ -65,7 +70,7 @@ function answerFile(route: Route, body: Buffer, contentType: string) {
 }
 
 /**
- * Answers for the made-up host: a video at `*.webm`, a picture at `*.png`, a web page at `/page`, and 404 for the rest. And for
+ * Answers for the made-up host: a video at `*.webm` and `/temp/*.mp4`, a picture at `*.png`, a web page at `/page`, and 404 for the rest. And for
  * Google Drive: a picture and a player of the test, never Google's own. Gives the list of every request of the page to another host than its own, in the order they came.
  */
 export async function answerMedia(page: Page): Promise<{ url: string; referrer: string | undefined }[]> {
@@ -73,7 +78,7 @@ export async function answerMedia(page: Page): Promise<{ url: string; referrer: 
   const asked: { url: string; referrer: string | undefined }[] = [];
   const own = new URL(page.url()).host;
   await page.route(
-    (url) => url.protocol === 'https:' && url.host !== own,
+    (url) => url.protocol === 'https:' && url.host !== own && url.host !== STORAGE_NAME,
     async (route) => {
       const url = route.request().url();
       asked.push({ url, referrer: (await route.request().allHeaders())['referer'] });
@@ -81,7 +86,9 @@ export async function answerMedia(page: Page): Promise<{ url: string; referrer: 
       if (origin === DRIVE_HOST && pathname === '/thumbnail') return answerFile(route, PNG, 'image/png');
       if (origin === DRIVE_HOST && pathname.endsWith('/preview')) return route.fulfill({ contentType: 'text/html', body: DRIVE_PLAYER });
       if (origin !== MEDIA_HOST) return route.abort();
-      if (pathname.endsWith('.webm')) return answerFile(route, video, 'video/webm');
+      // The files of `/temp/` are those that a person added in the chat (.github/fake-zernio/server.mjs).
+      if (pathname.endsWith('.webm') || (pathname.startsWith('/temp/') && pathname.endsWith('.mp4')))
+        return answerFile(route, video, 'video/webm');
       if (pathname.endsWith('.png')) return answerFile(route, PNG, 'image/png');
       if (pathname === '/page') return route.fulfill({ contentType: 'text/html', body: '<!doctype html><p>Not a video</p>' });
       return route.fulfill({ status: 404, body: '' });

@@ -112,7 +112,7 @@ test('start fresh asks in a modal for the typed word, and then setup deletes the
   await expect(earlier(page)).toContainText('kept it');
   await earlier(page).getByRole('button', { name: 'Start fresh' }).click();
   const go = modal.getByRole('button', { name: 'Delete', exact: true });
-  await expect(modal).toContainText('the database (the chats, reports, rules and findings');
+  await expect(modal).toContainText('the database (the chats, reports and findings');
   await expect(go).toBeDisabled();
   await modal.getByLabel('Type delete to confirm').fill('yes');
   await expect(go).toBeDisabled();

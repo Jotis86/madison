@@ -5,15 +5,18 @@ import { join } from 'node:path'
 import { errorForLog } from '@madison/errors'
 import { codexHome } from '../codex-login.ts'
 import { HttpError } from '../types.ts'
-import { codexEnv, type CodexServer, deleteCodexThreads, isCodexConversation } from './codex.ts'
+import { codexEnv, type CodexServer, deleteCodexThreads, isCodexConversation, isOpenRouterConversation } from './codex.ts'
 import { codexBinOf } from './codex-env.ts'
 import { startCodexRpc } from './codex-rpc.ts'
 import { type GeminiHost, geminiSessionOf, isGeminiConversation, removeGeminiSession } from './gemini.ts'
+import { openRouterHome } from './openrouter.ts'
 
 export type ChatFilesOptions = {
   dataDir: string
   /** The runtimes that are up, or null: a chat can be from a runtime that Madison does not run on any more. */
   codex: Pick<CodexServer, 'runningRpcs'> | null
+  /** The Codex of the chats on OpenRouter, with a folder of its own. */
+  openrouter?: Pick<CodexServer, 'runningRpcs'> | null
   gemini: Pick<GeminiHost, 'forgetChat'> | null
   log: (msg: string) => void
   /** For tests: starts the Codex of a delete. */
@@ -37,31 +40,37 @@ const keptWords = (failed: ReadonlySet<string>, noCodex: boolean): string =>
 
 /** Removes the files of `conversations` (a chat's own, the oldest first). One runtime that fails does not stop the other; then this fails. */
 export async function removeChatFiles(conversations: readonly string[], opts: ChatFilesOptions): Promise<void> {
-  if (!conversations.some((id) => isCodexConversation(id) || isGeminiConversation(id))) return
+  if (!conversations.some((id) => isCodexConversation(id) || isOpenRouterConversation(id) || isGeminiConversation(id))) return
   const failed = new Set<string>()
   let noCodex = false
   const kept = (runtime: string, err: unknown) => {
     failed.add(runtime)
     opts.log(`${runtime} files not removed: ${errorForLog(err)}`)
   }
-  const home = codexHome(opts.dataDir)
-  try {
-    await deleteCodexThreads(conversations, {
-      server: opts.codex,
-      home,
-      // With no key: a delete calls no model.
-      start: () =>
-        (opts.startCodex ?? startCodexRpc)({
-          bin: codexBinOf(process.env),
-          env: codexEnv(home),
-          cwd: home,
-          clientVersion: 'delete',
-        }),
-    })
-  } catch (err) {
-    kept('Codex', err)
-    const { code, syscall } = err as NodeJS.ErrnoException
-    noCodex = code === 'ENOENT' && !!syscall?.startsWith('spawn')
+  for (const { company, server, home } of [
+    { company: 'codex', server: opts.codex, home: codexHome(opts.dataDir) },
+    { company: 'openrouter', server: opts.openrouter ?? null, home: openRouterHome(opts.dataDir) },
+  ] as const) {
+    if (!conversations.some(company === 'codex' ? isCodexConversation : isOpenRouterConversation)) continue
+    try {
+      await deleteCodexThreads(conversations, {
+        server,
+        company,
+        home,
+        // With no key: a delete calls no model.
+        start: () =>
+          (opts.startCodex ?? startCodexRpc)({
+            bin: codexBinOf(process.env),
+            env: codexEnv(home),
+            cwd: home,
+            clientVersion: 'delete',
+          }),
+      })
+    } catch (err) {
+      kept('Codex', err)
+      const { code, syscall } = err as NodeJS.ErrnoException
+      noCodex ||= code === 'ENOENT' && !!syscall?.startsWith('spawn')
+    }
   }
   for (const id of conversations.filter(isGeminiConversation).map(geminiSessionOf)) {
     try {

@@ -155,7 +155,7 @@ const CLAUDE_CREDENTIALS = [
 ]
 
 /** The keys of the other model providers (docs/user/model-providers.md), and the custom endpoint, whose address can hold a key. */
-const PROVIDER_KEYS = ['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'GEMINI_API_KEY', 'GOOGLE_API_KEY']
+const PROVIDER_KEYS = ['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'OPENROUTER_API_KEY']
 
 test('a command that reads a credential of the Claude CLI or a key of another model provider is refused', () => {
   for (const name of [...CLAUDE_CREDENTIALS, ...PROVIDER_KEYS]) {

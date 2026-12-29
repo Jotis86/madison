@@ -442,6 +442,15 @@ export interface RulesOn {
   complete: boolean;
 }
 
+/**
+ * What goes on in Zernio when this install or its data is deleted. `never-connected`: this Madison had no Zernio. `no-key`: it had one, and
+ * has no key or login that works now. `readOnly`: the key may not pause a rule.
+ */
+export type RulesBeforeDelete = { state: 'never-connected' } | { state: 'no-key' } | ({ state: 'read'; readOnly: boolean } & RulesOn);
+/** Whether the person must say what happens to the rules: one changes ads without asking, or can do so and Madison does not see it. */
+export const asksAboutRules = (found: RulesBeforeDelete): boolean =>
+  found.state === 'no-key' || (found.state === 'read' && (found.automatic > 0 || !found.complete));
+
 /** The rules Madison's key sees on one of its ad accounts through another connection. The sweeps read none of them. */
 export interface RulesElsewhere {
   customerId: string;

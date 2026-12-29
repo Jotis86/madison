@@ -20,7 +20,7 @@ export function fitTitle(reply: string): string {
 }
 
 /**
- * Swaps the first-line `placeholder` for a title that the agent writes with the login or key of the chats. When the agent
+ * Swaps the first-line `placeholder` for a title that the agent writes on the provider of this chat. When the agent
  * is down, slow or answers no title, the chat keeps the placeholder; a chat renamed meanwhile keeps its name.
  */
 export async function writeChatTitle({
@@ -35,7 +35,7 @@ export async function writeChatTitle({
   placeholder: string;
 }): Promise<void> {
   try {
-    const title = fitTitle(await agentBackend().writeTitle({ text: text.slice(0, MESSAGE_SAMPLE_LENGTH) }));
+    const title = fitTitle(await agentBackend().writeTitle({ sessionId, text: text.slice(0, MESSAGE_SAMPLE_LENGTH) }));
     if (title) await replaceChatTitle(getDb(), { workspaceId, sessionId, from: placeholder, to: title });
   } catch (error) {
     logger.warn('[madison/chat] no title from the agent, keeping the first line', { sessionId, error });

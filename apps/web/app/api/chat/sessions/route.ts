@@ -3,7 +3,13 @@ import { z } from 'zod';
 
 import { isValidObjectId } from '@madison/core/api/database-id';
 import { logger } from '@madison/core/logger';
-import { chatPermissionModeSchema, createChatSession, listChatSessions } from '@madison/core/madison';
+import {
+  chatModelChoiceSchema,
+  chatPermissionModeSchema,
+  createChatSession,
+  listChatSessions,
+  requireNewChatModel,
+} from '@madison/core/madison';
 import { settleAdChanges } from '@madison/core/madison/chat/settle-ad-changes';
 
 import { afterAnswer } from '@/libs/api/after-answer';
@@ -18,10 +24,7 @@ const chatSessionsQuerySchema = z.object({
 
 const createChatSessionBodySchema = z.object({
   permissionMode: chatPermissionModeSchema.optional().default('default'),
-  model: z
-    .string()
-    .regex(/^claude-[a-z0-9.-]{1,60}$/, { error: 'Invalid model format' })
-    .optional(),
+  choice: chatModelChoiceSchema.optional(),
   title: z.string().trim().min(1).max(200).optional(),
 });
 
@@ -46,8 +49,16 @@ export const POST = withApiErrors('chat/sessions/create', async (req: NextReques
   const input = await readJsonBody(req);
   const parsed = createChatSessionBodySchema.safeParse(input);
   if (!parsed.success) throw zodToApiError(parsed.error, { input });
-  const { permissionMode, model, title } = parsed.data;
-  const session = await createChatSession({ workspaceId: staff.workspaceId, userEmail: staff.email, permissionMode, model, title });
+  const { permissionMode, choice, title } = parsed.data;
+  // A name from the browser is never trusted.
+  const checked = choice && (await requireNewChatModel({ workspaceId: staff.workspaceId, userId: staff.userId }, choice));
+  const session = await createChatSession({
+    workspaceId: staff.workspaceId,
+    userEmail: staff.email,
+    permissionMode,
+    choice: checked,
+    title,
+  });
   logger.info('[chat/sessions/create] end', { workspaceId: staff.workspaceId, chatId: session.id, ms: Date.now() - started });
   return NextResponse.json({ session }, { status: 201, headers: NO_STORE });
 });

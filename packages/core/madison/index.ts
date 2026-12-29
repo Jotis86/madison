@@ -67,7 +67,10 @@ export { createChatSession } from './chat/create-session';
 export { listChatSessions, listDeletedChatSessions, readChatSession } from './chat/list-sessions';
 export type { ChatSessionDetail, ChatSessionsPage } from './chat/list-sessions';
 export { sendChatMessage } from './chat/send-message';
+export { completeChatUpload, sentFileSchema, startChatUpload } from './chat/chat-uploads';
+export type { ChatFile } from '@madison/chat-tools';
 export { setChatMode } from './chat/set-mode';
+export { chooseNewChatModel, readChatModels, requireNewChatModel, setChatModel } from './chat/chat-models';
 export { rewindChatSession } from './chat/rewind-session';
 export { purgeChatSession, removeChatSession, renameChatSession, restoreDeletedChatSession } from './chat/edit-session';
 export { purgeExpiredChats } from './chat/purge-chats';
@@ -108,6 +111,16 @@ export { changeAnthropicKey, claudeLoginInSettings, deleteAnthropicKey } from '.
 export { readModelChoice, readProviderKeyStatus, readStoredEndpointKey, readStoredProviderKey } from './secrets/provider-key';
 export type { ModelChoice, ProviderKeyStatus } from './secrets/provider-key';
 export { changeModelChoice, changeProviderKey, deleteProviderKey } from './setup/change-provider';
+export {
+  addMcpServer,
+  checkMcpServer,
+  customMcpOn,
+  listMcpServers,
+  readMcpServersForAgent,
+  removeMcpServer,
+  tellAgentOfMcpServers,
+  updateMcpServer,
+} from './setup/mcp-servers';
 export { hasWorkingAdAccount } from './setup/contract';
 export type {
   AdsConnection,
@@ -128,6 +141,7 @@ export {
   CHAT_IMAGES_MAX_TOTAL_BYTES,
   CHAT_IMAGES_PER_MESSAGE,
   CHAT_MESSAGE_MAX_LENGTH,
+  chatModelChoiceSchema,
   chatPermissionModeSchema,
   chatResolutionSchema,
 } from './chat/contract';

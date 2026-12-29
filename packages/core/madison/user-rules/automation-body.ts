@@ -222,6 +222,9 @@ const zernioOrigin = (env: Record<string, string | undefined>) => (env.ZERNIO_UR
 export const ruleEditUrl = (id: string, env: Record<string, string | undefined> = process.env) =>
   `${zernioOrigin(env)}/dashboard/automations/${encodeURIComponent(id)}`;
 
+/** Zernio's own list of automations, where a person turns a rule off without Madison. */
+export const ruleListUrl = (env: Record<string, string | undefined> = process.env) => `${zernioOrigin(env)}/dashboard/automations`;
+
 /** Where a new ad rule is made in Zernio's own app: its rule builder, with the kind already picked. */
 export const ruleBuilderUrl = (env: Record<string, string | undefined> = process.env) =>
   `${zernioOrigin(env)}/dashboard/automations/new?kind=ad_rule`;

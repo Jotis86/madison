@@ -119,11 +119,11 @@ describe('madison agent client', () => {
   });
   it('asks for a chat title with the message text and reads the title back', async () => {
     fetchMock.mockResolvedValue(Response.json({ title: 'Meta CPA jump' }));
-    expect(await writeAgentTitle({ text: 'Why did Meta CPA jump?' })).toBe('Meta CPA jump');
+    expect(await writeAgentTitle({ text: 'Why did Meta CPA jump?', sessionId: SESSION_ID })).toBe('Meta CPA jump');
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe('https://madison-agent.test/titles');
     expect(init?.method).toBe('POST');
-    expect(JSON.parse(String(init?.body))).toEqual({ text: 'Why did Meta CPA jump?' });
+    expect(JSON.parse(String(init?.body))).toEqual({ text: 'Why did Meta CPA jump?', sessionId: SESSION_ID });
   });
   it('sends the version of the staged set with an approve; an agent service that does not know it publishes nothing, and says why', async () => {
     const about = { sessionId: SESSION_ID, userEmail: 'mia@example.com' };
@@ -405,18 +405,24 @@ describe('madison agent client', () => {
   });
   it("reads a chat's runtime from GET /sessions/:id, and null from a service that does not say or names one it does not know", async () => {
     fetchMock.mockResolvedValueOnce(Response.json({ session, openRequests: [], runtime: 'codex' }));
-    expect(await readAgentSessionRuntime({ sessionId: SESSION_ID })).toBe('codex');
+    expect(await readAgentSessionRuntime({ sessionId: SESSION_ID })).toEqual({ runtime: 'codex', chosen: null });
     expect(fetchMock.mock.calls[0][0]).toBe(`https://madison-agent.test/sessions/${SESSION_ID}`);
     fetchMock.mockResolvedValueOnce(Response.json({ session, openRequests: [] }));
-    expect(await readAgentSessionRuntime({ sessionId: SESSION_ID })).toBeNull();
+    expect(await readAgentSessionRuntime({ sessionId: SESSION_ID })).toEqual({ runtime: null, chosen: null });
     fetchMock.mockResolvedValueOnce(Response.json({ session, openRequests: [], runtime: 'llama' }));
-    expect(await readAgentSessionRuntime({ sessionId: SESSION_ID })).toBeNull();
+    expect(await readAgentSessionRuntime({ sessionId: SESSION_ID })).toEqual({ runtime: null, chosen: null });
+    fetchMock.mockResolvedValueOnce(Response.json({ session: { ...session, provider: 'gemini', model: 'gemini-x' }, runtime: 'gemini' }));
+    expect(await readAgentSessionRuntime({ sessionId: SESSION_ID })).toEqual({
+      runtime: 'gemini',
+      chosen: { provider: 'gemini', model: 'gemini-x' },
+    });
   });
   it.each([
     ['not_found', 404, 404],
     ['invalid_request', 400, 400],
     ['conflict', 409, 409],
     ['busy', 503, 503],
+    ['starting', 503, 503],
     ['unauthorized', 401, 502],
     ['internal', 500, 502],
   ])('relays the service error %s (%i) as %i, with its message only when it is for the person', async (code, upstream, relayed) => {

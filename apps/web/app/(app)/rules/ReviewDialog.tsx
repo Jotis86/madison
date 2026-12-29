@@ -30,7 +30,7 @@ function Review({ review: { rule, now, past } }: { review: RuleReview }) {
     <div className="space-y-4 text-sm">
       {rule.approval === 'automatic' ? (
         <Callout tone="danger" title="No person approves each change">
-          This rule changes your live ads by itself, when its conditions are true.
+          This rule changes your live ads by itself, when its conditions are true. It runs in Zernio, also when Madison is off.
         </Callout>
       ) : (
         <Callout title="It asks before each change">{`${rule.approvers.join(', ')} can approve. Without an approval, nothing changes.`}</Callout>

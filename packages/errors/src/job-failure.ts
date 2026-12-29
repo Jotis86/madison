@@ -8,7 +8,7 @@ export interface JobFailure {
   provider: ModelProviderName | null;
 }
 
-const PROVIDERS: readonly ModelProviderName[] = ['claude', 'codex', 'gemini'];
+const PROVIDERS: readonly ModelProviderName[] = ['claude', 'codex', 'gemini', 'openrouter'];
 const KINDS = Object.keys({
   key: 1,
   login: 1,

@@ -48,6 +48,8 @@ export class FakeAcpAgent {
   replay: Record<string, unknown>[] = []
   /** What session/load answers, when not newSessionError. */
   loadError: { code: number; message: string; data?: unknown } | null = null
+  /** What session/set_model answers, when it refuses the model. */
+  modelError: { code: number; message: string } | null = null
   /** Runs while authenticate is answered, before its answer. */
   onAuthenticate: (() => void) | null = null
   /** The version initialize reports. */
@@ -161,6 +163,9 @@ export class FakeAcpAgent {
         await new Promise((r) => setImmediate(r))
         return reply({})
       case 'session/close':
+        return reply({})
+      case 'session/set_model':
+        if (this.modelError) return fail(this.modelError)
         return reply({})
       case 'session/cancel':
         this.cancel?.()

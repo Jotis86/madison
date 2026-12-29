@@ -3,7 +3,7 @@ import { madisonSecrets } from '../../db/schema/madison-secrets';
 import { type AuditDetail, recordAudit } from '../audit-log';
 import { holdWorkspace } from '../hold-workspace';
 import { workspaceContext } from '../workspace-context';
-import type { MadisonDb } from '../types';
+import type { MadisonDb, MadisonQueries } from '../types';
 
 const t = madisonSecrets;
 
@@ -86,25 +86,23 @@ const requestPerson = (): string | null => workspaceContext()?.userId ?? null;
  * last 4 characters), in the same transaction. `actorUserId`: the person; by default the one of the request, if any. `about`: more plain facts
  * for that row.
  */
-export async function putSecret(
-  db: MadisonDb,
-  {
-    workspaceId,
-    name,
-    sealed,
-    last4,
-    actorUserId = requestPerson(),
-    about,
-  }: Secret & { sealed: string; last4: string; actorUserId?: string | null; about?: AuditDetail },
+export async function putSecret(db: MadisonDb, secret: NewSecret): Promise<void> {
+  await db.transaction((tx) => putSecretIn(tx, secret));
+}
+
+type NewSecret = Secret & { sealed: string; last4: string; actorUserId?: string | null; about?: AuditDetail };
+
+/** `putSecret` in a transaction of the caller, with the rows that belong to the value. */
+export async function putSecretIn(
+  tx: MadisonQueries,
+  { workspaceId, name, sealed, last4, actorUserId = requestPerson(), about }: NewSecret,
 ): Promise<void> {
-  await db.transaction(async (tx) => {
-    await holdWorkspace(tx, workspaceId);
-    await tx
-      .insert(t)
-      .values({ workspaceId, name, sealed, last4 })
-      .onConflictDoUpdate({ target: [t.workspaceId, t.name], set: { sealed, last4, updatedAt: new Date() } });
-    if (isKey(name)) await recordAudit(tx, { workspaceId, action: 'key.changed', actorUserId, detail: { ...about, name, last4 } });
-  });
+  await holdWorkspace(tx, workspaceId);
+  await tx
+    .insert(t)
+    .values({ workspaceId, name, sealed, last4 })
+    .onConflictDoUpdate({ target: [t.workspaceId, t.name], set: { sealed, last4, updatedAt: new Date() } });
+  if (isKey(name)) await recordAudit(tx, { workspaceId, action: 'key.changed', actorUserId, detail: { ...about, name, last4 } });
 }
 
 /**
@@ -134,16 +132,21 @@ export async function replaceSecret(
 }
 
 /** Removes a value. Nothing happens when there is none; a key that was there leaves an audit row (`key.removed`, with `about`). */
-export async function deleteSecret(
-  db: MadisonDb,
-  { workspaceId, name, actorUserId = requestPerson(), about }: Secret & { actorUserId?: string | null; about?: AuditDetail },
+export async function deleteSecret(db: MadisonDb, secret: GoneSecret): Promise<void> {
+  await db.transaction((tx) => deleteSecretIn(tx, secret));
+}
+
+type GoneSecret = Secret & { actorUserId?: string | null; about?: AuditDetail };
+
+/** `deleteSecret` in a transaction of the caller. */
+export async function deleteSecretIn(
+  tx: MadisonQueries,
+  { workspaceId, name, actorUserId = requestPerson(), about }: GoneSecret,
 ): Promise<void> {
-  await db.transaction(async (tx) => {
-    const removed = await tx
-      .delete(t)
-      .where(and(eq(t.workspaceId, workspaceId), eq(t.name, name)))
-      .returning({ name: t.name });
-    if (removed.length > 0 && isKey(name))
-      await recordAudit(tx, { workspaceId, action: 'key.removed', actorUserId, detail: { ...about, name } });
-  });
+  const removed = await tx
+    .delete(t)
+    .where(and(eq(t.workspaceId, workspaceId), eq(t.name, name)))
+    .returning({ name: t.name });
+  if (removed.length > 0 && isKey(name))
+    await recordAudit(tx, { workspaceId, action: 'key.removed', actorUserId, detail: { ...about, name } });
 }

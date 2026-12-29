@@ -143,11 +143,12 @@ export function Connections({
   useEffect(() => onHeld?.(held), [onHeld, held]);
   // A step of the story that goes away (another window moved it on) holds nothing any more.
   useEffect(() => () => onHeld?.(false), [onHeld]);
-  // A Codex or a Gemini install runs nothing new on Claude: its step shows the Codex sign-in or the Gemini key, not Claude and
+  // An install on another provider runs nothing new on Claude: its step shows the login or the key of that one, not Claude and
   // Claude Code.
   const codex = !agentDown && setup.model?.runtime === 'codex' ? setup.model : null;
   const gemini = !agentDown && setup.model?.runtime === 'gemini' ? setup.model : null;
-  const other = codex ?? gemini;
+  const openRouter = !agentDown && setup.model?.runtime === 'openrouter' ? setup.model : null;
+  const other = codex ?? gemini ?? openRouter;
   const claudeNeedsYou = !other && (agentDown || claude?.state !== 'ok');
   // The agent can miss an answer, or start again. The sign-in below stays as it was then: without it, a login that is open ends.
   const nowKnown = guided && other ? null : claude;

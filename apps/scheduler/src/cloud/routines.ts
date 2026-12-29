@@ -1,6 +1,7 @@
 import { isWorkspaceDeleted } from '@madison/core/db/workspace-deleted';
 import type { ChatAnswer, WorkspaceChatRpc } from '@madison/core/madison/workspace-chat-rpc';
 import { isMemberEmail } from '@madison/core/madison/members/members';
+import { isHeldToWorkspaceModel } from '@madison/core/madison/members/workspace-model';
 import { type DueChatRoutineCursor, hasDueChatRoutine } from '@madison/core/madison/repositories/chat-routines.repository';
 import type { CloudProvider } from '@madison/core/madison/setup/cloud-keys-contract';
 import type { ModelState } from '@madison/core/madison/setup/model-state';
@@ -37,12 +38,15 @@ export function objectRoutines({
   object,
   workspaceId,
   isMember,
+  isHeld,
   modelOf,
   clock = Date.now,
 }: {
   object: RoutineObject;
   workspaceId: string;
   isMember: (userEmail: string) => Promise<boolean>;
+  /** Whether the owner holds this person to the workspace's model. */
+  isHeld: (userEmail: string) => Promise<boolean>;
   /** The model of this provider, or of the one that the workspace chose for new chats. */
   modelOf: (provider?: CloudProvider) => Promise<ModelState>;
   clock?: () => number;
@@ -85,7 +89,8 @@ export function objectRoutines({
     },
     open: async () => undefined,
     send: async (message) => {
-      const answer: ChatAnswer<{ seq: number }> = await inTime(object.sendMessage(workspaceId, message));
+      const held = (await isHeld(message.userEmail)) ? { onWorkspaceModel: true } : {};
+      const answer: ChatAnswer<{ seq: number }> = await inTime(object.sendMessage(workspaceId, { ...message, ...held }));
       if (answer.ok) return null;
       if (answer.status === 409) return { wait: ROUTINE_WAITS.busy, retryMs: 5 * MINUTE_MS };
       if (answer.status === 429) return { wait: ROUTINE_WAITS.limit, retryMs: 60 * MINUTE_MS };
@@ -163,6 +168,7 @@ export async function runCloudRoutines({
             object: objectOf(workspaceId),
             workspaceId,
             isMember,
+            isHeld: (email) => isHeldToWorkspaceModel(db, workspaceId, { email }),
             modelOf: (provider) => modelOf(db, workspaceId, provider),
             clock,
           });

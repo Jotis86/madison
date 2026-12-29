@@ -68,6 +68,7 @@ test('a real archive: the install files come out, with no `.env`, no `company`, 
     'new-owner.sql',
     'restore',
     'setup',
+    'stop-rules',
   ])
   // Every guide: the messages of Madison name them, and they link to each other.
   assert.deepEqual(readdirSync(join(dir, 'docs/user')).sort(), readdirSync(join(REPO, 'docs/user')).sort())

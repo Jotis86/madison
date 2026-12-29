@@ -138,6 +138,8 @@ describe.each(MODES)('without a session, %s', (mode) => {
     h.mode = mode;
     vi.stubEnv('MADISON_MODE', mode === 'cloud' ? 'cloud' : '');
     vi.stubEnv('MADISON_AUTH', mode === 'local' ? 'local' : '');
+    // Its routes are there only with it, and then they ask who calls.
+    vi.stubEnv('MADISON_OPENROUTER', 'true');
     vi.stubGlobal('fetch', async (input: unknown) => {
       h.reads.push(`fetch ${String(input)}`);
       throw new Error('a call to another service without a session');

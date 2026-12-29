@@ -8,6 +8,9 @@ export type Session = {
   sdkSessionId: string | null
   userEmail: string
   permissionMode: PermissionMode
+  /** The provider that a person chose for this chat, or null: the one of new work. A chat with a conversation stays on its runtime. */
+  provider: 'claude' | 'codex' | 'gemini' | 'openrouter' | null
+  /** The model that a person chose for this chat, or null: the one of its provider. */
   model: string | null
   status: SessionStatus
   lastSeq: number
@@ -65,6 +68,8 @@ export type ErrorCode =
   | 'invalid_request'
   | 'conflict'
   | 'busy'
+  // POST /sessions/:id/messages: the runtime of the chat still starts, and nothing was stored.
+  | 'starting'
   | 'internal'
   // POST /rules/draft (rule-draft.ts): no Claude login, a run that took too long, a run that failed.
   | 'login_needed'

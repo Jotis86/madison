@@ -19,8 +19,8 @@ const AHEAD_MS = 5 * 60_000;
 export interface Updates {
   /** The version that runs. */
   version: string;
-  /** Whether Madison checks for new versions. */
-  on: boolean;
+  /** Whether Madison checks for new versions. Null: the public releases are not for this install, so there is nothing to turn on. */
+  on: boolean | null;
   /** Whether the check of the day is still to do. */
   due: boolean;
   /** The newer release, with the command that gets it (null: the install does not say one). Null when there is none, or when it is off. */
@@ -34,7 +34,11 @@ const lastDay = (now: Date) => ({
   to: new Date(now.getTime() + AHEAD_MS).toISOString(),
 });
 
+/** scripts/setup writes `none` for a clone of another repository or of a file: it gets its new versions from there. */
+const hasReleases = () => process.env.MADISON_UPDATE_COMMAND?.trim() !== 'none';
+
 export async function readUpdates(now = new Date()): Promise<Updates> {
+  if (!hasReleases()) return { version: MADISON_VERSION, on: null, due: false, update: null };
   const [row] = await getDb()
     .select({ map: madisonState.pendingFindings })
     .from(madisonState)
@@ -122,7 +126,7 @@ async function askGitHub(): Promise<string | null> {
 
 /** The check of the day, when it is still to do. */
 export async function checkForUpdate(now = new Date()): Promise<void> {
-  if (!(await takeCheck(now))) return;
+  if (!hasReleases() || !(await takeCheck(now))) return;
   const newest = await askGitHub();
   if (newest) await store({ newest });
 }

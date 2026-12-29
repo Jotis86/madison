@@ -82,6 +82,8 @@ export const agentGateSchema = agentLoginAnswerSchema.extend({
   /** Codex goes to a custom endpoint (true only; never its address). With `codexKey` null, the endpoint has no key. */
   codexEndpoint: z.literal(true).optional().catch(undefined),
   geminiKey: z.enum(['settings', 'app']).nullable().optional().catch(undefined),
+  /** The same of OpenRouter, while it is started. */
+  openrouterKey: z.enum(['settings', 'app']).nullable().optional().catch(undefined),
 });
 
 /** The login that the install's runtime needs, and whether it is missing. */
@@ -104,11 +106,14 @@ export type ModelLogin =
       /** There is no Codex program to log in with. */
       programMissing?: true;
     }
-  | { runtime: 'gemini'; needed: boolean; signedIn: boolean; how: 'settings_key' | 'app_key' | null };
+  | { runtime: 'gemini' | 'openrouter'; needed: boolean; signedIn: boolean; how: 'settings_key' | 'app_key' | null };
+
+const keyFrom = (source: 'settings' | 'app' | null | undefined) =>
+  source === 'settings' ? ('settings_key' as const) : source === 'app' ? ('app_key' as const) : null;
 
 /**
  * Which login the install needs: Claude's on a Claude install, Codex's while Codex runs (`MADISON_PROVIDER=codex` or the page's
- * choice), and a Gemini key while Gemini runs: on those two, nothing new runs on Claude. A Gemini install has no
+ * choice), and a Gemini or an OpenRouter key while one of these runs: on those, nothing new runs on Claude. A Gemini install has no
  * subscription sign-in: it needs `GEMINI_API_KEY` in the settings, or a key typed in the page (`geminiKey`). A Gemini service
  * from before `geminiKey` ran titles, jobs and drafts on Claude, so the Claude rule stays for it. Codex needs an API key (`OPENAI_API_KEY` in the service's settings, or one typed in the page), or a
  * sign-in of `codex login` (ChatGPT or a key of its own). Only a clear answer holds work back: an unknown Codex sign-in does not,
@@ -119,8 +124,13 @@ export type ModelLogin =
  */
 export function modelLoginOf(answer: z.infer<typeof agentGateSchema>): ModelLogin {
   if (answer.provider?.running === 'gemini' && answer.geminiKey !== undefined) {
-    const how = answer.geminiKey === 'settings' ? 'settings_key' : answer.geminiKey === 'app' ? 'app_key' : null;
+    const how = keyFrom(answer.geminiKey);
     return { runtime: 'gemini', needed: how === null, signedIn: how !== null, how };
+  }
+  if (answer.provider?.running === 'openrouter') {
+    const how = keyFrom(answer.openrouterKey);
+    // Without the field nothing is known, so nothing is held back.
+    return { runtime: 'openrouter', needed: answer.openrouterKey === null, signedIn: how !== null, how };
   }
   if (answer.provider?.running !== 'codex') return { runtime: 'claude', needed: answer.login?.state === 'needed' };
   const key =

@@ -21,7 +21,7 @@ import {
   ruleDraftMessage,
   ruleDraftSchema,
 } from '@madison/chat-tools'
-import { errorForLog, modelErrorKind, modelErrorText, type ModelProviderName, programLineForLog } from '@madison/errors'
+import { errorForLog, modelErrorKindOf, modelErrorText, type ModelProviderName, programLineForLog } from '@madison/errors'
 import type { CodexLoginWatch } from './codex-login.ts'
 import { type KeyCall, type LastCalls, modelErrorForLog } from './last-calls.ts'
 import { messageText, shortTurn } from './refused-feature.ts'
@@ -61,6 +61,8 @@ export const NO_CODEX_LINE =
   "Madison's OpenAI login does not work: the person who runs Madison logs Codex in again. The form works without it."
 export const NO_OPENAI_KEY_LINE =
   "Madison's OpenAI API key does not work: the person who runs Madison checks it in the settings. The form works without it."
+const NO_OPENROUTER_LINE =
+  "Madison's OpenRouter API key does not work: the person who runs Madison checks it in the settings. The form works without it."
 export const NO_GEMINI_LINE =
   "Madison's Gemini API key does not work: the person who runs Madison checks it in the settings. The form works without it."
 
@@ -102,7 +104,7 @@ export function ruleDraftWriter(
     // The access this draft starts on: a refusal of it says nothing of one typed while it ran.
     const codexAccess = codexLogin?.accessId() ?? null
     const byKey = codexLogin?.accessKind() === 'key'
-    const provider = codex ? 'codex' : gemini ? 'gemini' : 'claude'
+    const provider = codex?.company ?? (gemini ? 'gemini' : 'claude')
     const call = lastCalls?.start(provider)
     const abort = new AbortController()
     const timer = setTimeout(() => abort.abort(), DRAFT_TIMEOUT_MS)
@@ -157,6 +159,10 @@ export function ruleDraftWriter(
         log(`rule draft: the Gemini API refused the key: ${logged.slice(0, 300)}`)
         throw new HttpError(409, 'login_needed', NO_GEMINI_LINE)
       }
+      if (isCodexUnauthorized(err) && provider === 'openrouter') {
+        log(`rule draft: OpenRouter refused the key: ${logged.slice(0, 300)}`)
+        throw new HttpError(409, 'login_needed', NO_OPENROUTER_LINE)
+      }
       if (isCodexUnauthorized(err)) {
         log(`rule draft: Codex is not logged in: ${logged.slice(0, 300)}`)
         codexLogin?.refused(codexAccess)
@@ -173,7 +179,7 @@ export function ruleDraftWriter(
 
 /** Why there is no draft: what the provider's error says, in Madison's words. The error itself is in the log only. */
 function draftFailed(provider: ModelProviderName, text: string): HttpError {
-  const kind = modelErrorKind({ text })
+  const kind = modelErrorKindOf(provider, { text })
   if (text.includes(NO_ENDPOINT_KEY)) return new HttpError(502, 'draft_failed', `${NO_ENDPOINT_KEY} You can also fill in the form.`)
   const why = kind === 'other' || kind === 'too-long' ? null : modelErrorText({ provider, kind, run: 'draft' })
   return new HttpError(502, 'draft_failed', why ? `${why} You can also fill in the form.` : RULE_DRAFT_FAILED)

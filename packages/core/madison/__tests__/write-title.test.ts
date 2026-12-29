@@ -35,7 +35,7 @@ describe('writeChatTitle', () => {
   it('asks the agent for the title with at most 2000 characters of the message, and replaces only the placeholder', async () => {
     h.writeTitle.mockResolvedValue('"Meta leads CPA jump."');
     await writeChatTitle({ ...input, text: 'x'.repeat(5000) });
-    expect(h.writeTitle).toHaveBeenCalledWith({ text: 'x'.repeat(2000) });
+    expect(h.writeTitle).toHaveBeenCalledWith({ sessionId: 'session', text: 'x'.repeat(2000) });
     expect(h.replaceChatTitle).toHaveBeenCalledWith(
       { fake: true },
       { workspaceId: 'zernio', sessionId: 'session', from: input.placeholder, to: 'Meta leads CPA jump' },

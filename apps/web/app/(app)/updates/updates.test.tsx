@@ -83,6 +83,27 @@ it('shows the guide where the install says no command', async () => {
   expect(screen.queryByRole('button', { name: 'Copy' })).toBeNull();
 });
 
+it.each(['cd "/home/a person/madison" && scripts/update', 'npx @zernio/madison@latest update --dir /srv/madison'])(
+  'shows the command of the install as it is: %s',
+  async (command) => {
+    answers['GET /api/updates'] = { ...NONE, update: { version: '0.1.4', command } };
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Update to 0.1.4' }));
+    expect((await screen.findByRole('dialog')).querySelector('code')?.textContent).toBe(command);
+  },
+);
+
+it('has the version and no switch where the public releases are not for the install', async () => {
+  answers['GET /api/updates'] = { ...NONE, on: null };
+  show();
+  await screen.findByText('Madison 0.1.3');
+  expect(screen.getByText('Version')).not.toBeNull();
+  expect(screen.queryByText('Check for new versions')).toBeNull();
+  expect(screen.queryByRole('switch')).toBeNull();
+  expect(button()).toBeNull();
+  expect(calls).toEqual(['GET /api/updates']);
+});
+
 it('starts the check of the day behind the page, and says nothing when it fails', async () => {
   answers = {
     'GET /api/updates': { ...NONE, due: true },

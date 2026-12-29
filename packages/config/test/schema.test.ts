@@ -47,6 +47,7 @@ test('a name that looks like a secret is marked @sensitive', () => {
     'MADISON_OPENAI_URL',
     'GOOGLE_GEMINI_BASE_URL',
     'MADISON_GEMINI_URL',
+    'MADISON_OPENROUTER_URL',
     'BETTER_AUTH_URL',
     'MADISON_AGENT_URL',
     'MADISON_CLAUDE_LOGIN_URL',

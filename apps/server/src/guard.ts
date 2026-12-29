@@ -105,6 +105,8 @@ const NOT_FOR_THE_AGENT: ReadonlySet<string> = new Set([
   'OPENAI_BASE_URL',
   'GEMINI_API_KEY',
   'GOOGLE_API_KEY',
+  // OpenRouter's key goes to its own Codex process (runtime/openrouter.ts).
+  'OPENROUTER_API_KEY',
   // The Gemini endpoint is the Gemini CLI's (runtime/gemini-env.ts). An address can hold a key.
   'GOOGLE_GEMINI_BASE_URL',
 ])
@@ -149,7 +151,7 @@ export function childEnv(base: NodeJS.ProcessEnv = process.env): Record<string, 
   if (key) env.ANTHROPIC_API_KEY = key
   Object.assign(env, refusedFeatureEnv())
   env.ENABLE_CLAUDEAI_MCP_SERVERS = 'false'
-  env.CLAUDE_AGENT_SDK_CLIENT_APP = 'madison-agentd/0.1.8'
+  env.CLAUDE_AGENT_SDK_CLIENT_APP = 'madison-agentd/0.1.9'
   return env
 }
 

@@ -24,7 +24,7 @@
  */
 import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { createInterface } from 'node:readline';
 
 import { smallestValue } from './schema-value.mjs';
@@ -77,6 +77,12 @@ function signedIn() {
 }
 
 const [command, ...rest] = process.argv.slice(2);
+
+// Codex on OpenRouter is the real one of the image: the fake there is OpenRouter itself (openrouter.mjs), and the tool test needs a
+// Codex that calls tools. The folder is Madison's for OpenRouter (apps/server/src/runtime/openrouter.ts).
+const REAL_CODEX = '/usr/local/bin/codex';
+if (basename(home).startsWith('codex-openrouter') && existsSync(REAL_CODEX))
+  process.execve(REAL_CODEX, [REAL_CODEX, ...process.argv.slice(2)], process.env);
 
 if (command === '--version' || command === '-V') {
   console.log(`codex-cli ${VERSION}`);
