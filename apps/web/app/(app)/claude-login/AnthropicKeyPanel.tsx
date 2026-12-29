@@ -13,6 +13,7 @@ import { useWait } from '@/hooks/use-wait';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ErrorMark } from '@/components/ui/marks';
 
+import { MODEL_KEY } from '../model-provider/model-api';
 import { SubscriptionWay } from '../model-provider/SubscriptionWay';
 import { SETUP_KEY } from '../setup/use-setup';
 import { ANTHROPIC_KEY_KEY, removeAnthropicKey, saveAnthropicKey, typedKeyProblem, useAnthropicKey } from './anthropic-key-api';
@@ -56,7 +57,8 @@ export function AnthropicKeyPanel({
   const thisComputer = useThisComputer();
 
   const refreshLogin = () =>
-    Promise.all([queryClient.invalidateQueries({ queryKey: CLAUDE_LOGIN_KEY }), queryClient.invalidateQueries({ queryKey: SETUP_KEY })]);
+    // The answer about the model says what the last call with the key ended in.
+    Promise.all([CLAUDE_LOGIN_KEY, SETUP_KEY, MODEL_KEY].map((queryKey) => queryClient.invalidateQueries({ queryKey })));
 
   const save = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();

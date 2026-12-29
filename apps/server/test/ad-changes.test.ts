@@ -176,9 +176,12 @@ test('decide passes the body of a refused confirm on, and refuses a malformed id
   const { client, calls } = zernio({ [`GET /${ID}`]: READ, [`POST /${ID}/confirm`]: { status: 409, body: changed } })
 
   const { change: _change, ...refused } = await client.decide(ID, 'approve', seenOf(DIFF))
-  assert.deepEqual(refused, { status: 409, body: changed })
+  assert.deepEqual(refused, { status: 409, body: changed, changeStatus: 'staged' })
   assert.equal((await client.decide('../confirm', 'approve')).status, 400)
-  assert.equal(calls.length, 2)
+  assert.deepEqual(
+    calls.map(({ method }) => method),
+    ['GET', 'POST', 'GET'],
+  )
   // Other values than the person saw: nothing is confirmed.
   const other = await client.decide(ID, 'approve', seenOf([{ ...DIFF[0], before: 4 }]))
   assert.equal(other.status, 409)
@@ -238,19 +241,21 @@ test("the ad change routes need the bearer and pass the decision and Zernio's an
     log: (line: string) => lines.push(line),
     adChanges: {
       listStaged: async () => ({ status: 200, body: { changes: [{ id: ID, diff: DIFF }] } }),
-      decide: async (changeId: string, decision: 'approve' | 'reject', seen?: string) => {
-        decided.push(`${decision} ${changeId} ${seen}`)
+      decide: async (changeId: string, decision: 'approve' | 'reject', seen?: string, before: object[] = []) => {
+        decided.push([decision, changeId, seen, ...before.map((one) => JSON.stringify(one))].join(' '))
         if (decision === 'reject') return { status: 204, body: null }
-        return { status: 409, body: { code: 'change_target_changed' }, ...(seen === 'v2' ? { change: { id: changeId } } : {}) }
+        const sent = seen === 'v2' ? { change: { id: changeId }, changeStatus: 'staged' } : {}
+        return { status: 409, body: { code: 'change_target_changed' }, ...sent }
       },
+      results: async (confirms: { changeId: string }[]) => confirms.map(({ changeId }) => ({ changeId, state: 'done' })),
     },
   } as unknown as Deps)
   const auth = { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }
-  const decide = (decision: string, seen = 'v1') =>
+  const decide = (decision: string, seen = 'v1', more: object = {}) =>
     app.request(`/ad-changes/${ID}`, {
       method: 'POST',
       headers: auth,
-      body: JSON.stringify({ decision, userEmail: 'ana@example.com', ...(decision === 'approve' ? { seen } : {}) }),
+      body: JSON.stringify({ decision, userEmail: 'ana@example.com', ...(decision === 'approve' ? { seen } : {}), ...more }),
     })
 
   assert.equal((await app.request('/ad-changes')).status, 401)
@@ -267,9 +272,27 @@ test("the ad change routes need the bearer and pass the decision and Zernio's an
   assert.equal(rejected.status, 200)
   assert.deepEqual(await rejected.json(), { ok: true })
 
-  assert.deepEqual(await (await decide('approve', 'v2')).json(), { code: 'change_target_changed', confirmed: { id: ID } })
+  assert.deepEqual(await (await decide('approve', 'v2')).json(), {
+    code: 'change_target_changed',
+    confirmed: { id: ID },
+    changeStatus: 'staged',
+  })
   assert.equal((await decide('publish')).status, 400)
-  assert.deepEqual(decided, [`approve ${ID} v1`, `reject ${ID} undefined`, `approve ${ID} v2`])
+  const before = [{ changeId: OTHER, jobId: null, adAccountId: '1', at: 5 }]
+  assert.equal((await decide('approve', 'v1', { before })).status, 409)
+  assert.equal((await decide('approve', 'v1', { before: [{ changeId: 'x', adAccountId: '1', at: 5 }] })).status, 400)
+  assert.deepEqual(decided, [`approve ${ID} v1`, `reject ${ID} `, `approve ${ID} v2`, `approve ${ID} v1 ${JSON.stringify(before[0])}`])
+
+  const results = (body: object, headers: Record<string, string> = auth) =>
+    app.request('/ad-change-results', { method: 'POST', headers, body: JSON.stringify(body) })
+  assert.equal((await results({ confirms: [] }, {})).status, 401)
+  assert.deepEqual(await (await results({ confirms: [{ changeId: ID, jobId: 'job_1' }, { changeId: OTHER }] })).json(), {
+    results: [
+      { changeId: ID, state: 'done' },
+      { changeId: OTHER, state: 'done' },
+    ],
+  })
+  assert.equal((await results({ confirms: [{ changeId: '../x' }] })).status, 400)
   assert.ok(lines.some((line) => line.includes('approve by ana@example.com -> 409')))
 })
 

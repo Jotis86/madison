@@ -1,4 +1,4 @@
-import { and, eq, ne } from 'drizzle-orm';
+import { and, eq, gt, inArray, ne } from 'drizzle-orm';
 import { madisonSecrets } from '../../db/schema/madison-secrets';
 import { type AuditDetail, recordAudit } from '../audit-log';
 import { holdWorkspace } from '../hold-workspace';
@@ -17,9 +17,12 @@ interface Secret {
   name: string;
 }
 
-export async function findSecret(db: MadisonDb, { workspaceId, name }: Secret): Promise<{ sealed: string; last4: string } | null> {
+export async function findSecret(
+  db: MadisonDb,
+  { workspaceId, name }: Secret,
+): Promise<{ sealed: string; last4: string; savedAt: Date } | null> {
   const [row] = await db
-    .select({ sealed: t.sealed, last4: t.last4 })
+    .select({ sealed: t.sealed, last4: t.last4, savedAt: t.updatedAt })
     .from(t)
     .where(and(eq(t.workspaceId, workspaceId), eq(t.name, name)))
     .limit(1);
@@ -34,6 +37,31 @@ export async function secretSavedAt(db: MadisonDb, { workspaceId, name }: Secret
     .where(and(eq(t.workspaceId, workspaceId), eq(t.name, name)))
     .limit(1);
   return row?.at ?? null;
+}
+
+/** When each of these values was saved, by name. */
+export async function secretsSavedAt(
+  db: MadisonDb,
+  { workspaceId, names }: { workspaceId: string; names: string[] },
+): Promise<Map<string, Date>> {
+  const rows = await db
+    .select({ name: t.name, at: t.updatedAt })
+    .from(t)
+    .where(and(eq(t.workspaceId, workspaceId), inArray(t.name, names)));
+  return new Map(rows.map(({ name, at }) => [name, at]));
+}
+
+/** Whether one of these values was saved after `after`. */
+export async function isSavedSince(
+  db: MadisonDb,
+  { workspaceId, names, after }: { workspaceId: string; names: string[]; after: Date },
+): Promise<boolean> {
+  const [row] = await db
+    .select({ name: t.name })
+    .from(t)
+    .where(and(eq(t.workspaceId, workspaceId), inArray(t.name, names), gt(t.updatedAt, after)))
+    .limit(1);
+  return row !== undefined;
 }
 
 /** A workspace other than `workspaceId` that has the secret `name`, or null when none has. */

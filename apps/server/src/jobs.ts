@@ -1,6 +1,6 @@
 import { query } from '@anthropic-ai/claude-agent-sdk'
 import type { Options, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
-import { jobFailureWords, modelErrorKind, modelErrorText, reportError } from '@madison/errors'
+import { errorForLog, jobFailureWords, modelErrorKind, modelErrorText, type ModelProviderName, reportError } from '@madison/errors'
 import { assertNoConnectors, baseOptions, expectedServers, jobGateHook, type Log, type SessionManager } from './agent.ts'
 import type { CallbackSender } from './callback.ts'
 import { callbackTargetOf, type Config } from './config.ts'
@@ -15,17 +15,19 @@ import {
   zernioV2ToolName,
 } from './guard.ts'
 import { InputQueue } from './input-queue.ts'
+import { modelErrorForLog } from './last-calls.ts'
 import { isLoginError, LOGIN_NEEDED_MESSAGE, type LoginWatch } from './login.ts'
 import { mcpServersFor } from './mcp-proxy.ts'
 import { HARNESS_READ_TOOLS } from './harness-tools.ts'
 import { MADISON_SERVER } from './tools.ts'
 import { checkJobConsistency } from './job-checks.ts'
 import { EMPTY_RESULTS, PROMPTS } from './job-prompts.ts'
-import { featureStart, noteRefusedFeature } from './refused-feature.ts'
+import { featureStart, messageText, noteRefusedFeature } from './refused-feature.ts'
 import { codexInstructions } from './runtime/instructions.ts'
 import { type CodexServer, codexOnce, isCodexUnauthorized, NO_ENDPOINT_KEY } from './runtime/codex.ts'
 import { type GeminiHost, geminiMcp, geminiOnce, GeminiOnceError } from './runtime/gemini.ts'
 import { CODEX_JOB_NOTE, GEMINI_JOB_NOTE, jsonAnswer, jsonInstructions } from './runtime/job-answer.ts'
+import { maskForLog } from './runtime/program-lines.ts'
 import { checkJobResult, fitJobResult, forModel, JOB_KINDS } from './schema.ts'
 import type { Store } from './store.ts'
 import { type Job, JobError } from './types.ts'
@@ -64,6 +66,15 @@ export function inputConfigFor(cfg: Config, app: string | null): Config {
 class LoginNeededError extends JobError {
   constructor() {
     super('internal', LOGIN_NEEDED_MESSAGE)
+  }
+}
+
+/** The model's run failed, with the text of its provider or its program. `logged`: the same for the log (last-calls.ts). */
+class ModelRunError extends JobError {
+  readonly logged: string
+  constructor(provider: ModelProviderName, detail: string, costUsd: number | null = null) {
+    super('internal', `agent run failed: ${detail}`, costUsd)
+    this.logged = `agent run failed: ${modelErrorForLog(provider, detail)}`
   }
 }
 
@@ -252,9 +263,10 @@ export class JobRunner {
       // The app stores this text and shows it on the page of the runs: words with an error id. The log has the error itself.
       const { text: message } = reportError({
         where: `job ${jobId} (${job.kind}) failed (${code})`,
-        error: e.message,
+        error: e instanceof ModelRunError ? e.logged : e.message,
         text: this.failureText(code, e.message),
         log: this.log,
+        mask: maskForLog,
       })
       this.store.finishJob(jobId, { error: { code, message }, costUsd: e instanceof JobError ? e.costUsd : null })
     }
@@ -319,6 +331,7 @@ export class JobRunner {
     const queue = new InputQueue<SDKUserMessage>()
     const expected = expectedServers(this.cfg)
     const mcp = mcpServersFor(this.cfg, { kind: 'job', jobId: job.id })
+    const call = this.manager.lastCalls?.start('claude')
     let q: ReturnType<typeof query>
     try {
       q = this.start({
@@ -350,13 +363,18 @@ export class JobRunner {
           const violation = findConnectorViolation(m.mcp_servers, m.tools, expected)
           if (violation) throw new JobError('internal', `blocked: ${violation}`)
         }
-        if (m.type === 'assistant' && isLoginError(m.error)) throw new LoginNeededError()
+        if (m.type === 'assistant' && isLoginError(m.error)) {
+          call?.failed({ type: m.error, text: messageText(m) })
+          throw new LoginNeededError()
+        }
         if (m.type !== 'result') continue
         const costUsd = m.total_cost_usd ?? null
         if (m.subtype !== 'success' || m.is_error) {
           const detail = m.subtype === 'success' ? m.result : m.errors.join('; ') || m.subtype
-          throw new JobError('internal', `agent run failed: ${detail}`, costUsd)
+          if (!abort.signal.aborted) call?.failed({ text: detail })
+          throw new ModelRunError('claude', detail, costUsd)
         }
+        call?.worked()
         const result = await this.accept(job, input, m.structured_output, costUsd, reads.missed())
         return { result, costUsd }
       }
@@ -414,6 +432,7 @@ export class JobRunner {
     // The access this job starts on: its refusal or its success says nothing of one typed while it ran.
     const access = this.manager.codexAccessId()
     const accessKind = this.manager.codexAccessKind()
+    const call = this.manager.lastCalls?.start('codex')
     try {
       let answer: string
       try {
@@ -430,6 +449,8 @@ export class JobRunner {
         })
       } catch (err) {
         if (abort.signal.aborted) throw new JobError('internal', 'job timed out')
+        const { message } = err as Error
+        call?.failed({ type: isCodexUnauthorized(err) ? 'unauthorized' : null, text: message })
         if (isCodexUnauthorized(err)) {
           this.manager.codexRefused(access)
           throw new JobError(
@@ -439,16 +460,17 @@ export class JobRunner {
               : 'agent run failed: Codex is not logged in (docs/user/model-providers.md): log it in again',
           )
         }
-        throw new JobError('internal', `agent run failed: ${(err as Error).message}`)
+        throw new ModelRunError('codex', message)
       }
       // Codex answered: its sign-in works.
       this.manager.codexWorked(access)
+      call?.worked()
       if (!answer.trim()) throw new JobError('internal', 'agent process ended without a result')
       let structured: unknown
       try {
         structured = JSON.parse(answer)
       } catch {
-        throw new JobError('invalid_result', `agent output is not JSON: ${answer.slice(0, 200)}`)
+        throw new JobError('invalid_result', `agent output is not JSON: ${errorForLog(answer, 200, maskForLog)}`)
       }
       return { result: await this.accept(job, run.input, structured, null, []), costUsd: null }
     } finally {
@@ -476,6 +498,7 @@ export class JobRunner {
     this.manager.setJobFolder(job.id, this.manager.brainFolder(cwd, false))
     const abort = new AbortController()
     const timer = setTimeout(() => abort.abort(), run.timeoutMs)
+    const call = this.manager.lastCalls?.start('gemini')
     try {
       let answer: string
       try {
@@ -489,13 +512,16 @@ export class JobRunner {
         })
       } catch (err) {
         if (abort.signal.aborted) throw new JobError('internal', 'job timed out')
+        const { message } = err as Error
+        call?.failed({ text: message })
         if (err instanceof GeminiOnceError && err.login)
           throw new JobError('internal', 'agent run failed: the Gemini API refused the key (docs/user/model-providers.md): check it')
-        throw new JobError('internal', `agent run failed: ${(err as Error).message}`)
+        throw new ModelRunError('gemini', message)
       }
+      call?.worked()
       if (!answer.trim()) throw new JobError('internal', 'agent process ended without a result')
       const structured = jsonAnswer(answer)
-      if (structured === null) throw new JobError('invalid_result', `agent output is not JSON: ${answer.slice(0, 200)}`)
+      if (structured === null) throw new JobError('invalid_result', `agent output is not JSON: ${errorForLog(answer, 200, maskForLog)}`)
       return { result: await this.accept(job, run.input, structured, null, []), costUsd: null }
     } finally {
       clearTimeout(timer)

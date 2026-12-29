@@ -9,19 +9,24 @@ import { cloudMode } from '../install-mode';
 import type { ModelProvider } from '../providers/providers';
 import {
   closeAgentSession,
+  type AdChangeDecision,
+  type AdChangeResult,
   createAgentSession,
   decideAgentAdChange,
   decideAgentStaged,
   adChangesNotRead,
+  type EarlierConfirm,
   listAgentAdChanges,
   openAgentChatImage,
   type MadisonStagedAdChange,
+  parseAdChangeResults,
   parseAlsoIn,
   parseConfirmedAdChange,
   parseStagedAdChanges,
   interruptAgentSession,
   openAgentEventStream,
   purgeAgentSession,
+  readAgentAdChangeResults,
   readAgentProvider,
   readAgentSessionRuntime,
   reopenAgentSession,
@@ -37,6 +42,7 @@ import { brainStore } from '../brain/store';
 import type {
   AgentTime,
   ChatAnswer,
+  RefusedCalls,
   StagedBrainFile,
   WorkspaceChatHeaders,
   WorkspaceChatMore,
@@ -61,6 +67,8 @@ export interface AgentBackend {
     messageId: string;
     text: string;
     images: Array<{ data: string; mediaType: ChatImageType }>;
+    /** What the app tells the agent with this message; the chat does not show it. */
+    note?: string;
     userEmail: string;
   }): Promise<{ seq: number }>;
   /** The chat's events after `after` and then the live ones, as madison-agentd's SSE (`text/event-stream`). */
@@ -107,7 +115,11 @@ export interface AgentBackend {
     owner: boolean;
     /** The `version` of the change that the person saw: an approve is refused without it, and when the change has another one now. */
     seen?: string | null;
-  }): Promise<{ status: number; body: unknown; asked: boolean; change: MadisonStagedAdChange | null }>;
+    /** The confirms of the workspace that have not ended: a create waits for the one before it in its ad account. */
+    before?: EarlierConfirm[];
+  }): Promise<AdChangeDecision>;
+  /** How confirms stand that had not ended. It can say less than was asked, and nothing at all when the agent side is older. */
+  adChangeResults(input: { confirms: { chatId: string; changeId: string; jobId: string | null }[] }): Promise<AdChangeResult[]>;
   /**
    * Staff's decision on the brain files the chat staged: approve publishes them, reject drops them. Refused
    * (409) while the chat's turn runs. Self-hosted: the service commits them as Madison; in the cloud the app publishes them
@@ -212,7 +224,8 @@ const selfHostedBackend: AgentBackend = {
   reopenSession: ({ sessionId }) => reopenAgentSession({ sessionId }),
   purgeSession: ({ sessionId, ifClosed }) => purgeAgentSession({ sessionId, ifClosed }),
   listAdChanges: async ({ sessionId }) => ({ changes: await listAgentAdChanges({ sessionId }), alsoIn: {} }),
-  decideAdChange: ({ changeId, decision, userEmail, seen }) => decideAgentAdChange({ changeId, decision, userEmail, seen }),
+  decideAdChange: ({ changeId, decision, userEmail, seen, before }) => decideAgentAdChange({ changeId, decision, userEmail, seen, before }),
+  adChangeResults: ({ confirms }) => readAgentAdChangeResults(confirms.map(({ changeId, jobId }) => ({ changeId, jobId }))),
   decideStaged: async ({ sessionId, decision, userEmail, seen = null }) => {
     if (decision === 'reject') return decideAgentStaged({ sessionId, decision, userEmail });
     if (!seen) throw pageIsOld();
@@ -274,10 +287,12 @@ export const OBJECT_CALL_MS = 25_000;
 
 /**
  * The staged ad changes call Zernio, which is slow by design: a list reads up to 10 pages and then each change, and an
- * approve waits for the ad network's job (up to 100 s, apps/server/src/ad-changes.ts). A list that takes longer ends
+ * approve waits for the confirms before it and some seconds for the ad network's job (apps/server/src/ad-changes.ts). A list that takes longer ends
  * in a 504 with an error id. (The routes' maxDuration of 150 s is not enforced on Workers.)
  */
 export const AD_CHANGE_CALL_MS = 140_000;
+/** The results of confirms are some short reads at Zernio, for a page that does not wait for them. */
+const AD_CHANGE_RESULTS_CALL_MS = 30_000;
 
 /**
  * A chat's staged brain set is read whole (up to 1000 files and 24 MB from R2, one by one, each file's SHA-256 checked): as
@@ -496,7 +511,7 @@ function cloudBackend(object: WorkspaceChatObject, workspaceId: string): AgentBa
       );
       return { seq };
     },
-    sendMessage: async ({ sessionId, messageId, text, images, userEmail }) => {
+    sendMessage: async ({ sessionId, messageId, text, images, note, userEmail }) => {
       const { seq } = taken(
         await inTime(
           'sending the message',
@@ -506,6 +521,7 @@ function cloudBackend(object: WorkspaceChatObject, workspaceId: string): AgentBa
               messageId,
               text,
               images: images.map(({ data }) => new Uint8Array(Buffer.from(data, 'base64'))),
+              ...(note ? { note } : {}),
               userEmail,
             }),
           {
@@ -588,16 +604,28 @@ function cloudBackend(object: WorkspaceChatObject, workspaceId: string): AgentBa
       if (changes) return { changes, alsoIn: parseAlsoIn(reply.body) };
       throw adChangesNotRead(reply.status, reply.body);
     },
-    decideAdChange: async ({ sessionId, changeId, decision, owner, seen }) => {
+    adChangeResults: async ({ confirms }) => {
+      try {
+        const reply = await inTime('reading the results of the ad changes', () => object.adChangeResults(workspaceId, confirms), {
+          ms: AD_CHANGE_RESULTS_CALL_MS,
+        });
+        return parseAdChangeResults(reply);
+      } catch (error) {
+        // Also an object from before this call. The next look asks again.
+        logger.error(`chat: the results of the ad changes were not read: ${error instanceof Error ? error.name : 'unknown'}`);
+        return [];
+      }
+    },
+    decideAdChange: async ({ sessionId, changeId, decision, owner, seen, before }) => {
       if (!sessionId)
         throw new ApiError({ code: ErrorCodes.INVALID_FIELD_VALUE, status: 400, message: 'sessionId is required', param: 'sessionId' });
       try {
         const answer = await inTime(
           'deciding the staged ad change',
-          () => object.decideAdChange(workspaceId, { chatId: sessionId, changeId, decision, owner, seen }),
+          () => object.decideAdChange(workspaceId, { chatId: sessionId, changeId, decision, owner, seen, before }),
           { ms: AD_CHANGE_CALL_MS, after: 'It may still be done: reload the list before you try again.' },
         );
-        return { ...answer, change: parseConfirmedAdChange(answer.change) };
+        return { ...answer, change: parseConfirmedAdChange(answer.change), changeStatus: answer.changeStatus ?? null };
       } catch (error) {
         // Too late, or the object stopped: Zernio may have been asked, and the change may be on the ad network. The route writes its audit row.
         if (error instanceof ApiError && error.status !== 504) throw error;
@@ -611,7 +639,13 @@ function cloudBackend(object: WorkspaceChatObject, workspaceId: string): AgentBa
                 log: (line) => logger.error(line),
               }).text;
         const status = error instanceof ApiError ? 504 : 502;
-        return { status, body: { error: message, code: ErrorCodes.TEMPORARILY_UNAVAILABLE }, asked: true, change: null };
+        return {
+          status,
+          body: { error: message, code: ErrorCodes.TEMPORARILY_UNAVAILABLE },
+          asked: true,
+          change: null,
+          changeStatus: null,
+        };
       }
     },
     decideStaged: async ({ sessionId, decision, userEmail, seen = null, isOwner }) => {
@@ -739,6 +773,25 @@ export async function readAgentTime(): Promise<AgentTime> {
   const object = cloudObjects(workspaceId);
   const { usedSeconds, totalSeconds, resetsAt } = taken(await inTime("reading today's agent time", () => object.agentTime(workspaceId)));
   return { usedSeconds, totalSeconds, resetsAt };
+}
+
+/** A page with the keys does not wait longer than this for the sign beside them. */
+const REFUSED_CALLS_MS = 2_000;
+
+/**
+ * The providers that did not take the last call of the request's workspace, of a hosted Madison. None when its object does not say: the page
+ * then shows the keys without a sign.
+ */
+export async function readRefusedCalls(): Promise<RefusedCalls> {
+  const workspaceId = cloudObjects && currentWorkspaceId();
+  if (!cloudObjects || !workspaceId) return {};
+  const object = cloudObjects(workspaceId);
+  try {
+    return await inTime('reading the last calls', () => object.refusedCalls(workspaceId), { ms: REFUSED_CALLS_MS });
+  } catch (error) {
+    logger.warn('[madison/chat] the last calls were not read', { error: error instanceof Error ? error.name : 'unknown' });
+    return {};
+  }
 }
 
 /** True when the chats of this install run in the cloud's workspace objects. */

@@ -277,6 +277,11 @@ function reply({ messages = [], tools = [], system }) {
     const [, name, ref] = /read it with `(mcp__madison__read_records)` \(`ref`: `([a-z]+\/[0-9a-f]{24})`\)/.exec(block.text ?? '') ?? [];
     if (name && tools.length > 0) return { type: 'tool_use', id: `toolu_${Date.now()}`, name, input: { ref } };
   }
+  // What the app tells the agent of the ad changes that a person confirmed: said as it came, so that a test sees that it came.
+  const told = fresh
+    .flatMap(blocksOf)
+    .flatMap(({ text = '' }) => /^\[Madison: how the ad changes stand[^\]]*\]\n((?:- .*\n?)+)/m.exec(text)?.[1] ?? []);
+  if (told.length > 0) return { type: 'text', text: told[0].trim() };
   const named = [...JSON.stringify(fresh).matchAll(/- (?:Command|Reference) ([/@][\w./-]*\w)/g)].map(([, name]) => name);
   if (named.length > 0) return { type: 'text', text: `The fake model was pointed to: ${named.join(', ')}` };
   return { type: 'text', text: ANSWER };

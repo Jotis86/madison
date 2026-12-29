@@ -180,6 +180,8 @@ export function agentMessageRequest({
   text: string;
   /** `data` is base64 with no `data:` prefix. */
   images: Array<{ data: string; mediaType: string }>;
+  /** What the app tells the agent with this message; the chat does not show it. */
+  note?: string;
   userEmail: string;
 }): AgentRequest {
   return { path: `/sessions/${sessionId}/messages`, method: 'POST', body: message };

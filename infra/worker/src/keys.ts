@@ -19,8 +19,8 @@ const MODEL_KEY_ROW: Record<Provider, KeyRow> = {
  * Zernio with (core zernio-login/workspace-credential.ts).
  */
 export function workspaceSecrets(
-  read: (workspaceId: string, name: KeyRow) => Promise<string | null>,
+  read: (workspaceId: string, name: KeyRow, savedAt?: (at: number) => void) => Promise<string | null>,
   zernioToken: Secrets['zernioToken'],
 ): Secrets {
-  return { modelKey: (workspaceId, provider) => read(workspaceId, MODEL_KEY_ROW[provider]), zernioToken };
+  return { modelKey: (workspaceId, provider, savedAt) => read(workspaceId, MODEL_KEY_ROW[provider], savedAt), zernioToken };
 }

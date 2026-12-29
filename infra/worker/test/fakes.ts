@@ -351,6 +351,9 @@ export class FakeSocket implements SocketLike {
 }
 
 /** The upstreams behind the hook: they record what they got and answer as the real ones would. */
+/** When the workspace's model key was saved, for the hook. */
+export const KEY_SAVED_AT = 1_799_000_000_000;
+
 export class FakeUpstream {
   got: { url: string; method: string; headers: Record<string, string>; body: string }[] = [];
   /** The answer for one request; default: a JSON-RPC result for MCP, a model answer for the gateway. */
@@ -516,7 +519,7 @@ export function harness(
     useApproval: (token, toolName, input) => workspace.useApproval(token, toolName, input),
     hold: (token, call) => workspace.hold(token, call),
     modelAllowed: (token, reserve) => workspace.modelAllowed(token, reserve),
-    modelUsed: (tokens, reserved) => workspace.modelUsed(tokens, reserved),
+    modelUsed: (tokens, reserved, call) => workspace.modelUsed(tokens, reserved, call),
     noteRefusedField: (token) => workspace.noteRefusedField(token),
     webFetch: (token) => workspace.webFetch(token),
     siteRefusal: (token, hosts, from) => workspace.siteRefusal(token, hosts, from),
@@ -530,9 +533,13 @@ export function harness(
     noteModelRefusal: (token, message) => workspace.noteModelRefusal(token, message),
     busyModel: (token) => workspace.busyModel(token),
     noteJobAnswer: (token, model, answer) => workspace.noteJobAnswer(token, model, answer),
+    noteJobTokens: (token, tokens) => workspace.noteJobTokens(token, tokens),
   };
   const hookDeps: HookDeps = {
-    secrets: opts.secrets ?? { modelKey: async () => 'model-key-of-test', zernioToken: async () => 'zernio-token-of-test' },
+    secrets: opts.secrets ?? {
+      modelKey: async (_workspace, _provider, savedAt) => (savedAt?.(KEY_SAVED_AT), 'model-key-of-test'),
+      zernioToken: async () => 'zernio-token-of-test',
+    },
     host,
     gateway: { accountId: 'acct', name: 'madison', token: opts.gatewayToken ?? 'gateway-token-of-test' },
     zernioMcpUrl: 'https://mcp.zernio.com/v2/mcp',

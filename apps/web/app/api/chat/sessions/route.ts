@@ -4,7 +4,9 @@ import { z } from 'zod';
 import { isValidObjectId } from '@madison/core/api/database-id';
 import { logger } from '@madison/core/logger';
 import { chatPermissionModeSchema, createChatSession, listChatSessions } from '@madison/core/madison';
+import { settleAdChanges } from '@madison/core/madison/chat/settle-ad-changes';
 
+import { afterAnswer } from '@/libs/api/after-answer';
 import { NO_STORE, readJsonBody, withApiErrors, zodToApiError } from '@/libs/api/route';
 import { requireStaffApi } from '@/libs/auth';
 
@@ -29,7 +31,10 @@ export const GET = withApiErrors('chat/sessions', async (req: NextRequest) => {
   const parsed = chatSessionsQuerySchema.safeParse(input);
   if (!parsed.success) throw zodToApiError(parsed.error, { input });
   const { limit, skip, routineId } = parsed.data;
-  return NextResponse.json(await listChatSessions({ workspaceId: staff.workspaceId, limit, skip, routineId }), { headers: NO_STORE });
+  const page = await listChatSessions({ workspaceId: staff.workspaceId, limit, skip, routineId });
+  // A confirmed ad change can fail when nobody has its chat open: the mark of the chat comes with the next read.
+  afterAnswer(() => settleAdChanges({ workspaceId: staff.workspaceId }));
+  return NextResponse.json(page, { headers: NO_STORE });
 });
 
 // The start and end of each new chat are logged (no email), so a new chat that hangs shows where: the first step of a

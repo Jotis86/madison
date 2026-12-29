@@ -5,12 +5,23 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ConfirmProvider } from '@/components/ui/confirm-dialog';
 
-import { AdChangesPanel, type DecideChange, statusLabel } from './AdChangesPanel';
+import { type DecideChange, useAdBatch, useBatchNotice } from './ad-batch';
+import { AdChangesPanel as Panel, statusLabel } from './AdChangesPanel';
 import type { StagedAdChange } from './ad-change-tree';
+import { ChatApiError } from './chat-api';
 import { DEMO_AD_CHANGES } from './demo-ad-changes';
 
 const h = vi.hoisted(() => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock('@/components/ui/sonner', () => ({ toast: h.toast }));
+
+const NONE = new Map();
+/** The panel in its sidebar, which tells the end of a batch. */
+function AdChangesPanel({ onRunning, ...props }: Parameters<typeof Panel>[0] & { onRunning?: (running: boolean) => void }) {
+  useBatchNotice({ chat: 'demo', standing: NONE });
+  const batch = useAdBatch('demo');
+  onRunning?.(batch !== null && !batch.finished);
+  return <Panel {...props} />;
+}
 
 afterEach(() => {
   cleanup();
@@ -52,7 +63,7 @@ describe('deciding all the changes', () => {
     expect(running).toHaveBeenCalledWith(true);
     await vi.waitFor(() => expect(running).toHaveBeenLastCalledWith(false));
   });
-  it('tells a failed change and its reason in the toast, which is all that is left once the list is read again', async () => {
+  it('tells a refused change in one short line, and its row has the reason', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => Response.json({ message: 'The campaign was changed since it was staged' }, { status: 409 })),
@@ -67,9 +78,8 @@ describe('deciding all the changes', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Confirm 1 change' }));
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Confirm 1 change' }));
     await vi.waitFor(() => expect(h.toast.error).toHaveBeenCalled());
-    const [text, options] = h.toast.error.mock.calls[0]!;
-    expect(text).toBe('0 changes confirmed on the ad network, 1 with a problem.');
-    expect((options as { description: string }).description).toMatch(/: The campaign was changed since it was staged$/);
+    expect(h.toast.error.mock.calls).toEqual([['The change was not confirmed.']]);
+    expect(screen.getByText('The campaign was changed since it was staged')).toBeTruthy();
     expect(h.toast.success).not.toHaveBeenCalled();
   });
 });
@@ -120,13 +130,17 @@ describe('a confirm sends the values that the person saw', () => {
   it('confirms the others when the server refuses one whose values changed, and says which one', async () => {
     const other = { ...change, id: 'other', targetName: 'Brand search' };
     const { decide } = await confirmWith([change, other], async ({ changeId }) => {
-      if (changeId === 'other') throw new Error('Not confirmed. Its values changed. Look at the list and confirm it again.');
+      if (changeId === 'other')
+        throw new ChatApiError({
+          message: 'Not confirmed. Its values changed. Look at the list and confirm it again.',
+          status: 409,
+          param: null,
+        });
     });
     await vi.waitFor(() => expect(h.toast.error).toHaveBeenCalled());
     expect(decide).toHaveBeenCalledTimes(2);
-    const [text, options] = h.toast.error.mock.calls[0]!;
-    expect(text).toBe('1 change confirmed on the ad network, 1 with a problem.');
-    expect((options as { description: string }).description).toMatch(/Brand search.*: Not confirmed\. Its values changed\./);
+    expect(h.toast.error.mock.calls).toEqual([['1 of 2 changes not confirmed.']]);
+    expect(screen.getByText(/^Not confirmed\. Its values changed\./)).toBeTruthy();
     // The refused one is not ticked any more: a second click does not send it again.
     expect(screen.getByText('0 of 1 change selected')).toBeTruthy();
   });

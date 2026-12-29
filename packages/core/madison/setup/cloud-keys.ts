@@ -1,7 +1,7 @@
 import { and, count, eq, gt, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { ANTHROPIC_KEY_PATTERN, anthropicKeyProblem, anthropicKeyProblemText } from '@madison/errors/anthropic-key';
-import { reportError } from '@madison/errors';
+import { isLastCallWord, lastCallSign, reportError } from '@madison/errors';
 import { ApiError } from '@madison/core/api/errors';
 import { ErrorCodes } from '@madison/core/api/error-codes';
 import { logger } from '@madison/core/logger';
@@ -12,10 +12,12 @@ import { cloudMode } from '../install-mode';
 import { KEY_FORM_HELP, KEY_PATTERNS } from '../providers/providers';
 import { readClosedBar, saveClosedBar } from '../repositories/access-bar.repository';
 import { readAnthropicKeyStatus, removeAnthropicKey, storeAnthropicKey } from '../secrets/anthropic-key';
+import { secretsSavedAt } from '../repositories/secrets.repository';
 import { readModelChoice, readProviderKeyStatus, removeProviderKey, storeModelChoice, storeProviderKey } from '../secrets/provider-key';
 import { SealError, sealKeys } from '../secrets/seal';
 import { readZernioKeyStatus, removeZernioKey, storeZernioKey } from '../secrets/zernio-key';
 import type { MadisonDb } from '../types';
+import type { RefusedCalls } from '../workspace-chat-rpc';
 import { workspaceContext } from '../workspace-context';
 import { readZernioTokenOwner } from '../zernio-login/identity';
 import { loginTransaction } from '../zernio-login/install-token';
@@ -26,8 +28,10 @@ import { readZernioLoginStatus } from '../zernio-login/login';
 import { ANTHROPIC_CHECK_TEXT, checkAnthropicKey } from './change-anthropic-key';
 import { checkProviderKey, refusalText } from './change-provider';
 import { checkZernioKey } from './change-zernio-key';
+import { KEY_ROW } from './had-model';
 import {
   CLOUD_KEY_NAMES,
+  CLOUD_PROVIDER_KEYS,
   CLOUD_PROVIDERS,
   isCloudModelId,
   type CloudKeyName,
@@ -152,6 +156,21 @@ export async function readCloudKeys(
     model,
     canStore: canStoreWith(env),
   };
+}
+
+/** The sign of the last call beside the stored key that it was made with: never beside a key that was saved later. */
+export async function withLastCalls(db: () => MadisonDb, keys: CloudKeys['keys'], calls: RefusedCalls): Promise<CloudKeys['keys']> {
+  const refused = CLOUD_PROVIDERS.flatMap((provider) => {
+    const call = calls[provider];
+    const name = CLOUD_PROVIDER_KEYS[provider];
+    return call && isLastCallWord(call.word) && keys[name].state === 'set' ? [{ call, name, row: KEY_ROW[provider] }] : [];
+  });
+  if (refused.length === 0) return keys;
+  const savedAt = await secretsSavedAt(db(), { workspaceId: activeWorkspaceId(), names: refused.map(({ row }) => row) });
+  const signs = refused
+    .filter(({ call, row }) => savedAt.get(row)?.getTime() === call.savedAt)
+    .map(({ call, name }) => [name, { ...keys[name], lastCall: lastCallSign(call.word) }]);
+  return { ...keys, ...Object.fromEntries(signs) };
 }
 
 /** A typed key with no space, of the length and form of its provider: the self-hosted pages' rules. */

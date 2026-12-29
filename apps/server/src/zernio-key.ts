@@ -8,6 +8,7 @@ import { loginInSettings, useAnthropicKey, useOwnLogin } from './anthropic-key.t
 import type { CallbackTarget, Config } from './config.ts'
 import { mcpEnv, zernioApiOf } from './config.ts'
 import { loadMcpServers } from './mcp.ts'
+import { keepOutOfLog } from './runtime/program-lines.ts'
 
 /** After a question with no answer: the web app can start after this service. */
 const RETRY_MS = 5_000
@@ -117,6 +118,8 @@ export class StoredSecret {
       if (key !== null && (typeof key !== 'string' || key === '' || (this.accept && !this.accept.test(key))))
         throw new Error('answered in an unknown form')
       if (key !== this.current) {
+        // Before anything uses it. The one that was held stays out of the log too.
+        keepOutOfLog(key)
         this.use(key)
         this.current = key
         this.log(key === null ? `${this.label}: the web app has none` : `${this.label}: got the one that a person typed in the web app`)

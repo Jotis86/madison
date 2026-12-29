@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { sweepTurn } from '../repositories/sweep-orders';
+import { earlyOrder, sweepTurn } from '../repositories/sweep-orders';
 
 const at = (time: string) => new Date(`2026-12-21T${time}Z`);
 const run = (time: string, status: 'ok' | 'failed' | 'running' = 'ok', error: string | null = null) => ({
@@ -29,6 +29,18 @@ describe('what a kind of check does on an ad account now', () => {
     expect(turn(run('13:08:00'), HOUR)).toEqual({ state: 'busy', since: at('14:00:00') });
     expect(turn(undefined, '2026-12-21T13:00:00.000Z', '14:14:59')).toEqual({ state: 'busy', since: at('13:00:00') });
     expect(turn(undefined, '2026-12-21T13:00:00.000Z', '14:15:00')).toMatchObject({ state: 'free', order: HOUR });
+  });
+
+  it('is busy while the order of a first daily check waits, also after it went back for 40 minutes at the end of its hour', () => {
+    const early = earlyOrder(HOUR);
+    for (const now of ['14:01:00', '14:59:59', '15:15:00', '15:59:59'])
+      expect(turn(undefined, early, now)).toEqual({ state: 'busy', since: at('14:00:00') });
+    expect(turn(undefined, early, '16:00:00')).toMatchObject({ state: 'free' });
+    // Once it ran, it waits no more, however it ended.
+    expect(turn(run('15:31:00'), early, '15:40:00')).toEqual({ state: 'ended', since: at('15:31:00') });
+    expect(turn(run('14:31:00', 'failed', 'Zernio 500'), early, '15:40:00')).toMatchObject({ state: 'free' });
+    expect(turn(run('15:31:00', 'running'), early, '15:40:00')).toEqual({ state: 'busy', since: at('15:31:00') });
+    expect(turn(undefined, ' early')).toMatchObject({ state: 'free' });
   });
 
   it('has ended when a run of this hour did, well or not, with its order or without', () => {

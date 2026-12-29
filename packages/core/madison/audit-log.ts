@@ -16,7 +16,10 @@ import type { MadisonQueries } from './types';
  * - `ad_change.decided`: a person confirmed or rejected an ad change that a chat staged, in both kinds of install (the change id, the chat id,
  *   the decision and Zernio's status; app/api/ad-changes). A confirm that was sent also has its `outcome`, and the name, the ids and the
  *   old and new values of the change, up to a limit (chat/pushed-changes.ts). It is the record of what changed in the ad account, so it
- *   stays when the chat is deleted for good.
+ *   stays when the chat is deleted for good. A long write is `in_progress` there, with the id of its job.
+ * - `ad_change.ended`: what came of such a confirm later, read from Zernio (chat/confirmed-changes.ts): `confirmId` is the row of the confirm,
+ *   and a failure has its reason in words for a person. No person did it.
+ * - `ad_change.dismissed`: a person took a failed or unknown confirm out of the list. It changes nothing in the ad account.
  * - `rules.stopped`: a person pressed "Stop all automatic rules" (how many rules are paused and still on, with their ids up to a limit, and
  *   `sure`: whether Madison knows that it saw all rules).
  * - `limits.*`: what staff, the CPU guard or the kill switch did to a workspace's limits (packages/core/limits, its admin page).
@@ -43,6 +46,8 @@ export const AUDIT_ACTIONS = [
   'limits.flag_cleared',
   'limits.kill_switch_on',
   'ad_change.decided',
+  'ad_change.ended',
+  'ad_change.dismissed',
   'rules.stopped',
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];

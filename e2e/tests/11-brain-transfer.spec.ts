@@ -94,3 +94,29 @@ test('the zip with one file edited is one change: one commit, which Undo takes b
   expect(git('diff', '--name-only', head, 'HEAD')).toBe('');
   expect(git('status', '--porcelain', '--untracked-files=no')).toBe('');
 });
+
+test('Merge of a zip with a product takes the unchanged example product away, and Undo brings it back', async () => {
+  const head = git('rev-parse', 'HEAD');
+  const example = 'knowledge/products/example-product.md';
+  const folder = test.info().outputPath('product');
+  mkdirSync(join(folder, 'knowledge/products'), { recursive: true });
+  writeFileSync(join(folder, 'knowledge/products/city-bike.md'), '# City bike\n');
+  const zip = test.info().outputPath('product.zip');
+  execFileSync('zip', ['-q', '-r', '-X', zip, '.'], { cwd: folder });
+
+  await chooseZip(page, zip);
+  await expect(dialog(page)).toContainText('removes the unchanged example product and its row in the index', { timeout: 60_000 });
+  await expect(dialog(page)).toContainText('1 file in the zip. 1 new, 1 changed, 1 removed.');
+  await dialog(page).locator('summary', { hasText: 'Removed' }).click();
+  await expect(dialog(page).getByText(example, { exact: true })).toBeVisible();
+  await shot(page, 'brain-import-example');
+  await dialog(page).getByRole('button', { name: 'Import' }).click();
+  await expect(toastWith(page, 'Imported: 1 new, 1 changed, 1 removed')).toBeVisible({ timeout: 60_000 });
+  expect(git('ls-files', example)).toBe('');
+  expect(readFileSync(join(COMPANY, 'knowledge/products/INDEX.md'), 'utf8')).not.toContain('example-product');
+
+  await toastWith(page, 'Imported: 1 new, 1 changed, 1 removed').getByRole('button', { name: 'Undo' }).click();
+  await expect(toastWith(page, 'Import undone').last()).toBeVisible({ timeout: 60_000 });
+  await expect.poll(() => git('diff', '--name-only', head, 'HEAD')).toBe('');
+  expect(git('ls-files', example)).toBe(example);
+});

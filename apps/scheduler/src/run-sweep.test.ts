@@ -440,7 +440,7 @@ describe('runSweep', () => {
     it('notes it also when only the results of the campaigns are missing, and none when they are there', async () => {
       const strength = { status: 'ok' as const, data: [], rows: 0 };
       expect(await daily({ planned: true }, { ...busy, 'ad-strength': strength })).toEqual({ status: 'parked', second });
-      const read = { status: 'ok' as const, data: { daily: [] }, rows: 0 };
+      const read = { status: 'ok' as const, data: { daily: [], leftOut: 0 }, rows: 0 };
       expect(await daily({ planned: true }, { ...busy, 'campaign-economics': read })).toEqual({ status: 'ok', second: undefined });
     });
 
@@ -1282,15 +1282,17 @@ describe('runSweep', () => {
     }));
     const missing = { from: '2026-08-01', to: '2026-09-01' };
     const reads = (part: object) => async () => ({
-      'campaign-economics': { status: 'ok' as const, data: { daily, ...part }, rows: 1 },
+      'campaign-economics': { status: 'ok' as const, data: { daily, leftOut: 0, ...part }, rows: 1 },
     });
-    expect(await run({ config: meta, kind: 'daily', fetchSources: reads({ missing, partDays: 8 }) })).not.toHaveProperty('usualSpend');
+    expect(await run({ config: meta, kind: 'daily', fetchSources: reads({ missing, partDays: 8, leftOut: 2 }) })).not.toHaveProperty(
+      'usualSpend',
+    );
     expect(h.finishSweep.mock.calls[0][1].summary.sources).toEqual({
-      'campaign-economics': { status: 'ok', rows: 1, missing, partDays: 8 },
+      'campaign-economics': { status: 'ok', rows: 1, missing, partDays: 8, leftOut: 2 },
     });
     // Meta's numbers are of the whole account: no list of campaigns has to prove it.
     expect(await run({ config: meta, kind: 'daily', fetchSources: reads({}) })).toMatchObject({ usualSpend: 40 });
-    expect(h.finishSweep.mock.calls[1][1].summary.sources).toEqual({ 'campaign-economics': { status: 'ok', rows: 1 } });
+    expect(h.finishSweep.mock.calls[1][1].summary.sources).toEqual({ 'campaign-economics': { status: 'ok', rows: 1, leftOut: 0 } });
   });
   describe('which checks were really made in a run that read no numbers', () => {
     const meta = { ...madisonAccount('act_1234567890'), timeZone: 'UTC' };
@@ -1351,7 +1353,7 @@ describe('runSweep', () => {
     });
 
     it('a normal day: a rule with no campaign that runs is a check that was made', async () => {
-      const daily = { status: 'ok', data: { daily: [] }, rows: 1 };
+      const daily = { status: 'ok', data: { daily: [], leftOut: 0 }, rows: 1 };
       expect(await checksAfter(rules({ judged: 0 }), daily)).toMatchObject({ status: 'ok', checks: ['ran', 'ran', 'ran'] });
     });
 
@@ -1569,11 +1571,11 @@ describe('runSweep', () => {
       conversions: 0,
     }));
     const inventory = [{ platformCampaignId: 'c1', name: null, status: 'active', channelType: null, spendInWindow: 1200 }];
-    const fetchSources = async () => ({ 'campaign-economics': ok({ daily }), 'campaign-inventory': ok(inventory) });
+    const fetchSources = async () => ({ 'campaign-economics': ok({ daily, leftOut: 0 }), 'campaign-inventory': ok(inventory) });
     expect(await run({ kind: 'daily', fetchSources })).toMatchObject({ usualSpend: 40 });
-    expect(await run({ kind: 'daily', fetchSources: async () => ({ 'campaign-economics': ok({ daily }) }) })).not.toHaveProperty(
-      'usualSpend',
-    );
+    expect(
+      await run({ kind: 'daily', fetchSources: async () => ({ 'campaign-economics': ok({ daily, leftOut: 0 }) }) }),
+    ).not.toHaveProperty('usualSpend');
     expect(await run({ kind: 'hourly', fetchSources })).not.toHaveProperty('usualSpend');
   });
   it('asks the classifier nothing outside the weekly sweep or without a key', async () => {
@@ -1675,6 +1677,7 @@ describe('runSweep', () => {
             daily: [
               { campaignId: 'c1', campaignName: 'Brand', date: '2026-10-06', spend: 12.5, impressions: 10, clicks: 5, conversions: 1 },
             ],
+            leftOut: 0,
           },
           rows: 1,
         },
@@ -1696,7 +1699,7 @@ describe('runSweep', () => {
       clicks: 5,
       conversions: 1,
     });
-    const economics = { status: 'ok' as const, data: { daily: [row('c1', '2026-10-06'), row('c2', '2026-10-05')] }, rows: 2 };
+    const economics = { status: 'ok' as const, data: { daily: [row('c1', '2026-10-06'), row('c2', '2026-10-05')], leftOut: 0 }, rows: 2 };
     const shareWeek = {
       status: 'ok' as const,
       data: [
@@ -1729,11 +1732,60 @@ describe('runSweep', () => {
     expect(rows[0].windows.recent).toMatchObject({ from: '2026-10-01', to: '2026-10-07' });
     expect(h.upsertScorecards.mock.invocationCallOrder[0]).toBeGreaterThan(h.saveSweepResults.mock.invocationCallOrder[0]);
   });
+  it('notes the campaigns that ran by the numbers of Google itself and are not in those of Zernio, as after a new connection', async () => {
+    const day = (campaignId: string, date: string, spend = 10) => ({
+      campaignId,
+      campaignName: null,
+      date,
+      spend,
+      impressions: spend,
+      clicks: 0,
+      conversions: 0,
+    });
+    const share = (campaignId: string, over: object = {}) => ({
+      campaignId,
+      campaignName: null,
+      channelType: 'SEARCH',
+      impressions: 0,
+      spend: 0,
+      searchImpressionShare: null,
+      budgetLostShare: null,
+      rankLostShare: null,
+      ...over,
+    });
+    const noted = async (daily: object[], data: object[]) => {
+      h.finishSweep.mockClear();
+      const fetchSources = async () => ({
+        'campaign-economics': { status: 'ok' as const, data: { daily, leftOut: 0 } as never, rows: daily.length },
+        'impression-share-week': { status: 'ok' as const, data: data as never, rows: data.length },
+      });
+      await run({ kind: 'daily', fetchSources });
+      return h.finishSweep.mock.calls[0][1].summary.sources['campaign-economics'];
+    };
+    // The week is 30 Sep to 6 Oct.
+    expect(await noted([], [share('c1', { spend: 10 }), share('c2', { impressions: 1 }), share('c3')])).toEqual({
+      status: 'ok',
+      rows: 0,
+      leftOut: 0,
+      unseen: 2,
+    });
+    expect(
+      await noted([day('c1', '2026-09-29'), day('c1', '2026-10-07'), day('c1', '2026-10-01', 0)], [share('c1', { spend: 10 })]),
+    ).toMatchObject({
+      unseen: 1,
+    });
+    for (const date of ['2026-09-30', '2026-10-06'])
+      expect(await noted([day('c1', date)], [share('c1', { spend: 10 })])).not.toHaveProperty('unseen');
+    // All are paused, or none has an impression: nothing ran.
+    expect(await noted([], [])).toEqual({ status: 'ok', rows: 0, leftOut: 0 });
+    expect(await noted([], [share('c3')])).not.toHaveProperty('unseen');
+  });
   it('stores no scorecard when the impression share failed, or on an hourly sweep', async () => {
     const economics = {
       status: 'ok' as const,
       data: {
         daily: [{ campaignId: 'c1', campaignName: 'c1', date: '2026-10-06', spend: 10, impressions: 100, clicks: 5, conversions: 1 }],
+        leftOut: 0,
       },
       rows: 1,
     };
@@ -2047,7 +2099,7 @@ describe('runSweep stores Meta scorecards', () => {
     await run({
       config: meta,
       kind: 'daily',
-      fetchSources: async () => ({ 'campaign-economics': { status: 'ok', data: { daily }, rows: 1 } }),
+      fetchSources: async () => ({ 'campaign-economics': { status: 'ok', data: { daily, leftOut: 0 }, rows: 1 } }),
     });
     const [rows] = h.upsertScorecards.mock.calls[0].slice(1);
     expect(rows).toEqual([

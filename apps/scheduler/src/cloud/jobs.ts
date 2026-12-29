@@ -205,13 +205,16 @@ async function runJobSteps({
     // status does not say which (only its text does), so a chat's `busy` closes as failed too.
     if ('capsRefused' in ran) return closed(ran.sent ? 'failed' : 'not-accepted', `${JOB_LIMIT}${ran.capsRefused}`);
     answer = ran.answer;
-    if (answer.status === 'failed' && answer.busyModel) {
+    // The daily review only reads before its answer, so a second run repeats nothing that a person sees.
+    const { busyModel = undefined, begunModel = undefined } = answer.status === 'failed' ? answer : {};
+    const again = busyModel ?? (job.kind === 'daily-review' ? begunModel : undefined);
+    if (again) {
       const second = await runOnceMore({
         job,
         step,
         ports,
         waits,
-        first: { ...ran, model: answer.busyModel },
+        first: { ...ran, model: again, why: busyModel ? 'was busy' : 'was busy or down' },
         schema: forModel(kind.result),
       });
       if (second) ({ answer, input } = second);
@@ -371,9 +374,9 @@ async function runInSandbox({
 }
 
 /**
- * The second and last run of a job whose first one found its model busy and did nothing. It waits in the Workflow, holds no sandbox meanwhile,
- * and goes on after a new version of the Worker. Before it, all is asked again: the job (`mayRunAgain`), its input, the caps, and in the
- * object the model and the token limit of the workspace. Null: it did not run, and the first answer counts.
+ * The second and last run of a job whose first one found its model busy (`busyModel`, `begunModel`). It waits in the Workflow, holds no
+ * sandbox meanwhile, and goes on after a new version of the Worker. Before it, all is asked again: the job (`mayRunAgain`), its input, the
+ * caps, and in the object the model and the token limit of the workspace. Null: it did not run, and the first answer counts.
  */
 async function runOnceMore({
   job,
@@ -387,10 +390,10 @@ async function runOnceMore({
   step: JobWorkflowStep;
   ports: JobPorts;
   waits: CapWaits;
-  first: { model: JobModel; at: string };
+  first: { model: JobModel; at: string; why: string };
   schema: JobResultSchema;
 }): Promise<{ answer: JobRunAnswer; input: unknown } | null> {
-  const { model } = first;
+  const { model, why } = first;
   const at = Date.parse(first.at);
   const wake = at + BUSY_MODEL_WAIT_MS + spreadMs(job.jobId);
   await sleepUntil(step, 'wait for the busy model', wake);
@@ -421,7 +424,7 @@ async function runOnceMore({
   const result = typeof second === 'string' ? second : second.answer.status;
   await step.do('log the second run', async () => {
     const { workspaceId, jobId, kind } = job;
-    ports.logger.info('Second try of a report', { workspaceId, jobId, kind, reason: `${model.provider} was busy`, result });
+    ports.logger.info('Second try of a report', { workspaceId, jobId, kind, reason: `${model.provider} ${why}`, result });
   });
   return typeof second === 'string' ? null : second;
 }
@@ -439,6 +442,7 @@ export function jobRunAnswerOf(answer: unknown): JobRunAnswer {
       error: value.error.slice(0, 500),
       ...(value.plain === true ? { plain: true as const } : {}),
       ...(isJobModel(value.busyModel) ? { busyModel: { provider: value.busyModel.provider, model: value.busyModel.model } } : {}),
+      ...(isJobModel(value.begunModel) ? { begunModel: { provider: value.begunModel.provider, model: value.begunModel.model } } : {}),
     };
   return { status: 'failed', error: 'The workspace object answered the job in another shape' };
 }

@@ -15,6 +15,7 @@ import type { Config } from './config.ts'
 import { IMAGE_HEADERS } from './chat-images.ts'
 import { decodeImage } from './images.ts'
 import type { JobRunner } from './jobs.ts'
+import type { LastCalls } from './last-calls.ts'
 import type { ModelChoiceWatch } from './model-choice.ts'
 import type { ClaudeCodeState, LoginWatch } from './login.ts'
 import { liveFolder } from './overlay.ts'
@@ -29,6 +30,7 @@ import {
   parseRewind,
   parseRuleDraft,
   parseAdChangeDecision,
+  parseAdChangeResults,
   parseStagedDecision,
 } from './schema.ts'
 import type { Store } from './store.ts'
@@ -78,6 +80,8 @@ export type Deps = {
   geminiKey?: (() => 'settings' | 'app' | null | undefined) | null
   /** On a Gemini install: the key typed in the web app, asked again by `POST /model-choice/changed`. */
   geminiKeys?: { ask(): Promise<boolean> } | null
+  /** What the last call with each API key ended in, for `GET /health`. */
+  lastCalls?: Pick<LastCalls, 'report'> | null
   /** The device sign-in of Codex that the page starts with a button (`/codex-login/device`). Only the link and the code come back. */
   codexDeviceSignIn?: Pick<CodexDeviceSignIn, 'start' | 'report' | 'cancel'> | null
   /** The environment that says whether this is a self-hosted install (MADISON_AUTH=local). */
@@ -155,7 +159,8 @@ export function currentAdChanges(
   return {
     listStaged: (only) => client().listStaged(only),
     campaignsOf: (id) => client().campaignsOf(id),
-    decide: (id, decision, seen) => client().decide(id, decision, seen),
+    decide: (id, decision, seen, before) => client().decide(id, decision, seen, before),
+    results: (confirms) => client().results(confirms),
   }
 }
 
@@ -182,6 +187,7 @@ export function createApp({
   codexKeys = null,
   geminiKey = null,
   geminiKeys = null,
+  lastCalls = null,
   codexDeviceSignIn = null,
   env = process.env,
 }: Deps): Hono {
@@ -224,6 +230,9 @@ export function createApp({
       // On a Gemini install: the same for its API key ('settings': GEMINI_API_KEY), or null when there is none, so the web
       // app's login gate holds the work that needs it. Never the key.
       ...(geminiKey?.() !== undefined ? { geminiKey: geminiKey!() } : {}),
+      // The providers that did not take the last call with the key in use now: 'refused', or 'credit' when there is none left. Never the
+      // provider's text. A provider that is not in it: the last call was good, or there was none since the start.
+      ...(lastCalls ? { lastCall: lastCalls.report() } : {}),
     }),
   )
 
@@ -459,11 +468,21 @@ export function createApp({
   app.post('/ad-changes/:changeId', async (c) => {
     const changeId = c.req.param('changeId')
     const body = parseAdChangeDecision(await readJson(c.req.raw))
-    const reply = await adChanges.decide(changeId, body.decision, body.seen)
+    const reply = await adChanges.decide(changeId, body.decision, body.seen, body.before)
     log(`ad change ${changeId}: ${body.decision} by ${body.userEmail ?? 'unknown'} -> ${reply.status}`)
     // `confirmed`: the change as it was read right before its confirm, for the web app's record of the decision.
     const answer = typeof reply.body === 'object' && reply.body !== null ? reply.body : { ok: true }
-    return c.json(reply.change ? { ...answer, confirmed: reply.change } : answer, (reply.status === 204 ? 200 : reply.status) as 200)
+    const { change: confirmed, changeStatus } = reply
+    return c.json(
+      { ...answer, ...(confirmed ? { confirmed } : {}), ...(changeStatus ? { changeStatus } : {}) },
+      (reply.status === 204 ? 200 : reply.status) as 200,
+    )
+  })
+
+  /** How confirms stand that had not ended when the web app last asked. It keeps each answer that ended. */
+  app.post('/ad-change-results', async (c) => {
+    const { confirms } = parseAdChangeResults(await readJson(c.req.raw))
+    return c.json({ results: await adChanges.results(confirms) })
   })
 
   // ---- brain: the map of the knowledge files, assets, skills and jobs, for the admin's Brain view
@@ -572,6 +591,7 @@ export function createApp({
         messageId: body.messageId,
         text,
         images: decoded.map((i) => ({ mediaType: i.mediaType, bytes: i.bytes, ...(kept ? { stored: true } : {}) })),
+        ...(body.note ? { note: body.note } : {}),
         userEmail: body.userEmail,
       })
     } catch (err) {
@@ -584,7 +604,7 @@ export function createApp({
 
     // The event above keeps the text as typed; the agent also gets what its `/` and `@` tokens stand for.
     manager.submit(id, {
-      text: text.trim() ? forClaude(text) : '',
+      text: [body.note, text.trim() ? forClaude(text) : ''].filter(Boolean).join('\n\n'),
       images: decoded.map((img) => ({ mediaType: img.mediaType, data: img.data })),
     })
     return c.json({ seq: event.seq }, 202)

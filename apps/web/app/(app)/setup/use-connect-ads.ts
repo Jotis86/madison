@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MadisonPlatform } from '@madison/core/madison/config';
 import {
   type AdAccountChoice,
+  CONNECT_RETURN_PATHS,
   type ConnectReturn,
   isReadyToChoose,
   type MissingAdAccounts,
@@ -18,6 +19,7 @@ import { MADISON_PLATFORM_LABELS } from '../platform';
 
 import { chooseAdAccount, DoInZernioFirst, forgetAdAccount, makeUsualAlerts, startConnect, ZernioChanged } from './connect-api';
 import { followAdAccounts } from './follow-ad-accounts';
+import { browserInstead } from './in-app-browser';
 import { forgetNewLogin, newLoginOf, notePicker } from './new-login';
 import { rememberLogin } from './started-login';
 
@@ -52,7 +54,15 @@ export interface RowProblem {
   overWith: 'login' | 'account' | null;
   /** The page of Zernio where the person does what is missing. The row's own button starts the login again. */
   page?: ZernioPage;
+  /** No login started, because this browser is inside another app: the address to open in the real one. `retry` starts the login here. */
+  address?: string;
 }
+
+/**
+ * The address of the row in another browser. The set-up opens the step that the server keeps, which can be a later one, so its address names
+ * the step of the row.
+ */
+const ROW_PAGES: Record<ConnectReturn, string> = { ...CONNECT_RETURN_PATHS, setup: `${CONNECT_RETURN_PATHS.setup}?step=connect` };
 
 /** A toast that holds a sentence of advice is on the screen long enough to read it. */
 const LONG_MS = 9 * 1000;
@@ -75,11 +85,14 @@ export function useConnectAds({
   from,
   onSaveEnd,
   holdPage,
+  hasLogin = false,
 }: {
   platform: MadisonPlatform;
   from: ConnectReturn;
   onSaveEnd: (saved: boolean) => void;
   holdPage?: HoldPage;
+  /** The platform has a login, or can have one: a refused login is then only the new one. */
+  hasLogin?: boolean;
 }) {
   const [step, setStep] = useState<ConnectStep>({ kind: 'idle' });
   const [problem, setProblem] = useState<RowProblem | null>(null);
@@ -115,26 +128,40 @@ export function useConnectAds({
     };
   }, [picks, platform]);
 
-  /** Opens Zernio's login page in this tab. `again`: a new sign-in for the ad account that is chosen already. */
-  const connect = async (again = false) => {
+  /**
+   * Opens Zernio's login page in this tab. `again`: a new sign-in for the ad account that is chosen already. In the browser inside another
+   * app it only says where to open Madison, unless the person asks for the login `here`.
+   */
+  const connect = async (again = false, here = false) => {
     if (starts.current) return;
+    const browser = here ? null : browserInstead(window.navigator.userAgent);
+    if (browser) {
+      setStep({ kind: 'idle' });
+      setProblem({
+        text: `Open Madison in ${browser} to connect ${label}.`,
+        address: new URL(ROW_PAGES[from], window.location.origin).href,
+        retry: () => void connect(again, true),
+        overWith: 'login',
+      });
+      return;
+    }
     starts.current = true;
     setProblem(null);
     setStep({ kind: 'opening' });
     try {
-      const { url, state } = await startConnect(platform, from);
-      rememberLogin({ state, platform, again });
+      const { url, state } = await startConnect(platform, from, again || hasLogin);
+      rememberLogin({ state, platform, again, hasLogin });
       window.location.assign(url);
     } catch (error) {
       starts.current = false;
       setStep({ kind: 'idle' });
       const page = error instanceof DoInZernioFirst ? error.page : undefined;
-      setProblem({ text: reasonOf(error), retry: () => void connect(again), overWith: 'login', page });
+      setProblem({ text: reasonOf(error), retry: () => void connect(again, here), overWith: 'login', page });
       return;
     }
-    setLeaving({ again });
+    setLeaving({ again, here });
   };
-  const [leaving, setLeaving] = useState<{ again: boolean } | null>(null);
+  const [leaving, setLeaving] = useState<{ again: boolean; here: boolean } | null>(null);
   const opening = step.kind === 'opening';
   if (leaving && !opening) setLeaving(null);
   const connectNow = useRef(connect);
@@ -148,7 +175,7 @@ export function useConnectAds({
       setStep({ kind: 'idle' });
       setProblem({
         text: `The ${label} login did not open. Try again.`,
-        retry: () => void connectNow.current(leaving.again),
+        retry: () => void connectNow.current(leaving.again, leaving.here),
         overWith: 'login',
       });
     }, LEAVES_MS);

@@ -91,6 +91,43 @@ describe('the keys in Settings', () => {
     expect(document.body.textContent).not.toMatch(/ANT1|OPA1|works|connected/i);
   });
 
+  it('says that the last call was refused, or that no credit is left, with "Change" beside it, and takes it away with a new key', async () => {
+    const refused = { ...SET('ANT1'), lastCall: 'refused' };
+    const others = { openai: { ...SET('OPA1'), lastCall: 'credit' }, gemini: SET('GEM1') };
+    serve(state({ anthropic: refused, ...others }), state({ anthropic: SET('ANT2'), ...others }));
+    const { container } = show(<CloudKeysPanels />);
+    const claude = await row('Anthropic API key');
+    expect(claude.getByText('Last call refused')).toBeTruthy();
+    expect(claude.queryByText('In use')).toBeNull();
+    expect(claude.getAllByRole('button').map((button) => button.textContent)).toEqual(['Change', 'Remove']);
+    expect((await row('OpenAI API key')).getByText('No credit left')).toBeTruthy();
+    expect((await row('Gemini API key')).getByText('Key saved')).toBeTruthy();
+    // Nothing more is said, and nothing is red or orange.
+    expect(container.querySelectorAll('[role="alert"]')).toHaveLength(0);
+    expect(container.innerHTML).not.toMatch(RED_OR_ORANGE);
+    await press('Change: Anthropic API key');
+    await userEvent.type(field('Anthropic API key')!, KEY);
+    await userEvent.click(claude.getByRole('button', { name: /^Save/ }));
+    expect(await claude.findByText('In use')).toBeTruthy();
+    expect(claude.queryByText('Last call refused')).toBeNull();
+  });
+
+  it('says the same in Connections: the sign with the way to the key, for an owner', async () => {
+    others.setup = { zernio: 'connected', zernioKey: { source: 'stored', last4: null, canStore: true }, agentHasKey: true, ads: [] };
+    serve(state({ anthropic: { ...SET('ANT1'), lastCall: 'refused' } }));
+    show(
+      <>
+        <CloudConnectionsPanel />
+        <CloudKeysPanels />
+      </>,
+    );
+    expect((await row('Anthropic API key')).getByText('Last call refused')).toBeTruthy();
+    const top = await row('Claude');
+    expect(top.getByText('Last call refused')).toBeTruthy();
+    expect(top.queryByText('Key saved')).toBeNull();
+    expect(top.getByRole('link', { name: 'Change key' }).getAttribute('href')).toBe('/settings#key-anthropic');
+  });
+
   it('has one open field at most, with the focus in it and the way to a key beside it', async () => {
     serve(state());
     show(<CloudKeysPanels />);

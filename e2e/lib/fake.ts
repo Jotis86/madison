@@ -100,6 +100,8 @@ export const fake = {
   automations: async () => ((await control('automations')) as { automations: Record<string, unknown>[] }).automations,
   /** The ad changes that Madison staged through the MCP server of Zernio's API v2, decided or not. */
   adChanges: async () => ((await control('ad-changes')) as { adChanges: { id: string; status: string }[] }).adChanges,
+  /** Ends the write of a new ad that runs at Zernio: done, or refused because another one was in progress. */
+  endAdJob: ({ fails = false } = {}) => control('end-ad-job', { fails }),
 };
 
 /** `count` ad accounts with made-up names. */

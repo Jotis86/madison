@@ -53,6 +53,7 @@ export class FakeAcpAgent {
   /** The version initialize reports. */
   version = GEMINI_CLI_VERSION
   private out: PassThrough | null = null
+  private beside: PassThrough | null = null
   private child: (EventEmitter & { kill: () => boolean }) | null = null
   /** How long the process takes to end after SIGTERM: a real CLI can still write meanwhile. */
   exitAfterKillMs = 0
@@ -65,6 +66,7 @@ export class FakeAcpAgent {
     const stdout = new PassThrough()
     const stderr = new PassThrough()
     this.out = stdout
+    this.beside = stderr
     const child = Object.assign(new EventEmitter(), {
       stdin,
       stdout,
@@ -98,6 +100,16 @@ export class FakeAcpAgent {
   /** A raw line on the agent's stdout. */
   raw(line: string): void {
     this.out?.write(line)
+  }
+
+  /** Raw text on the agent's stderr. */
+  rawError(text: string): void {
+    this.beside?.write(text)
+  }
+
+  /** The agent's stderr closes. */
+  endError(): void {
+    this.beside?.end()
   }
 
   /** A request of the agent to the client (a permission request), answered or not. */

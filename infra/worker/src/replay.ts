@@ -67,6 +67,17 @@ export function currentEvents<E extends Pick<ChatEvent, 'seq' | 'type' | 'payloa
   return kept;
 }
 
+/** A line of the app's note that says how one ad change ended (settle-ad-changes.ts in packages/core). One in progress is told each time. */
+const END_LINE = /^- (?:".*" \(change \w+\)|Change \w+): (?:done|failed|the result is not known)\b/;
+
+/** The app's note without the ends that `heard`, an earlier note, has in the same words. Nothing when no line is left. */
+export function withoutHeard(note: string, heard: string): string {
+  const known = new Set(heard.split('\n'));
+  const [title, ...lines] = note.split('\n');
+  const left = lines.filter((line) => !(END_LINE.test(line) && known.has(line)));
+  return left.length > 0 || lines.length === 0 ? [title, ...left].join('\n') : '';
+}
+
 /** An image of an earlier message, as it is stored: the `index`th of its message. */
 export type OldImage = { messageId: string; index: number };
 

@@ -3,45 +3,17 @@
 name: backup
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "scripts/backup*"
-      - "scripts/restore"
-      - "scripts/setup"
-      - "docs/user/backup.md"
-      - "compose.yaml"
-      - "compose.build.yaml"
-      - ".env.example"
-      - ".gitignore"
-      - "Dockerfile"
-      - ".dockerignore"
-      - "infra/docker/**"
-      - "defaults/**"
-      - ".claude/settings.json"
-      - "apps/server/**"
-      - "packages/core/db/**"
-      - "packages/core/drizzle/**"
-      - "packages/core/madison/secrets/**"
-      - "packages/core/madison/repositories/secrets.repository.ts"
-      - "packages/core/madison/setup/**"
-      - "apps/web/app/api/setup/**"
-      - "apps/web/app/api/internal/madison/zernio-key/**"
-      - "examples/company/**"
-      - ".github/fake-zernio/**"
-      - ".github/fake-model/**"
-      - ".github/compose-check/compose.yaml"
-      - ".github/backup-check/**"
-      - ".github/actions/free-disk/**"
-      - ".github/workflows/backup.yml"
+  # No push starts it. In the private repository the night run does (night.yml), and `scripts/release/launch trial` on the files of a release.
+  # So in the public repository it runs only by hand, when a release has other files than the tested ones.
+  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  # Every push to main has its own run, and none is stopped: each commit keeps its result.
-  group: ${{ github.workflow }}-${{ github.run_id }}
+  # None is stopped: each commit keeps its result. Not `github.workflow`: in a call that is the name of the caller.
+  group: backup-${{ github.run_id }}
   cancel-in-progress: false
 
 jobs:

@@ -15,6 +15,8 @@ const h = vi.hoisted(() => ({
   firstCheck: vi.fn(),
   again: vi.fn(),
   settings: vi.fn(async () => {}),
+  /** What the checks stored of the login of the chosen ad account. */
+  loginEnded: vi.fn(async (): Promise<object | null> => null),
   behind: vi.fn(async (_customerId: string) => {}),
   slot: vi.fn(async (): Promise<(() => Promise<void>) | null> => async () => {}),
   wait: vi.fn(async () => async () => {}),
@@ -35,6 +37,10 @@ vi.mock('../setup/follow-spend', async (original) => ({
 }));
 // The slots of the workspace, on a real database: apps/web/app/api/__tests__/list-slots.test.ts.
 vi.mock('../setup/list-slots', () => ({ takeListSlot: h.slot, waitForListSlot: h.wait, LET_OTHERS_MS: 0 }));
+vi.mock('../repositories/sweeps.repository', async (original) => ({
+  ...(await original<object>()),
+  findLoginEnded: h.loginEnded,
+}));
 vi.mock('../setup/login-rules', () => ({ noteLastLogin: h.note }));
 vi.mock('../setup/setup-done', () => ({ wasSetupDone: h.setupDone }));
 vi.mock('../workspace-active', () => ({ requireActiveWorkspace: h.active }));
@@ -576,6 +582,36 @@ describe('the ad accounts', () => {
     // The other list has one.
     h.wait.mockRejectedValueOnce(busy);
     expect(await hasAdAccountToChoose(connected)).toBe(true);
+  });
+  describe('of a connection that Zernio calls good, and whose login a check of Madison found ended', () => {
+    const at = new Date('2026-10-08T10:07:00Z');
+    const loggedIn = (time: string) => {
+      routes[`GET /accounts/${id('a')}`] = () => ({ metadata: { googleAdsConnectedAt: time } });
+    };
+    beforeEach(() => {
+      h.accounts = [{ platform: 'google', customerId: '1234567890', socialAccountId: id('a'), profileId: id('1') }];
+      h.loginEnded.mockResolvedValueOnce({ at, connection: id('a') });
+      routes['GET /account-health'] = () => page([health('a'), health('b')]);
+      routes['GET /ad-accounts'] = () => page([adAccount()]);
+    });
+    it('goes to the connection that works, so that one press switches to it', async () => {
+      loggedIn('2026-10-01T00:00:00Z');
+      const [account, ...more] = await listAdAccounts('google');
+      expect([account, more]).toMatchObject([{ customerId: '1234567890', connectionId: id('b') }, []]);
+      expect(account).not.toHaveProperty('loginEnded');
+    });
+    it('is marked when no other connection reaches it', async () => {
+      loggedIn('2026-10-01T00:00:00Z');
+      routes['GET /account-health'] = () => page([health('a')]);
+      expect(await listAdAccounts('google')).toMatchObject([{ customerId: '1234567890', loginEnded: true }]);
+    });
+    it('is as before after a new login, and when Zernio does not say the time of the last one', async () => {
+      loggedIn('2026-10-08T10:20:00Z');
+      expect(await listAdAccounts('google')).toMatchObject([{ connectionId: id('a'), inUse: true }]);
+      h.loginEnded.mockResolvedValueOnce({ at, connection: id('a') });
+      routes[`GET /accounts/${id('a')}`] = () => failure(500, 'internal_error', 'x');
+      expect(await listAdAccounts('google')).toMatchObject([{ connectionId: id('a'), inUse: true }]);
+    });
   });
   it('has none to choose when only a login that has ended reaches it: the list still shows it', async () => {
     routes['GET /account-health'] = () => page([health('b', { needsReconnect: true })]);

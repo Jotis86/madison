@@ -7,6 +7,8 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
   type CloudKeys,
   type CloudZernioLogin,
+  OWNER_VIEWS_ONLY,
+  TO_ALLOW,
   ZERNIO_CONNECT_RESULTS,
   type ZernioConnectFrom,
   type ZernioConnectResult,
@@ -35,8 +37,6 @@ import { useWorkspacePeople } from './workspace-people';
 export const VIEWS_ONLY = 'Madison can see your ads, but can’t create alerts or change anything.';
 /** The same, for a person who was at Zernio to allow changes and came back without that. */
 export const STILL_VIEWS = 'Nothing changed. Madison can still only view your ads.';
-/** What to choose on Zernio's page. Both are needed, and either can be the missing one. */
-export const TO_ALLOW = 'To allow changes, choose “Read and write” for “Ads” and “Accounts and profiles” in Zernio.';
 
 /** When Madison changes ads, for a person who is asked to allow it. */
 export const ONLY_WHEN = 'Madison changes your ads only when you approve it, or by a rule that you set to automatic.';
@@ -51,7 +51,7 @@ const RESULTS: Record<ZernioConnectResult, { tone: CalloutTone; text: string; in
     // The set-up has no such button.
     inApp: 'For less, press “Change to view only” in Settings.',
   },
-  'kept-read-only': { tone: 'info', text: 'Madison can still only view your ads, because an owner chose “View only” in Settings.' },
+  'kept-read-only': { tone: 'info', text: OWNER_VIEWS_ONLY },
   'kept-key': { tone: 'info', text: 'Nothing changed: Madison works with your API key.' },
   'no-ads': {
     tone: 'warning',
@@ -209,6 +209,33 @@ export function useConnectZernio(from: ZernioConnectFrom) {
       await new Promise((back) => window.addEventListener('pageshow', back, { once: true }));
     }, 'Madison could not open Zernio. Try again.');
   return { ...wait, connect };
+}
+
+/** The same as a small button, with its problem beside it. */
+export function ToZernio({
+  from,
+  wish,
+  variant,
+  children,
+}: {
+  from: ZernioConnectFrom;
+  wish: ZernioConnectWish;
+  variant?: 'outline';
+  children: string;
+}) {
+  const { waiting, problem, connect } = useConnectZernio(from);
+  return (
+    <>
+      {problem ? (
+        <span role="alert" className="text-sm">
+          {problem}
+        </span>
+      ) : null}
+      <Button type="button" size="sm" variant={variant} loading={waiting} onClick={() => void connect(wish)}>
+        {children}
+      </Button>
+    </>
+  );
 }
 
 /** Where a person is asked to allow changes: what does not work now, what to choose at Zernio, and when Madison changes ads after that. */

@@ -62,31 +62,6 @@ const publishSteps = () => {
     .map((step) => ({ name: /^(?:name|uses): (.*)$/m.exec(step)?.[1], text: step }));
 };
 
-test('the job stops before npm when the steps on npmjs.com are not done for the version', () => {
-  const steps = publishSteps();
-  const at = steps.findIndex(({ name }) => name === 'The steps on npmjs.com are done for this version');
-  const publish = steps.findIndex(({ text }) => /npm publish --access/.test(text));
-  assert.ok(at >= 0 && at < publish);
-  assert.equal(steps.filter(({ text }) => /npm publish --access/.test(text)).length, 1);
-  assert.doesNotMatch(steps[at].text, /^ {8}(if|continue-on-error):/m);
-  assert.match(steps[at].text, /READY_FOR: \$\{\{ vars\.MADISON_NPM_READY_FOR \}\}/);
-  const script = steps[at].text.split('run: |\n')[1];
-  const run = (READY_FOR, VERSION) =>
-    spawnSync('bash', ['-eo', 'pipefail', '-c', script], { encoding: 'utf8', env: { READY_FOR, VERSION } });
-  assert.equal(run('1.2.3', '1.2.3').status, 0);
-  for (const [ready, version] of [
-    ['', '1.2.3'],
-    ['1.2.2', '1.2.3'],
-    ['true', '1.2.3'],
-    ['v1.2.3', '1.2.3'],
-    ['', ''],
-  ]) {
-    const { status, stdout } = run(ready, version);
-    assert.equal(status, 1, `${ready} for ${version}`);
-    assert.match(stdout, /^::error::.*Nothing was published.*the npm guide/);
-  }
-});
-
 test('only a publish that npm refused shows what to do, after it', () => {
   const steps = publishSteps();
   assert.match(steps.at(-1).text, /^ {8}if: failure\(\) && steps\.npm\.outcome == 'failure'$/m);

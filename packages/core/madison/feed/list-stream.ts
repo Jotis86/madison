@@ -27,7 +27,7 @@ import { accountOfRow, customerIdsOf, reportsSince, toFeedFilter, toFeedItem } f
 const READ_CAP = 300;
 const REPORT_KIND = { daily: 'brief', weekly: 'weekly' } as const;
 
-const REPORT_REVIEW_STALE_MS = 2 * 60 * 60 * 1000;
+export const REPORT_REVIEW_STALE_MS = 2 * 60 * 60 * 1000;
 
 /**
  * Null for a report with no write-up and no review running: one never asked for, never back, or whose review failed stays out of the Feed whole

@@ -55,6 +55,19 @@ describe('reportError', () => {
     expect(errorForLog(`key gsk_${key} and xai-${key}, from joe%40other.example`)).toBe('key *** and ***, from ***@other.example');
   });
 
+  it('takes out the keys that the caller knows before it cuts, in each cause and also of a very long text', () => {
+    // Made up, with no shape that says key.
+    const key = 'mesa.lamp.river.cloud';
+    const mask = (text: string) => text.replaceAll(key, '***');
+    for (const before of [40, 16_000])
+      for (let moved = 0; moved <= key.length; moved += 1) {
+        const text = `${'x'.repeat(before - moved)} ${key} end`;
+        const lines: string[] = [];
+        reportError({ where: 'chat', error: new Error('x', { cause: text }), text: PLAIN, log: (line) => lines.push(line), mask });
+        for (const line of [errorForLog(text, 40, mask), ...lines]) expect(line).not.toMatch(/mesa|cloud/);
+      }
+  });
+
   it('writes one line, whatever the text holds', () => {
     expect(errorForLog('a\r\nerror FAKE2345 forged\u001b[2J\u0085b')).toBe('a error FAKE2345 forged [2J b');
   });

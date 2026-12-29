@@ -6,7 +6,7 @@ import { ApiError } from '../../api/errors';
 import { logger } from '../../logger';
 import { recordAudit } from '../audit-log';
 import { MADISON_PLATFORM_LABELS, type MadisonConfig } from '../config';
-import { findAllOwnRuleIds, findOwnRuleIds, isMissingTable } from '../repositories/own-rules.repository';
+import { findAllOwnRuleIds, findOwnRuleIds, isMissingTable, type RuleIds } from '../repositories/own-rules.repository';
 import { listRuleFollows } from '../repositories/rule-follows.repository';
 import { findRulesSetup } from '../repositories/rules-setup.repository';
 import { hasNotMade } from '../setup/stuck-setup';
@@ -107,6 +107,8 @@ export interface AccountRules {
   people: Automation[];
   /** Madison's own checks. */
   own: Automation[];
+  /** Which check of Madison's each of its rules is, by the id of the rule (`checkOf`), also of rules that are gone. */
+  checks: RuleIds;
   /** How many rules the key sees on the same ad account through another connection: the sweeps read none of them. */
   elsewhere: number;
   /** Whether Madison ever made a rule here. */
@@ -162,7 +164,7 @@ async function readRulesByAccount({ workspaceId }: { workspaceId: string }): Pro
     accounts.map(async (account) => {
       const { makes, failed } = await readRulesTry(account);
       const ids = makes ? null : await findOwnRuleIds(getDb(), account);
-      return { mine: ids && new Set(Object.keys(ids)), failed };
+      return { checks: ids, mine: ids && new Set(Object.keys(ids)), failed };
     }),
   );
   const rules = all.flatMap(({ rule }) => (rule ? [rule] : []));
@@ -171,11 +173,11 @@ async function readRulesByAccount({ workspaceId }: { workspaceId: string }): Pro
   );
   const finding: RulesByAccount['finding'] = [];
   const byAccount = accounts.flatMap((account, index) => {
-    const { mine, failed } = known[index]!;
+    const { checks, mine, failed } = known[index]!;
     const here = rules.filter((rule) => isOn(rule, account));
     // An old check of Madison's on a connection it had before is not a person's rule.
     const elsewhere = rules.filter((rule) => onAdAccount(rule, account) && !isOn(rule, account) && !mine?.has(rule.id)).length;
-    if (!mine) {
+    if (!mine || !checks) {
       finding.push({ account, rules: here, elsewhere, failed });
       return [];
     }
@@ -183,6 +185,7 @@ async function readRulesByAccount({ workspaceId }: { workspaceId: string }): Pro
       account,
       people: here.filter((rule) => !mine.has(rule.id)),
       own: here.filter((rule) => mine.has(rule.id)),
+      checks,
       elsewhere,
       madeOwn: mine.size > 0,
       failed,

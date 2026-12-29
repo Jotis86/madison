@@ -117,7 +117,7 @@ test("the agent's env is an allowlist: no service secret, MCP token, Anthropic k
       LC_ALL: 'C.UTF-8',
       TZ: 'Europe/Madrid',
       CLAUDE_CODE_ENTRYPOINT: 'sdk-ts',
-      CLAUDE_AGENT_SDK_CLIENT_APP: 'madison-agentd/0.1.7',
+      CLAUDE_AGENT_SDK_CLIENT_APP: 'madison-agentd/0.1.8',
       CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1',
       ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
       CLAUDE_CONFIG_DIR: '/home/service/.claude',
@@ -137,7 +137,7 @@ test("the agent's env is an allowlist: no service secret, MCP token, Anthropic k
     LC_ALL: 'C.UTF-8',
     TZ: 'Europe/Madrid',
     CLAUDE_CODE_ENTRYPOINT: 'sdk-ts',
-    CLAUDE_AGENT_SDK_CLIENT_APP: 'madison-agentd/0.1.7',
+    CLAUDE_AGENT_SDK_CLIENT_APP: 'madison-agentd/0.1.8',
     CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1',
     ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
     HOME: '/home/claude-agent',
@@ -224,6 +224,53 @@ test('the spawner runs the CLI through sudo as the agent, with no token on the c
     assert.equal(existsSync(file), false, 'config file removed when the CLI exits')
   } finally {
     rmSync(runDir, { recursive: true, force: true })
+  }
+})
+
+/** Made-up tokens: one of Anthropic's shape, put together here, and one that only the program was given. */
+const ANTHROPIC_SHAPE = ['sk', 'ant', 'oat01', 'f4ke'.repeat(12)].join('-')
+const GIVEN = 'a token of a gateway'.replaceAll(' ', '.')
+
+test('the lines of a CLI of the agent user come whole and masked, and the rest of them stays readable', async () => {
+  const runDir = mkdtempSync(join(tmpdir(), 'agent-run-'))
+  try {
+    const agent = agentIn(runDir)
+    const child = fakeChild()
+    const lines: string[] = []
+    agentSpawner(
+      agent,
+      (line) => lines.push(line),
+      () => child as never,
+    )({ command: agent.claudeExecutable, args: [], env: { ANTHROPIC_AUTH_TOKEN: GIVEN }, signal: SIGNAL })
+    for (const token of [ANTHROPIC_SHAPE, GIVEN]) {
+      child.stderr.write(`the token ${token.slice(0, 9)}`)
+      child.stderr.write(`${token.slice(9)} was sent\n${'x '.repeat(245)}${token} end\n`)
+    }
+    child.stderr.end(`read 3 files, last ${GIVEN}`)
+    await new Promise((r) => setTimeout(r, 20))
+    const both = ['the token *** was sent', `${'x '.repeat(245)}*** end`]
+    assert.deepEqual(lines, [...both, ...both, 'read 3 files, last ***'])
+  } finally {
+    rmSync(runDir, { recursive: true, force: true })
+  }
+})
+
+test('the pieces that the SDK gives of a CLI are logged as whole and masked lines', () => {
+  const lines: string[] = []
+  process.env.ANTHROPIC_MADE_UP_TOKEN = GIVEN
+  try {
+    const cfg = { agentCwd: '/nonexistent', claudeExecutable: 'claude', mcp: { servers: {} }, agentUser: null } as unknown as Config
+    const { stderr } = baseOptions(cfg, (line) => lines.push(line))
+    for (const [nth, token] of [ANTHROPIC_SHAPE, GIVEN].entries()) {
+      stderr!(`${nth}: the token ${token.slice(0, 9)}`)
+      stderr!(`${token.slice(9)} was sent\n${nth} ${'x '.repeat(244)}${token} end\n`)
+    }
+    assert.deepEqual(
+      lines,
+      [0, 1].flatMap((nth) => [`claude stderr: ${nth}: the token *** was sent`, `claude stderr: ${nth} ${'x '.repeat(244)}*** end`]),
+    )
+  } finally {
+    delete process.env.ANTHROPIC_MADE_UP_TOKEN
   }
 })
 

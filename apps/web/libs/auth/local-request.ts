@@ -11,6 +11,12 @@ const LOOPBACK_HOST = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i;
 const LOOPBACK_ADDRESSES = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 /** Private addresses (RFC 1918 and fc00::/7), also as IPv4 in IPv6: what a container sees as the sender of a request from its own computer. */
 const PRIVATE_ADDRESS = /^(?:::ffff:)?(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d{1,3}\.\d{1,3}$|^f[cd][0-9a-f]{2}:[0-9a-f:]+$/i;
+/**
+ * The addresses that a private network of the Tailscale kind gives to its devices: 100.64.0.0/10, also as IPv4 in IPv6 in each way to write
+ * it, and fd7a:115c:a1e0::/48.
+ */
+const OVERLAY_ADDRESS =
+  /^\[?(?:(?:[0:]*:ffff:)?100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}(?!\d)|[0:]*:ffff:64[4-7][0-9a-f]:|fd7a:115c:a1e0:)/i;
 const CONNECT_TIMEOUT_MS = 2000;
 
 /**
@@ -42,6 +48,17 @@ function isLocalSender(address: string, container: boolean): boolean {
   return LOOPBACK_ADDRESSES.has(address) || (container && PRIVATE_ADDRESS.test(address));
 }
 
+/**
+ * Whether a proxy passed this request on, by the signs that a proxy leaves, whatever address the request names. Next writes
+ * `x-forwarded-proto: http` itself on a request that came with none, so only another word is a sign.
+ */
+export function cameThroughProxy(headers: Headers): boolean {
+  const proto = headers.get('x-forwarded-proto');
+  if (proto !== null && proto !== 'http') return true;
+  if ([...headers.keys()].some((name) => name.startsWith('tailscale-'))) return true;
+  return (headers.get('x-forwarded-for') ?? '').split(',').some((address) => OVERLAY_ADDRESS.test(address.trim()));
+}
+
 function originHost(origin: string): string | null {
   try {
     return new URL(origin).host;
@@ -54,10 +71,11 @@ function originHost(origin: string): string | null {
  * Whether the headers are those of a page of this Madison, opened on this computer. Next fills `x-forwarded-host` and
  * `x-forwarded-for` from the request when no proxy did. Another site on this computer (another port) has another Origin.
  * `container`: the sender may be a private address, because Docker passes the request on from the container's network.
+ * A request that came through a proxy is not from this computer, whatever address it names.
  */
 export function hasLoopbackHeaders(headers: Headers, container = false): boolean {
   const host = headers.get('host');
-  if (!isLoopbackHost(host)) return false;
+  if (!isLoopbackHost(host) || cameThroughProxy(headers)) return false;
   const forwardedHost = headers.get('x-forwarded-host');
   if (forwardedHost !== null && !isLoopbackHost(forwardedHost)) return false;
   const forwardedFor = headers.get('x-forwarded-for');

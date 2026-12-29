@@ -85,7 +85,7 @@ test('from the last page of the set-up: the first check waits, runs, and brings 
   change(`status = 'ok', finished_at = now(), summary = ${FOUND(2)}`);
   // No press and no new load. No daily check has judged the daily alerts: nothing says that all is fine.
   await expect(headline(page, 'No open problems so far')).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByText('Not every check has run yet.')).toHaveCount(1);
+  await expect(page.getByText(/^The daily check runs (soon|at \d\d:\d\d|tomorrow at \d\d:\d\d)\.$/)).toHaveCount(1);
   await expect(page.getByText('Nothing to fix so far.')).toBeVisible();
   await expect(button(page)).toBeEnabled();
   await expect(page.getByText(FIRST)).toHaveCount(0);
@@ -103,7 +103,7 @@ test('from the last page of the set-up: the first check waits, runs, and brings 
   await page.goto('/');
   await expect(headline(page, 'No open problems')).toBeVisible({ timeout: 60_000 });
   await expect(page.getByText('Nothing to fix right now.')).toBeVisible();
-  await expect(page.getByText(/so far|Not every check/)).toHaveCount(0);
+  await expect(page.getByText(/so far|The daily check/)).toHaveCount(0);
   await shot(page, 'no-problems');
   await openRuns(page);
 

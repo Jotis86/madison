@@ -15,6 +15,12 @@ const h = vi.hoisted(() => ({
   runCloudRoutines: vi.fn(),
   purgeDeleted: vi.fn(),
   removeOldUploads: vi.fn(),
+  readAdChangeEnds: vi.fn(),
+  queueFirstDaily: vi.fn(),
+}));
+vi.mock('@madison/core/madison/services/sweep-queue', async (original) => ({
+  ...(await original<object>()),
+  queueFirstDaily: h.queueFirstDaily,
 }));
 vi.mock('@madison/core/madison/workspaces', () => ({ withMadisonWorkspace: h.withMadisonWorkspace, madisonWorkspace: h.madisonWorkspace }));
 vi.mock('../run-scheduled', () => ({ sourcesClient: h.sourcesClient }));
@@ -24,6 +30,7 @@ vi.mock('./job-prompt', () => ({ prepareJobPrompt: h.prepareJobPrompt, readJobIn
 vi.mock('./routines', () => ({ runCloudRoutines: h.runCloudRoutines }));
 vi.mock('./purge-deleted', async (original) => ({ ...(await original<object>()), purgeDeleted: h.purgeDeleted }));
 vi.mock('./old-uploads', async (original) => ({ ...(await original<object>()), removeOldUploads: h.removeOldUploads }));
+vi.mock('./ad-change-ends', () => ({ readAdChangeEnds: h.readAdChangeEnds }));
 vi.mock('./kill-switch', () => ({ hourlyKillSwitch: h.hourlyKillSwitch }));
 vi.mock('@madison/core/limits/pg', () => ({
   getStaffDb: h.getStaffDb,
@@ -85,6 +92,7 @@ const bindings = (startSweep = vi.fn(allowed), check = vi.fn(allowed)) => ({
       brainRun: vi.fn(),
       chatRuntime: vi.fn(async () => ({ runtime: null, newChats: 'claude' as const })),
       sendMessage: vi.fn(),
+      adChangeResults: vi.fn(),
       purgeChat,
       savedHomes: vi.fn(),
       deleteOldHomes: vi.fn(),
@@ -250,6 +258,18 @@ describe('the scheduler Worker entry', () => {
     expect(waitUntil).toHaveBeenCalled();
   });
 
+  it('starts the first daily check of an ad account with what says if there is a model and if staff stopped Madison', async () => {
+    h.queueFirstDaily.mockResolvedValue(true);
+    const deps = cloudSweepDeps({ ...bindings(), MADISON_SERVICE_STOPPED: '1' }, vi.fn());
+    const db = { workspace: 'acme' } as never;
+    const account = { workspaceId: 'acme', customerId: '111', now: new Date('2026-12-21T14:20:00Z'), hasNumbers: async () => true };
+    expect(await deps.startFirstDaily?.(db, account)).toBe(true);
+    expect(h.queueFirstDaily).toHaveBeenCalledWith(db, {
+      ...account,
+      settings: { ...CLOUD, MADISON_SERVICE_STOPPED: '1', MADISON_SECRET_KEY: SECRET },
+    });
+  });
+
   it("dispatches the cron's hour from the workspaces' settings to the queue", async () => {
     h.dispatchSweeps.mockResolvedValue({ sent: 2, failed: 0 });
     const b = bindings();
@@ -297,9 +317,11 @@ describe('the scheduler Worker entry', () => {
     expect(h.hourlyKillSwitch).toHaveBeenCalledTimes(1);
     // No staff login: the sweeps still go out, and the error comes after them.
     h.dispatchSweeps.mockClear();
+    h.readAdChangeEnds.mockClear();
     h.hourlyKillSwitch.mockRejectedValueOnce(new Error('no staff login'));
     await expect(runHourly(b, now)).rejects.toThrow('no staff login');
     expect(h.dispatchSweeps).toHaveBeenCalledTimes(1);
+    expect(h.readAdChangeEnds).toHaveBeenCalled();
     // Two parts fail: the first error is thrown, and the other one is in the log.
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
     h.hourlyKillSwitch.mockRejectedValueOnce(new Error('no staff login'));
@@ -307,6 +329,10 @@ describe('the scheduler Worker entry', () => {
     await expect(runHourly(b, now)).rejects.toThrow('no staff login');
     expect(JSON.stringify(logged.mock.calls)).toContain('the queue is away');
     logged.mockRestore();
+    // The results of confirmed ad changes are read each hour, and a failure of that is the run's own.
+    h.readAdChangeEnds.mockClear().mockRejectedValueOnce(new Error('no results'));
+    await expect(runHourly(b, now)).rejects.toThrow('no results');
+    expect(h.readAdChangeEnds).toHaveBeenCalledTimes(1);
     // The 00:00 run checks the day that just ended first, then the new day.
     h.hourlyKillSwitch.mockClear();
     const midnight = new Date('2026-12-22T00:00:01Z');
@@ -329,7 +355,10 @@ describe('the scheduler Worker entry', () => {
     await runHourly(b, new Date('2026-12-21T05:00:01Z'));
     expect(h.purgeDeleted).not.toHaveBeenCalled();
     const now = new Date('2026-12-21T04:00:01Z');
+    h.readAdChangeEnds.mockClear();
     await runHourly(b, now);
+    // The results of ad changes come last: the reads can take some minutes.
+    expect(h.readAdChangeEnds.mock.invocationCallOrder[0]).toBeGreaterThan(h.purgeDeleted.mock.invocationCallOrder[0]!);
     expect(h.purgeDeleted).toHaveBeenCalledExactlyOnceWith(expect.anything(), false, Date.now, false);
     const ports = h.purgeDeleted.mock.calls[0]![0] as { purgeChat(workspaceId: string, chatId: string): Promise<unknown> };
     expect(await ports.purgeChat('acme', 'chat-1')).toEqual({ ok: true });

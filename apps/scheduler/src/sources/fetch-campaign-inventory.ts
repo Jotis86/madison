@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { economicsWindow, shiftDate } from '@madison/core/madison/schedule';
+import { economicsDays } from '@madison/core/madison/schedule';
 import type { CampaignInventoryRow } from '@madison/core/madison/types';
 import type { Source, SourceContext } from './types';
 
@@ -19,22 +19,9 @@ const pageSchema = z.object({
 const PAGE_SIZE = 100;
 const MAX_PAGES = 10;
 
-/**
- * D-64 through the last final day: eight same-weekday weeks plus the scored day and a week of slack for the weekly comparison.
- * It ends on yesterday when that is later than the scored day, for the last seven full days the Monitoring page shows; the checks read the scored day's windows only.
- */
-export function economicsRange(context: SourceContext): { fromDate: string; toDate: string } {
-  const { scoredDate } = economicsWindow({
-    today: context.clock.date,
-    lagDays: context.config.conversionLagDays,
-    weeks: context.config.baselineWeeks,
-  });
-  const yesterday = shiftDate(context.clock.date, -1);
-  return {
-    fromDate: shiftDate(scoredDate, -(context.config.baselineWeeks * 7 + 6)),
-    toDate: yesterday > scoredDate ? yesterday : scoredDate,
-  };
-}
+/** The days that a daily check reads (core's `economicsDays`). */
+export const economicsRange = ({ clock, config }: SourceContext): { fromDate: string; toDate: string } =>
+  economicsDays({ today: clock.date, lagDays: config.conversionLagDays, weeks: config.baselineWeeks });
 
 /** Stored campaigns that delivered in the economics window (no live ops): the list the paced analytics reads walk. */
 export const fetchCampaignInventory: Source<'campaign-inventory'> = {

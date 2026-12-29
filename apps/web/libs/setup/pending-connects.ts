@@ -2,8 +2,8 @@ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 
 import type { MadisonPlatform } from '@madison/core/madison/config';
 
-/** The logins that the owner started in Zernio and has not come back from. A login that takes longer than this is over in Zernio too. */
-const TTL_MS = 60 * 60 * 1000;
+/** The logins that the owner started in Zernio and has not come back from. Zernio keeps a login for 3 hours: after that it is over there too. */
+const TTL_MS = 3 * 60 * 60 * 1000;
 /** Far more than one person starts; the oldest go first, so a program that asks without end cannot fill the memory. */
 const MAX_PENDING = 20;
 

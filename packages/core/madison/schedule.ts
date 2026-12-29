@@ -85,6 +85,17 @@ export function economicsWindow({ today, lagDays, weeks }: { today: string; lagD
 }
 
 /**
+ * The days that a daily check reads: D-64 through the last final day, which is eight same-weekday weeks plus the scored day and a week of
+ * slack for the weekly comparison. It ends on yesterday when that is later than the scored day, for the last seven full days the Monitoring
+ * page shows; the checks read the scored day's windows only.
+ */
+export function economicsDays(window: { today: string; lagDays: number; weeks: number }): { fromDate: string; toDate: string } {
+  const { scoredDate } = economicsWindow(window);
+  const yesterday = shiftDate(window.today, -1);
+  return { fromDate: shiftDate(scoredDate, -(window.weeks * 7 + 6)), toDate: yesterday > scoredDate ? yesterday : scoredDate };
+}
+
+/**
  * The final-data window the weekly sweep reads search terms and keywords over: `days` days ending on D-lag, which is also the audit's week ending.
  * @lintignore Read by apps/scheduler/, which knip does not scan.
  */

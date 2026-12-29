@@ -163,8 +163,9 @@ describe('the login of an ad platform in Zernio', () => {
     await expect(startAdsLogin('google', RETURN)).rejects.toMatchObject({
       status: 409,
       // The reason is known, so it has no id for support.
-      message: 'Zernio did not allow this for your Zernio login. Ask an owner of your Zernio workspace.',
-      details: { zernioPage: 'settingsRights' },
+      message:
+        'To allow changes, choose “Read and write” for “Ads” and “Accounts and profiles” in Zernio. Zernio did not allow this for your Zernio login. Ask an owner of your Zernio workspace.',
+      details: { zernioPage: 'settingsRights', reason: 'by_rights' },
     });
     routes['POST /connections'] = () => failure(401, 'unauthorized', 'bad key');
     await expect(startAdsLogin('google', RETURN)).rejects.toMatchObject({
@@ -459,7 +460,7 @@ describe('the login of an ad platform in Zernio', () => {
       { status: 'failed', error: { code: 'access_denied', message: 'You have read-only access' } },
       {
         status: 'failed',
-        message: expect.stringMatching(/^Zernio did not allow this for your Zernio login/),
+        message: expect.stringMatching(/^To allow changes, .* in Zernio\. Zernio did not allow this for your Zernio login/),
         zernioPage: 'settingsRights',
       },
     ],
@@ -467,7 +468,7 @@ describe('the login of an ad platform in Zernio', () => {
       { status: 'failed', error: { code: 'google_ads_access_denied', message: 'google_ads_access_denied' } },
       {
         status: 'failed',
-        message: expect.stringMatching(/^Zernio did not allow this for your Zernio login/),
+        message: expect.stringMatching(/^To allow changes, .* in Zernio\. Zernio did not allow this for your Zernio login/),
         zernioPage: 'settingsRights',
       },
     ],

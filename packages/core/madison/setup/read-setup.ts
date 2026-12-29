@@ -13,6 +13,7 @@ import { type ZernioApi, ZernioApiError, zernioApiKey, zernioV2 } from '../../ze
 import { adAccountName, knownAdAccountName } from './ad-account-list';
 import { isLimitedKey } from './change-zernio-key';
 import { isSetupComplete, needsAttention, type AdsConnection, type AdsState, type SetupStatus, type ZernioState } from './contract';
+import { readEndedLogin } from './ended-login';
 import { ADS_LOGINS } from './listed-connection';
 import { loginState, readModelState } from './model-state';
 
@@ -111,6 +112,9 @@ async function readAds(zernio: ZernioApi, platform: MadisonPlatform, look: Zerni
   const { socialAccountId, customerId } = account;
   try {
     const state = zernio.get(`/accounts/${encodeURIComponent(socialAccountId)}/health`, {}, healthSchema);
+    // The state goes first: when Zernio does not have the connection, nothing else of it counts.
+    const ended = readEndedLogin(zernio, platform);
+    ended.catch(() => undefined);
     // The name of the ad account is not in the settings: it is read from the list of the connection, and kept for some minutes. It is
     // asked for next to the state, not after it.
     const asked = look === 'all' ? adAccountName(zernio, platform, socialAccountId, customerId) : null;
@@ -118,6 +122,14 @@ async function readAds(zernio: ZernioApi, platform: MadisonPlatform, look: Zerni
     if (!ADS_LOGINS[platform].includes(health.platform)) return adsConnection(platform, 'not_found');
     // A login that ended cannot list its ad accounts.
     if (health.needsReconnect) return adsConnection(platform, 'reconnect', health);
+    const found = await ended.catch((error: unknown) => {
+      // It is of this one call, and no state of the connection.
+      if (refusedState(error)) return 'unclear' as const;
+      throw error;
+    });
+    if (found === 'unclear') return adsConnection(platform, 'unknown', health);
+    if (found)
+      return { ...adsConnection(platform, 'reconnect', health), ...(found.facebookCheck && { facebookCheck: found.facebookCheck }) };
     const chosenName = asked ? await asked : knownAdAccountName(platform, socialAccountId, customerId).name;
     return adsConnection(platform, 'connected', health, chosenName);
   } catch (error) {

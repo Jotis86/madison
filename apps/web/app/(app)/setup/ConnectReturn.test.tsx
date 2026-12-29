@@ -2,6 +2,7 @@
 import type { ReactElement } from 'react';
 import { act, cleanup, fireEvent, render, type RenderOptions, screen, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AdsConnection, SetupAnswer } from '@madison/core/madison';
 
@@ -127,6 +128,20 @@ describe('coming back from the login of an ad platform', () => {
     }
   });
 
+  it.each([
+    ['an owner', 'allow', true, ['Allow changes']],
+    ['a person who is a member now', undefined, false, ['Contact support']],
+  ])('refused by rights: %s gets the way that they can go', async (_name, zernioPage, canChange, ways) => {
+    logins = [() => Response.json({ platform: 'google', status: 'failed', message: 'What to do.', zernioPage })];
+    comeBackTo(`?connect=${STATE}`);
+    // The row of a member is there only with a login of the platform.
+    current = { ...setup, ads: [{ ...ad('google'), state: 'connected', customerId: '123', name: 'Acme' }, ad('meta')] };
+    open(<AdAccountsView canChange={canChange} />);
+    const problem = within(await screen.findByRole('alert'));
+    expect(problem.getByText('Google Ads is not connected. What to do.')).toBeTruthy();
+    expect([...problem.queryAllByRole('button'), ...problem.queryAllByRole('link')].map(({ textContent }) => textContent)).toEqual(ways);
+  });
+
   it('says that it connects the account while the set-up still loads, then on the row itself', async () => {
     let load: () => void = () => {};
     setupAnswers = () => new Promise((resolve) => (load = () => resolve(Response.json(current))));
@@ -163,6 +178,43 @@ describe('coming back from the login of an ad platform', () => {
     expect(meta.getByRole('link', { name: 'Contact support' })).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/evil\.example/);
     expect(startedLogin()).toBeNull();
+  });
+
+  it.each([
+    ['google', 'Google Ads', 'connected'],
+    ['google', 'Google Ads', 'not_chosen'],
+    ['meta', 'Meta Ads', 'connected'],
+    ['meta', 'Meta Ads', 'not_chosen'],
+  ] as const)('a login beside one that works: only the new one is not connected (%s, %s, %s)', async (platform, name, state) => {
+    const customerId = state === 'connected' ? '123' : null;
+    current = { ...setup, ads: setup.ads.map((one) => (one.platform === platform ? { ...one, state, customerId } : one)) };
+    logins = [() => Response.json({ url: '#login', state: STATE }), () => login('failed', 'You did not allow it', platform)];
+    open();
+    await userEvent.click((await row(name)).getByRole('button', { name: /^More for / }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Connect another account' }));
+    await vi.waitFor(() => expect(startedLogin()).toMatchObject({ state: STATE }));
+    cleanup();
+    comeBackTo(`?connect=${STATE}`);
+    open();
+    expect((await (await row(name)).findByRole('alert')).textContent).toContain(
+      `The new ${name} login is not connected. You did not allow it`,
+    );
+  });
+
+  it.each([
+    ['google', 'Google Ads'],
+    ['meta', 'Meta Ads'],
+  ] as const)('the first login of a platform: the platform itself is not connected (%s)', async (platform, name) => {
+    logins = [() => Response.json({ url: '#login', state: STATE }), () => login('failed', 'You did not allow it', platform)];
+    open();
+    await userEvent.click((await row(name)).getByRole('button', { name: `Connect ${name}` }));
+    await vi.waitFor(() => expect(startedLogin()).toMatchObject({ state: STATE }));
+    cleanup();
+    comeBackTo(`?connect=${STATE}`);
+    open();
+    const { textContent } = await (await row(name)).findByRole('alert');
+    expect(textContent).toContain(`${name} is not connected. You did not allow it`);
+    expect(textContent).not.toContain('The new');
   });
 
   it('a refusal for the billing of Zernio brings its reason to Madison, and has the one button to its page', async () => {

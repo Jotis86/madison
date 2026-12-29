@@ -16,6 +16,8 @@ export interface SweepMessage {
   kinds: SweepKind[];
   /** Only a sweep that started from then on counts as the one of this message. Absent: one of the hour does. */
   after?: string;
+  /** The first daily check of a new ad account, before its planned time (core's services/first-daily.ts). The other checks go first. */
+  early?: true;
 }
 
 const workspaceId = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/);
@@ -32,6 +34,7 @@ export const sweepMessageSchema = z.strictObject({
     .min(1)
     .refine((kinds) => new Set(kinds).size === kinds.length, { error: 'names a kind twice' }),
   after: z.iso.datetime().optional(),
+  early: z.literal(true).optional(),
 });
 
 /**

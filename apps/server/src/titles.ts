@@ -4,7 +4,7 @@ import { chmodSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { cliLaunch } from './agent-user.ts'
-import { type CodexServer, codexOnce } from './runtime/codex.ts'
+import { type CodexServer, codexOnce, isCodexUnauthorized } from './runtime/codex.ts'
 import { geminiHostOf, geminiOnce, type GeminiSource } from './runtime/gemini.ts'
 
 /** A Codex server, or a getter read at each call: a runtime chosen while the service runs (the page's choice). */
@@ -12,8 +12,10 @@ export type CodexSource = CodexServer | (() => CodexServer | null) | null
 export const codexServerOf = (source: CodexSource): CodexServer | null => (typeof source === 'function' ? source() : source)
 import type { Config } from './config.ts'
 import { cleanTitle, TITLE_PROMPT, titlePrompt } from '@madison/chat-tools'
+import { programLineForLog } from '@madison/errors'
 import { childEnv } from './guard.ts'
-import { shortTurn } from './refused-feature.ts'
+import { type LastCalls, modelErrorForLog } from './last-calls.ts'
+import { resultError, shortTurn } from './refused-feature.ts'
 import { HttpError } from './types.ts'
 
 const TITLE_TIMEOUT_MS = 15_000
@@ -53,6 +55,7 @@ export function titleWriter(
   run: Run = query,
   codexSource: CodexSource = null,
   geminiSource: GeminiSource = null,
+  lastCalls: LastCalls | null = null,
 ): TitleWriter {
   let inFlight = 0
   // An empty folder of its own: no CLAUDE.md, skills or settings around the call.
@@ -68,37 +71,43 @@ export function titleWriter(
     }
     const codex = codexServerOf(codexSource)
     const gemini = geminiHostOf(geminiSource)
+    const provider = codex ? 'codex' : gemini ? 'gemini' : 'claude'
+    const call = lastCalls?.start(provider)
     inFlight++
     const abort = new AbortController()
     const timer = setTimeout(() => abort.abort(), gemini && !codex ? GEMINI_TITLE_TIMEOUT_MS : TITLE_TIMEOUT_MS)
     try {
       if (codex) {
-        const title = cleanTitle(await codexOnce(codex, { cwd, instructions: TITLE_PROMPT, text, effort: 'low', signal: abort.signal }))
+        const answer = await codexOnce(codex, { cwd, instructions: TITLE_PROMPT, text, effort: 'low', signal: abort.signal })
+        call?.worked()
+        const title = cleanTitle(answer)
         if (!title) throw new HttpError(502, 'internal', 'the title call answered no title')
         return title
       }
       if (gemini) {
         // The CLI's system prompt is the chat's: the message is marked as data, and the task said again after it.
-        const title = cleanTitle(
-          await geminiOnce(gemini, {
-            instructions: TITLE_PROMPT,
-            text: titlePrompt(text),
-            signal: abort.signal,
-          }),
-        )
+        const answer = await geminiOnce(gemini, { instructions: TITLE_PROMPT, text: titlePrompt(text), signal: abort.signal })
+        call?.worked()
+        const title = cleanTitle(answer)
         if (!title) throw new HttpError(502, 'internal', 'the title call answered no title')
         return title
       }
       const options = (): Options => ({
-        ...smallTurnOptions(cfg, (line) => log(`titles: claude stderr: ${line.slice(0, 500)}`), log),
+        ...smallTurnOptions(cfg, (line) => log(`titles: claude stderr: ${programLineForLog('claude', line)}`), log),
         cwd,
         systemPrompt: TITLE_PROMPT,
         abortController: abort,
       })
       const q = shortTurn(run, { prompt: text, options }, log)
+      let type: string | null = null
       for await (const m of q) {
+        if (m.type === 'assistant') type = m.error ?? null
         if (m.type !== 'result') continue
-        if (m.subtype !== 'success' || m.is_error) throw new HttpError(502, 'internal', 'the title call failed')
+        if (m.subtype !== 'success' || m.is_error) {
+          if (!abort.signal.aborted) call?.failed({ type, text: resultError(m) })
+          throw new HttpError(502, 'internal', 'the title call failed')
+        }
+        call?.worked()
         const title = cleanTitle(m.result)
         if (!title) throw new HttpError(502, 'internal', 'the title call answered no title')
         return title
@@ -109,7 +118,9 @@ export function titleWriter(
         log(`titles: ${err.message}`)
         throw err
       }
-      log(`titles: ${abort.signal.aborted ? 'timed out' : (err as Error).message}`)
+      const { message } = err as Error
+      if (!abort.signal.aborted) call?.failed({ type: isCodexUnauthorized(err) ? 'unauthorized' : null, text: message })
+      log(`titles: ${abort.signal.aborted ? 'timed out' : modelErrorForLog(provider, message)}`)
       throw new HttpError(502, 'internal', abort.signal.aborted ? 'the title call timed out' : 'the title call failed')
     } finally {
       clearTimeout(timer)

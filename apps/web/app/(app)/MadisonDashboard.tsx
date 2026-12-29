@@ -17,7 +17,7 @@ import { Tooltip } from '@/components/ui/tooltip';
 import { PlatformTile } from '@/libs/platform-icons';
 import { LONG_LIMIT_MS } from '@/libs/timed-fetch';
 import { FEED_KEY } from './stopped-accounts';
-import { messageAction, useAccountMessages } from './account-messages';
+import { messageAction, useAccountMessages, useEndedLogins } from './account-messages';
 import { CampaignSheet } from './CampaignSheet';
 import { type CheckProblem, CheckProblemNotice, checkProblemOf } from './CheckProblem';
 import { DEFAULT_FEED, FeedTab, type FeedState } from './FeedTab';
@@ -203,6 +203,7 @@ export function MadisonDashboard({ cloud = false }: { cloud?: boolean }) {
   };
   const twoAccounts = useWatchedAccounts().length > 1;
   const messages = useAccountMessages(data ?? NO_FEED);
+  const endedLogins = useEndedLogins();
   /** The card of the checks is of the first ad account in view. */
   const cardMessage = messages.find(({ platform: of }) => of === data?.accounts[0]?.platform) ?? null;
   // One that is switched off starts no check either.
@@ -334,6 +335,7 @@ export function MadisonDashboard({ cloud = false }: { cloud?: boolean }) {
                         generatedAt={data.generatedAt}
                         forcing={force.isPending ? force.variables : null}
                         stopped={nothingStarts}
+                        ended={endedLogins.includes(data.accounts[0].platform)}
                         onForce={runCheck}
                       />
                     }

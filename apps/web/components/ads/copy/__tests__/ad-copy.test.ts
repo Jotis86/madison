@@ -170,7 +170,7 @@ describe('ad copy', () => {
     expect(preview(entry('campaignType', 'display'), entry('existingCampaignId', '1'), entry('keywords', ['cargo bike']))).toBeNull();
   });
 
-  it('carries the sitelinks and callouts of a search ad, and the picture or video of a feed ad', () => {
+  it('carries the sitelinks and callouts of a search ad', () => {
     const search = adCopyFromDiff({
       platform: 'google',
       creates: true,
@@ -182,16 +182,54 @@ describe('ad copy', () => {
       ],
     });
     expect(search?.model).toMatchObject({ sitelinks: ['Pricing'], callouts: ['No card'] });
+  });
+
+  describe('the pictures and videos of a feed ad', () => {
     const media = (...diff: AdChangeDiffEntry[]) =>
       adCopyFromDiff({ platform: 'meta', creates: true, diff: [entry('headline', 'A'), ...diff] })?.model.media;
-    expect(media(entry('imageUrl', 'https://x.com/a.png'))).toEqual({ kind: 'image', url: 'https://x.com/a.png' });
-    expect(media(entry('video.url', 'https://x.com/a.mp4'), entry('imageUrl', 'https://x.com/a.png'))).toEqual({ kind: 'video' });
-    expect([media(entry('video.id', '9')), media(entry('creative.videoId', '9'))]).toEqual([{ kind: 'video' }, { kind: 'video' }]);
-    const picture = { kind: 'image', url: 'https://x.com/b.png' };
-    expect(media(entry('carouselCards', [{ imageUrl: picture.url }, { imageUrl: 'https://x.com/c.png' }]))).toEqual(picture);
-    expect(media(entry('placementAssets.defaultImageUrl', picture.url))).toEqual(picture);
-    expect(media(entry('dynamicCreative.videoUrls', ['https://x.com/a.mp4']))).toEqual({ kind: 'video' });
-    expect(media(entry('imageUrl', 'javascript:alert(1)'))).toBeNull();
+    const picture = { kind: 'image', url: 'https://x.com/a.png' };
+    const video = { kind: 'video', url: 'https://x.com/a.mp4' };
+
+    it('keeps the address of each, from every field that names one', () => {
+      expect(media(entry('imageUrl', picture.url))).toEqual([picture]);
+      expect(media(entry('video.url', video.url), entry('imageUrl', picture.url))).toEqual([video]);
+      expect(media(entry('video', { url: video.url }))).toEqual([video]);
+      expect(media(entry('videoUrl', video.url))).toEqual([video]);
+      expect(media(entry('creative.video', { url: video.url }))).toEqual([video]);
+      expect(media(entry('placementAssets.defaultImageUrl', picture.url))).toEqual([picture]);
+      expect(media()).toEqual([]);
+    });
+
+    it('gives one for each card of a carousel, and each one that the network chooses from', () => {
+      const cards = [{ imageUrl: picture.url }, { video: { url: video.url } }, { headline: 'No picture' }, { video: { id: '9' } }];
+      expect(media(entry('carouselCards', cards), entry('imageUrl', 'https://x.com/other.png'))).toEqual([
+        picture,
+        video,
+        null,
+        { kind: 'video', id: '9' },
+      ]);
+      expect(media(entry('dynamicCreative.videoUrls', [video.url]), entry('dynamicCreative.imageUrls', [picture.url]))).toEqual([
+        video,
+        picture,
+      ]);
+    });
+
+    it('says an id of the ad account as an id, and an address that the page does not load as a text', () => {
+      expect(media(entry('video.id', '9'))).toEqual([{ kind: 'video', id: '9' }]);
+      expect(media(entry('creative.videoId', 9))).toEqual([{ kind: 'video', id: '9' }]);
+      expect(media(entry('imageHash', 'ab12'))).toEqual([{ kind: 'image', id: 'ab12' }]);
+      expect(media(entry('imageUrl', 'http://x.com/a.png'))).toEqual([{ kind: 'image', text: 'http://x.com/a.png' }]);
+      expect(media(entry('videoUrl', 'javascript:alert(1)'))).toEqual([{ kind: 'video', text: 'javascript:alert(1)' }]);
+    });
+
+    it('shows an ad and an edit that name only a picture or a video', () => {
+      const only = (creates: boolean, editsAd: boolean) =>
+        adCopyFromDiff({ platform: 'meta', creates, editsAd, diff: [entry('video.url', video.url)] })?.model;
+      expect(only(true, false)).toMatchObject({ preview: 'feed', groups: [], media: [video] });
+      expect(only(false, true)).toMatchObject({ preview: 'feed', partial: true, media: [video] });
+      expect(only(false, false)).toBeUndefined();
+      expect(adCopyFromDiff({ platform: 'google', creates: true, diff: [entry('imageUrl', picture.url)] })).toBeNull();
+    });
   });
 
   it('says when an edit of copy could not read the old lines, and not for a new ad', () => {

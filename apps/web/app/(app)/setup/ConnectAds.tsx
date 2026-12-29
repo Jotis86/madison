@@ -25,9 +25,10 @@ import { ACCOUNT_DETAILS_KEY } from '../ad-accounts/use-ad-accounts';
 import { MADISON_PLATFORM_ICONS, MADISON_PLATFORM_LABELS } from '../platform';
 import { useAccessNeed } from '../settings/access-need';
 import { AdAccountPicker } from './AdAccountPicker';
-import { adsText, needsLogin, OLD_CONNECTION } from './connection-text';
+import { adsText, FACEBOOK_CHECK, needsLogin, OLD_CONNECTION } from './connection-text';
 import { ConnectionRow } from './ConnectionRow';
 import { LoginReturnStatus } from './LoginReturnStatus';
+import { OpenElsewhere } from './OpenElsewhere';
 import { useConnectAds, type HoldPage } from './use-connect-ads';
 import { type ConnectReturnState, NO_LOGIN } from './use-connect-return';
 import { useOtherConnection } from './use-other-connection';
@@ -93,11 +94,12 @@ export function ConnectAds({
     if (saved) router.refresh();
   };
   const label = MADISON_PLATFORM_LABELS[platform];
-  const ads = useConnectAds({ platform, from, onSaveEnd, holdPage });
+  const ads = useConnectAds({ platform, from, onSaveEnd, holdPage, hasLogin: !needsLogin(state) });
   const { step, problem, endProblem, cancel, choose, makeUsual, askChange, askRemove, forget } = ads;
   const refused = useZernioWay(problem, zernioAgain);
   const other = useOtherConnection(connection, canChoose);
-  const saysRight = useAccessNeed()?.kind === 'right';
+  const need = useAccessNeed();
+  const saysRight = need?.kind === 'right';
   // A login with no result is told where the platform is not connected: with a login of it, or an ad account, the person goes on there.
   const tells = needsLogin(state) || (state === 'unknown' && !checking && customerId === null);
   const told = login.returned ?? login.unfinished ?? null;
@@ -160,8 +162,15 @@ export function ConnectAds({
   const stateText = other ? OLD_CONNECTION : adsText(connection);
   // "Your connection has ended" beside "Connecting your account…" would say the opposite.
   // On the Ad accounts page the pill "Connection ended" says it already.
-  const text =
-    waits || returned?.kind === 'connected' || (onPage && state === 'reconnect' && !other) ? { ...stateText, help: null } : stateText;
+  const ended = state === 'reconnect' && !other;
+  const { facebookCheck } = connection;
+  // The bar over the page can say the same step of this platform already.
+  const stepIsSaid = need?.kind === 'ads' && need.saysStep && need.platform === platform && need.facebookCheck === facebookCheck;
+  const help = [
+    onPage && ended ? null : stateText.help,
+    ended && canChoose && facebookCheck && !stepIsSaid ? FACEBOOK_CHECK[facebookCheck] : null,
+  ];
+  const text = { ...stateText, help: waits || returned?.kind === 'connected' ? null : help.filter(Boolean).join(' ') || null };
   // "Not connected", "Not monitored" and "Connection ended" say only what the main button beside them says: no pill then. The Ad accounts
   // page is read for the states, so there only a platform with no login has none.
   const pill = checking ? false : other ? true : onPage ? state !== 'missing' : !(needsLogin(state) || state === 'not_chosen');
@@ -184,7 +193,7 @@ export function ConnectAds({
   // A login that did not work: the button that started it says Try again, and the notice under it has no second one.
   let retry: (() => void) | null = null;
   if (opensLogin && step.kind === 'idle') {
-    if (problem?.overWith === 'login') retry = problem.retry;
+    if (problem?.overWith === 'login') retry = problem.address ? null : problem.retry;
     else if (!problem && returned?.kind === 'problem') retry = returned.retry === 'check' ? login.checkAgain : retryLogin;
   }
   if (main && retry) main = { text: 'Try again', label: `Try again: connect ${label}`, icon: <RefreshCw />, run: retry };
@@ -293,7 +302,12 @@ export function ConnectAds({
         {checking && step.kind === 'idle' && !problem && (!returned || (returned.kind === 'connected' && !canChoose)) ? (
           <WaitStatus text="Checking…" slowText="Zernio takes longer than usual to answer." />
         ) : null}
-        {step.kind === 'idle' && problem ? (
+        {step.kind === 'idle' && problem?.address ? (
+          <OpenElsewhere address={problem.address} onConnect={canChoose ? problem.retry : undefined}>
+            {problem.text}
+          </OpenElsewhere>
+        ) : null}
+        {step.kind === 'idle' && problem && !problem.address ? (
           <WaitProblem onRetry={canChoose && !retry ? problem.retry : undefined} retryText={problem.retryText} way={refused.way}>
             {refused.text}
           </WaitProblem>

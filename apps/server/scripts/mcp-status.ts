@@ -6,6 +6,7 @@ import type { McpServerStatus, SDKUserMessage } from '@anthropic-ai/claude-agent
 import { baseOptions } from '../src/agent.ts'
 import { loadEnvFile, readConfig } from '../src/config.ts'
 import { InputQueue } from '../src/input-queue.ts'
+import { logText } from '../src/log-line.ts'
 
 const SETTLE_MS = 30_000
 
@@ -32,7 +33,7 @@ for (const s of servers) {
   const detail =
     s.status === 'connected'
       ? `${s.tools?.length ?? 0} tools`
-      : String(s.error ?? '')
+      : logText(String(s.error ?? ''))
           .replace(/token=[^&\s"]+/g, 'token=***')
           .slice(0, 300)
   console.log(`${s.name.padEnd(12)} ${s.status.padEnd(9)} ${detail}`)

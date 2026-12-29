@@ -2,7 +2,8 @@
 // findingId exists, that an alert points at a finding reviewed as important, or that a note names a
 // campaign the input holds. A failure is the job error `invalid_result`; the app stores nothing from it.
 // Campaign references are the exception: the report inputs carry only the campaigns that delivered, so a
-// note, a watchlist entry or a campaign read naming another campaign is dropped with a log line.
+// note, a watchlist entry or a campaign read naming another campaign is dropped with a log line. So is an
+// entry that comes twice: the first one stays, because the rest of the review is good.
 
 type Row = Record<string, unknown>
 type Log = (msg: string) => void
@@ -12,21 +13,36 @@ const asRow = (value: unknown): Row => (value && typeof value === 'object' && !A
 const rows = (value: unknown): Row[] => (Array.isArray(value) ? value.filter((v) => v && typeof v === 'object') : [])
 const ids = (value: unknown): string[] => (Array.isArray(value) ? value.map(String) : [])
 
+/** The text of a value, the same for the same content in another order of its keys. */
+const textOf = (value: unknown): string =>
+  JSON.stringify(value, (_, part: unknown) =>
+    part && typeof part === 'object' && !Array.isArray(part)
+      ? Object.fromEntries(Object.entries(part).sort(([a], [b]) => (a < b ? -1 : 1)))
+      : part,
+  )
+/** For the log, where the text of an entry has no place. */
+const differs = (entry: Row, first: Row): string => (textOf(entry) === textOf(first) ? '' : ', and differs from the first')
+
 /** The campaigns a result may name: the input's `campaigns[]`, by `id` or `campaignId`. */
 function inputCampaignIds(input: Row): Set<string> {
   return new Set(rows(input.campaigns).map((c) => String(c.id ?? c.campaignId)))
 }
 
-/** Every reviewed finding is in the input, once. Returns the reviews by finding id, or the problem. */
-function checkReviews(input: Row, result: Row): { reviews: Map<string, Row>; findings: Map<string, Row> } | string {
+/**
+ * Every reviewed finding is in the input. Returns the reviews by finding id, or the problem. A second review of a finding is removed from
+ * `result.findings` in place, with a log line.
+ */
+function checkReviews(input: Row, result: Row, log: Log): { reviews: Map<string, Row>; findings: Map<string, Row> } | string {
   const findings = new Map(rows(input.findings).map((f) => [String(f.id), f]))
   const reviews = new Map<string, Row>()
   for (const [i, review] of rows(result.findings).entries()) {
     const id = String(review.findingId)
     if (!findings.has(id)) return `findings[${i}]: finding ${id} is not in the input`
-    if (reviews.has(id)) return `findings[${i}]: finding ${id} is reviewed twice`
-    reviews.set(id, review)
+    const first = reviews.get(id)
+    if (first) log(`findings[${i}]: dropped, finding ${id} is reviewed twice${differs(review, first)}`)
+    else reviews.set(id, review)
   }
+  if (Array.isArray(result.findings)) result.findings = [...reviews.values()]
   return { reviews, findings }
 }
 
@@ -51,11 +67,11 @@ function checkAlert(at: string, item: Row, reviews: Map<string, Row>, findings: 
 }
 
 /**
- * The entries of `holder[key]` name input campaigns, one entry per campaign. An entry naming another campaign is
- * removed from `holder[key]` in place, with a log line, so the result sent back to the app no longer carries it;
- * a campaign named twice is the problem returned.
+ * The entries of `holder[key]` name input campaigns, one entry per campaign. An entry naming another campaign, or one
+ * that has an entry already, is removed from `holder[key]` in place, with a log line, so the result sent back to the
+ * app no longer carries it.
  */
-function checkOnePerCampaign({
+function keepOnePerCampaign({
   path,
   holder,
   key,
@@ -69,38 +85,34 @@ function checkOnePerCampaign({
   campaignIds: Set<string>
   twice: string
   log: Log
-}): string | null {
-  const seen = new Set<string>()
-  const kept: Row[] = []
+}): void {
+  const kept = new Map<string, Row>()
   for (const [i, entry] of rows(holder[key]).entries()) {
     const id = String(entry.campaignId)
     if (!campaignIds.has(id)) {
       log(`${path}[${i}]: dropped, campaign ${id} is not in the input`)
       continue
     }
-    if (seen.has(id)) return `${path}[${i}]: campaign ${id} is ${twice} twice`
-    seen.add(id)
-    kept.push(entry)
+    const first = kept.get(id)
+    if (first) log(`${path}[${i}]: dropped, campaign ${id} is ${twice} twice${differs(entry, first)}`)
+    else kept.set(id, entry)
   }
-  if (Array.isArray(holder[key])) holder[key] = kept
-  return null
+  if (Array.isArray(holder[key])) holder[key] = [...kept.values()]
 }
 
-const checkNotes = (result: Row, campaignIds: Set<string>, log: Log) =>
-  checkOnePerCampaign({ path: 'notes', holder: result, key: 'notes', campaignIds, twice: 'noted', log })
+const keepNotes = (result: Row, campaignIds: Set<string>, log: Log) =>
+  keepOnePerCampaign({ path: 'notes', holder: result, key: 'notes', campaignIds, twice: 'noted', log })
 
 /** The report's campaign reads (and, on the daily kind, its watchlist) name input campaigns once. */
-function checkReport(result: Row, campaignIds: Set<string>, log: Log): string | null {
+function keepReport(result: Row, campaignIds: Set<string>, log: Log): void {
   const report = asRow(result.report)
-  return (
-    checkOnePerCampaign({ path: 'report.watchlist', holder: report, key: 'watchlist', campaignIds, twice: 'listed', log }) ??
-    checkOnePerCampaign({ path: 'report.campaigns', holder: report, key: 'campaigns', campaignIds, twice: 'read', log })
-  )
+  keepOnePerCampaign({ path: 'report.watchlist', holder: report, key: 'watchlist', campaignIds, twice: 'listed', log })
+  keepOnePerCampaign({ path: 'report.campaigns', holder: report, key: 'campaigns', campaignIds, twice: 'read', log })
 }
 
 /** Hourly: reviews, alerts only, notes. */
 function checkHourlyTriage(input: Row, result: Row, log: Log): string | null {
-  const reviewed = checkReviews(input, result)
+  const reviewed = checkReviews(input, result, log)
   if (typeof reviewed === 'string') return reviewed
   for (const [i, item] of rows(result.feedItems).entries()) {
     const at = `feedItems[${i}]`
@@ -108,12 +120,13 @@ function checkHourlyTriage(input: Row, result: Row, log: Log): string | null {
     const problem = checkAlert(at, item, reviewed.reviews, reviewed.findings)
     if (problem) return problem
   }
-  return checkNotes(result, inputCampaignIds(input), log)
+  keepNotes(result, inputCampaignIds(input), log)
+  return null
 }
 
 /** Daily: reviews; exactly one brief; alerts as hourly; the report's watchlist and campaign reads, and the notes, name input campaigns once. */
 function checkDailyReview(input: Row, result: Row, log: Log): string | null {
-  const reviewed = checkReviews(input, result)
+  const reviewed = checkReviews(input, result, log)
   if (typeof reviewed === 'string') return reviewed
   let briefs = 0
   for (const [i, item] of rows(result.feedItems).entries()) {
@@ -126,13 +139,17 @@ function checkDailyReview(input: Row, result: Row, log: Log): string | null {
   }
   if (briefs !== 1) return `feedItems: a daily review has exactly one brief, got ${briefs}`
   const campaignIds = inputCampaignIds(input)
-  return checkReport(result, campaignIds, log) ?? checkNotes(result, campaignIds, log)
+  keepReport(result, campaignIds, log)
+  keepNotes(result, campaignIds, log)
+  return null
 }
 
 /** Weekly: the report's campaign reads and the notes name input campaigns once. */
 function checkWeeklyReview(input: Row, result: Row, log: Log): string | null {
   const campaignIds = inputCampaignIds(input)
-  return checkReport(result, campaignIds, log) ?? checkNotes(result, campaignIds, log)
+  keepReport(result, campaignIds, log)
+  keepNotes(result, campaignIds, log)
+  return null
 }
 
 /**
@@ -149,7 +166,8 @@ function checkKeywordAudit(input: Row, result: Row, log: Log): string | null {
       return !seen.has(id) && Boolean(seen.add(id))
     })
   }
-  return checkNotes(result, campaignIds, log)
+  keepNotes(result, campaignIds, log)
+  return null
 }
 
 const CHECKS: Record<string, Checker> = {
@@ -161,7 +179,7 @@ const CHECKS: Record<string, Checker> = {
 
 /**
  * Null when the result is consistent with the input (or the kind has no rules), else the first problem. Entries
- * naming a campaign the input does not hold are removed from `result` in place and logged, never a problem.
+ * naming a campaign the input does not hold, and entries that come twice, are removed from `result` in place and logged, never a problem.
  */
 export function checkJobConsistency(kind: string, input: unknown, result: Row, log: Log = () => {}): string | null {
   const check = CHECKS[kind]

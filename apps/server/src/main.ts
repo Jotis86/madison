@@ -20,6 +20,8 @@ import {
 } from './agent-user.ts'
 import { createApp } from './app.ts'
 import { CallbackSender } from './callback.ts'
+import { anthropicKeyInUse } from './anthropic-key.ts'
+import { LastCalls } from './last-calls.ts'
 import { accessDigest } from './runtime/codex-keys.ts'
 import { CodexDeviceSignIn, CodexLoginWatch, codexHome, codexLoginStatus, loginFileStamp, signInCommand } from './codex-login.ts'
 import { ChatImages } from './chat-images.ts'
@@ -30,7 +32,7 @@ import { type Config, envFilePath, loadEnvFile, readConfig, zernioKeyNote } from
 import { selfHosted } from './features.ts'
 import { childEnv } from './guard.ts'
 import { JobRunner } from './jobs.ts'
-import { log } from './log-line.ts'
+import { endOnUncaughtError, log, takeConsole, wholeError } from './log-line.ts'
 import { createLoginWatch, readClaudeCode, readSetup } from './login.ts'
 import { PROXY_PATH } from './mcp-proxy.ts'
 import { ModelChoiceWatch, type Provider, RUNTIME_PROVIDERS } from './model-choice.ts'
@@ -42,6 +44,8 @@ import { Store } from './store.ts'
 import { ruleDraftWriter } from './rule-draft.ts'
 import { titleWriter } from './titles.ts'
 
+takeConsole()
+endOnUncaughtError()
 loadEnvFile()
 let cfg: Config
 try {
@@ -111,7 +115,19 @@ if (cfg.agentUser) {
 // With a login of AGENT_USER's own, the check above stopped a setup with no login. Else the service stays up with no
 // login: the web app then shows how to sign in, and jobs on Claude wait (login.ts). On Codex or Gemini the web app holds work on
 // that runtime's own sign-in or key instead.
-const login = createLoginWatch(cfg, log)
+// The last call with each API key. A login of a subscription is no key: it has a state of its own.
+const lastCalls = new LastCalls((provider) => {
+  if (provider === 'claude') return anthropicKeyInUse()
+  if (provider === 'gemini') return runtimes.gemini?.host.opts.apiKey() ?? null
+  const access = runtimes.codex?.access()
+  return access?.apiKey ? accessDigest(access) : null
+}, log)
+// The watches of the logins hold a refusal of their own, which the page shows too: a title or a rule draft that works ends it.
+lastCalls.onWorked = (provider) => {
+  if (provider === 'claude') login.worked()
+  if (provider === 'codex') codexLogin.worked(codexLogin.accessId())
+}
+const login = createLoginWatch(cfg, log, lastCalls)
 // The Anthropic API key that a person typed in the web app (anthropic-key.ts), asked for before the first look at the login. A new
 // one, or none, ends the Claude Code processes that run, so the next turn starts with it, and the login is looked at again.
 let sessions: SessionManager | null = null
@@ -279,6 +295,7 @@ manager.codexRefused = (access) => codexLogin.refused(access)
 manager.codexWorked = (access) => codexLogin.worked(access)
 manager.codexAccessId = () => codexLogin.accessId()
 manager.codexAccessKind = () => codexLogin.accessKind()
+manager.lastCalls = lastCalls
 runtimes.attach(manager)
 
 // The provider that runs at start: its runtime starts now and is checked (runtimeCheck). One that MADISON_PROVIDER names and that
@@ -347,6 +364,7 @@ const app = createApp({
     undefined,
     () => manager.codexServer,
     () => manager.geminiHost,
+    lastCalls,
   ),
   ruleDrafts: ruleDraftWriter(
     cfg,
@@ -356,6 +374,7 @@ const app = createApp({
     () => manager.codexServer,
     codexLogin,
     () => manager.geminiHost,
+    lastCalls,
   ),
   login,
   claudeCode,
@@ -375,6 +394,7 @@ const app = createApp({
   codexKeys: { ask: () => runtimes.askKeys() },
   geminiKey: () => (runtimes.gemini && runtimes.isUp('gemini') ? runtimes.gemini.source() : undefined),
   geminiKeys: { ask: () => runtimes.askGeminiKey() },
+  lastCalls,
   codexDeviceSignIn,
 })
 fetchApp = (req) => app.fetch(req)
@@ -401,4 +421,4 @@ function shutdown(signal: string): void {
 }
 process.on('SIGTERM', () => shutdown('SIGTERM'))
 process.on('SIGINT', () => shutdown('SIGINT'))
-process.on('unhandledRejection', (err) => log(`unhandled rejection: ${(err as Error)?.stack ?? err}`))
+process.on('unhandledRejection', (err) => log(`unhandled rejection: ${wholeError(err)}`))

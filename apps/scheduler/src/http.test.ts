@@ -4,6 +4,7 @@ const h = vi.hoisted(() => ({ sweep: vi.fn() }));
 vi.mock('./run-scheduled', async (original) => ({ ...(await original<typeof import('./run-scheduled')>()), sweep: h.sweep }));
 
 import { allAccounts, enabledAccounts } from './run-scheduled';
+import { dailyTurns, type DailyTurns } from './missed-daily';
 import { isAuthorizedBearer, parsePort, startSweepServer, type SweepClient, type SweepServer } from './http';
 
 // Built in parts: a literal this long would look like a real secret to the secret scan.
@@ -14,12 +15,14 @@ const waitUntil = vi.fn();
 const runtime = { env: { MADISON_SHADOW: 'off', ZERNIO_STAFF_API_KEY: 'k' }, waitUntil } as never;
 let servers: SweepServer[];
 let clientOf: SweepClient;
+let turns: DailyTurns;
 const beforeSweep = vi.fn();
+const afterHourly = vi.fn();
 
 async function start(...given: [] | [string | undefined]) {
   const secret = given.length === 0 ? SECRET : given[0];
   const server = await startSweepServer({
-    route: { secret, runtime, client: () => clientOf(), beforeSweep, logger },
+    route: { secret, runtime, client: () => clientOf(), beforeSweep, afterHourly, turns, logger },
     host: '127.0.0.1',
     port: 0,
   });
@@ -48,6 +51,7 @@ const outcomeOf = (config: { customerId: string; platform: string }, extra: obje
 beforeEach(() => {
   vi.resetAllMocks();
   servers = [];
+  turns = dailyTurns();
   clientOf = async () => ({ client: client as never });
   h.sweep.mockImplementation(async ({ accounts }) => accounts.map((account: never) => outcomeOf(account)));
 });
@@ -153,6 +157,28 @@ describe('the sweep', () => {
     expect(body.accounts).toHaveLength(enabledAccounts().length);
   });
 
+  it('looks for a first daily check after the hourly ones only, and the caller does not wait for it', async () => {
+    const call = await start();
+    let end = () => {};
+    afterHourly.mockReturnValue(new Promise<void>((resolve) => (end = resolve)));
+    expect((await call('/sweep', { body: { kind: 'daily' } })).status).toBe(200);
+    expect(afterHourly).not.toHaveBeenCalled();
+    expect((await call('/sweep', { body: { kind: 'hourly' } })).status).toBe(200);
+    expect(afterHourly.mock.calls).toEqual([[client]]);
+    expect(h.sweep.mock.invocationCallOrder.at(-1)).toBeLessThan(afterHourly.mock.invocationCallOrder[0]!);
+    // A stop of the process waits for it.
+    const ended = vi.fn();
+    const work = (waitUntil.mock.calls.at(-1)![0] as Promise<unknown>).then(ended);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(ended).not.toHaveBeenCalled();
+    end();
+    await work;
+    // A run that failed has nothing after it.
+    h.sweep.mockRejectedValue(new Error('boom'));
+    expect((await call('/sweep', { body: { kind: 'hourly' } })).status).toBe(500);
+    expect(afterHourly).toHaveBeenCalledOnce();
+  });
+
   it('sweeps one named account, even a disabled one, and says when Madison does not watch it', async () => {
     const call = await start();
     const [account] = allAccounts();
@@ -219,6 +245,46 @@ describe('the sweep', () => {
     expect((await call('/sweep')).status).toBe(409);
     release();
     expect((await first).status).toBe(200);
+  });
+
+  it('is a round of daily checks from its first moment to its end, also after an error, and only for the daily kind', async () => {
+    const call = await start();
+    const seen: boolean[] = [];
+    clientOf = async () => {
+      seen.push(turns.roundIsOn());
+      return { client: client as never };
+    };
+    h.sweep.mockImplementation(async () => {
+      seen.push(turns.roundIsOn());
+      throw new Error('boom');
+    });
+    expect((await call('/sweep', { body: { kind: 'daily' } })).status).toBe(500);
+    expect(seen).toEqual([true, true]);
+    expect(turns.roundIsOn()).toBe(false);
+    clientOf = async () => ({ missing: 'No Zernio key yet' });
+    expect((await call('/sweep', { body: { kind: 'daily' } })).status).toBe(503);
+    expect(turns.roundIsOn()).toBe(false);
+    clientOf = async () => {
+      seen.push(turns.roundIsOn());
+      return { client: client as never };
+    };
+    await call('/sweep', { body: { kind: 'hourly' } });
+    expect(seen.slice(2)).toEqual([false, false]);
+  });
+
+  it('leaves out the ad accounts whose missed daily check runs, and says that they are checked already', async () => {
+    const call = await start();
+    const [one, ...others] = enabledAccounts();
+    turns.looked.add(one!.customerId);
+    const all = await call('/sweep', { body: { kind: 'daily' } });
+    expect(h.sweep.mock.calls[0]![0].accounts).toEqual(others);
+    expect((await jsonOf(all)).accounts).toContainEqual(expect.objectContaining({ customerId: one!.customerId, status: 'skipped' }));
+    const named = await call('/sweep', { body: { kind: 'daily', customerId: one!.customerId } });
+    expect(named.status).toBe(409);
+    expect(h.sweep.mock.calls[1]![0].accounts).toEqual([]);
+    // The other kinds have nothing to do with it.
+    await call('/sweep', { body: { kind: 'hourly', customerId: one!.customerId } });
+    expect(h.sweep.mock.calls[2]![0].accounts).toEqual([one]);
   });
 
   it('answers 500 with the error of a failed account, and 500 when the sweep throws', async () => {

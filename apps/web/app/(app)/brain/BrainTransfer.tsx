@@ -203,7 +203,7 @@ function ModeToggle({
             data-mode={mode}
             onKeyDown={move}
             className={cn(
-              'inline-flex h-9 items-center justify-center gap-1.5 rounded-md border px-3 text-sm font-medium transition-colors',
+              'inline-flex min-h-9 items-center justify-center gap-1.5 rounded-md border px-3 py-1.5 text-sm font-medium transition-colors',
               'focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background',
               chosen ? 'border-foreground bg-foreground text-background' : 'border-input bg-card text-foreground hover:bg-muted',
               'disabled:cursor-not-allowed disabled:opacity-50',
@@ -222,6 +222,9 @@ const MODE_TEXT: Record<BrainImportMode, string> = {
   replace:
     'The brain becomes the zip: the files that the zip does not have are removed. madison.yaml, hidden files and the git history stay.',
 };
+/** Merge, when it also takes Madison's example product away. Its row goes only when the index is changed for that. */
+const mergeWithoutExampleText = ({ changed }: NonNullable<BrainImportPreview['example']>) =>
+  `Adds the new files, updates the changed ones, and removes the unchanged example product${changed.length > 0 ? ' and its row in the index' : ''}. Every other file stays.`;
 /** The brain of the cloud is no git folder. */
 const CLOUD_REPLACE_TEXT = 'The brain becomes the zip: the files that the zip does not have are removed. Hidden files and settings stay.';
 const CLOUD_LEFT_OUT = 'Left out (hidden files and settings)';
@@ -249,15 +252,23 @@ function PathList({ title, paths, all = false }: { title: string; paths: string[
   );
 }
 
-/** "12 files. 3 new, 9 the same.", without what is 0. */
-function countsText(files: number, { added, changed, unchanged }: Pick<ImportCheck, 'added' | 'changed' | 'unchanged'>): string {
+/**
+ * "12 files. 3 new, 9 the same.", without what is 0. `removed`: files of the brain that a Merge takes away. The numbers are then of more
+ * than the zip, so the text says which files are in it.
+ */
+function countsText(
+  files: number,
+  { added, changed, unchanged }: Pick<ImportCheck, 'added' | 'changed' | 'unchanged'>,
+  removed: string[] = [],
+): string {
   const counts: Array<[number, string]> = [
     [added.length, 'new'],
     [changed.length, 'changed'],
+    [removed.length, 'removed'],
     [unchanged, 'the same'],
   ];
   const parts = counts.filter(([n]) => n > 0).map(([n, what]) => `${n} ${what}`);
-  return `${files} ${files === 1 ? 'file' : 'files'}.${parts.length > 0 ? ` ${parts.join(', ')}.` : ''}`;
+  return `${files} ${files === 1 ? 'file' : 'files'}${removed.length > 0 ? ' in the zip' : ''}.${parts.length > 0 ? ` ${parts.join(', ')}.` : ''}`;
 }
 
 /** Before a change that has no undo, or only for a while: the way to keep a copy. */
@@ -314,10 +325,12 @@ function ImportDialog({
 }) {
   // Replace removes files: it is never chosen for the person, also when Merge cannot take the zip.
   const [mode, setMode] = useState<BrainImportMode | null>(preview.mergeConflict ? null : 'merge');
-  const removed = mode === 'replace' ? preview.removed : [];
+  const example = mode === 'merge' ? preview.example : undefined;
+  const removed = mode === 'replace' ? preview.removed : (example?.removed ?? []);
+  const changed = [...preview.changed, ...(example?.changed ?? [])];
   const { text, keepFocus } = useKeptFocus();
   useCloseWarning(busy);
-  const writes = preview.added.length + preview.changed.length + removed.length;
+  const writes = preview.added.length + changed.length + removed.length;
   const nothing = mode !== null && writes === 0;
   const { workspace } = preview;
   return (
@@ -328,7 +341,7 @@ function ImportDialog({
       title="Import the brain"
       description={
         <>
-          <span className="break-all font-mono">{fileName}</span>: {countsText(preview.files, preview)}
+          <span className="break-all font-mono">{fileName}</span>: {countsText(preview.files, { ...preview, changed }, example?.removed)}
         </>
       }
     >
@@ -345,7 +358,9 @@ function ImportDialog({
               busy={busy}
             />
             {mode ? (
-              <p className="text-sm text-muted-foreground">{cloud && mode === 'replace' ? CLOUD_REPLACE_TEXT : MODE_TEXT[mode]}</p>
+              <p className="text-sm text-muted-foreground">
+                {example ? mergeWithoutExampleText(example) : cloud && mode === 'replace' ? CLOUD_REPLACE_TEXT : MODE_TEXT[mode]}
+              </p>
             ) : null}
             {mayReplace ? null : (
               <p className="text-sm text-muted-foreground">Only an owner of the workspace can use Replace, because it removes files.</p>
@@ -366,7 +381,7 @@ function ImportDialog({
           ) : null}
           <div className="flex flex-col gap-1.5">
             <PathList title="New" paths={preview.added} />
-            <PathList title="Changed" paths={preview.changed} />
+            <PathList title="Changed" paths={changed} />
             <PathList title="Removed" paths={removed} />
             <PathList title={cloud ? CLOUD_LEFT_OUT : 'Left out (hidden, or ignored by git here)'} paths={preview.skipped} />
           </div>
@@ -533,7 +548,8 @@ export function useBrainImport({ onImported, cloud = false }: { onImported?: () 
     if (!chosen) return;
     setImporting(true);
     try {
-      const result = await runImport(chosen.file, mode, chosen.preview.token);
+      const { token, example } = chosen.preview;
+      const result = await runImport(chosen.file, mode, mode === 'merge' && example ? example.token : token);
       const { title, description } = importedText(result);
       const commit = result.commit;
       // Longer than the default, so that there is time for Undo.

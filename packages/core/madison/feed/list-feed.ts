@@ -22,6 +22,7 @@ import type { CheckStatus, FeedSweep, JobsStatus, SourceFailure, SweepKind, Swee
 import { type AccountMessage, CHECKS_STOPPED, firstMessage } from './account-message';
 import { describeChecks, describeFailedSources } from './describe-checks';
 import { describeScopes, type FeedScopes } from './describe-scopes';
+import { readFailedReview } from './failed-review';
 import { readJobsStatus, readLastSweepReviews } from './list-jobs';
 import { toFeedSweep } from './map-rows';
 
@@ -82,15 +83,20 @@ export interface FeedResponse {
     running: SweepKind[];
     /**
      * Its daily alerts are made, and no daily check has judged one of them yet, or its hourly ones wait for the first check after a stop: with
-     * no problem found, that is only so far.
+     * no problem found, that is only so far. `nextAt`: when its daily check comes, in the past while that waits for its turn; null when only
+     * the hourly alerts wait.
      */
-    dailyWaits?: true;
+    dailyWaits?: { nextAt: string | null };
+    /** When its last check ended. Only while the next hourly one is more than two hours late: the scheduler can have stopped. */
+    lastCheckAt?: string;
     /** How many of its checks did not run on their last run. Absent: none, or its checks are switched off. */
     checksNotRun?: number;
     /** What keeps Madison from its numbers: one at a time. */
     message?: AccountMessage;
     /** Its last hourly or daily check judged no alert, so an empty list of problems says nothing. */
     notJudged?: true;
+    /** With `notJudged`, when that was the daily check alone: the time of the next one, which no hourly check stands for. */
+    judgedAt?: string;
   }>;
   timeZone: string;
   currency: string;
@@ -283,6 +289,7 @@ async function messageOf({
   account,
   finished,
   stopped,
+  lastReview,
   nextAt,
   now,
 }: {
@@ -291,6 +298,7 @@ async function messageOf({
   /** The checks are stopped, and this is when the next one looks for the connection. */
   stopped: { nextAt: string | null } | null;
   finished: Partial<Record<SweepKind, SweepRow>>;
+  lastReview: SweepReviewJob | null;
   nextAt: string | null;
   now: Date;
 }): Promise<AccountMessage | null> {
@@ -298,7 +306,8 @@ async function messageOf({
   if (stopped) return { kind: 'stopped', ...stopped };
   const { daily } = finished;
   const noReport = async (): Promise<AccountMessage | null> => {
-    if (daily?.status !== 'parked' && daily?.status !== 'failed') return null;
+    // While the daily checks are off, no report is expected.
+    if (!nextAt || (daily?.status !== 'parked' && daily?.status !== 'failed')) return null;
     const { lastGood, since } = await findDailyGap(db, account);
     const dayOf = (at: Date) => accountClock({ now: at, timeZone: account.timeZone }).date;
     // One that a person started after the good one of the same day: the report of that day is there.
@@ -314,6 +323,7 @@ async function messageOf({
   return firstMessage([
     hasError(newestOf(finished), AD_ACCOUNT_NOT_ACTIVE) ? { kind: 'not-active' } : null,
     await noReport(),
+    lastReview && lastReview.status !== 'succeeded' ? await readFailedReview(db, { account, nextAt, now }) : null,
     missing && { kind: 'missing-days', missing },
   ]);
 }
@@ -321,12 +331,21 @@ async function messageOf({
 /**
  * The alerts of an ad account were not looked at in the last round of a kind. Only the checks of Madison's own alerts say so: the others can
  * run in each round, also when no alert was read. An alert that is new, or not for this ad account, is no fault of a round that ended well.
+ * `daily`: whether a daily check still comes. Without one, nothing could end what the last daily check left open.
  */
-const hasUnjudged = ({ checks, finished }: { checks: CheckStatus[]; finished: Partial<Record<SweepKind, SweepRow>> }): boolean =>
-  (['hourly', 'daily'] as const).some((kind) => {
+const unjudgedKind = ({
+  checks,
+  finished,
+  daily,
+}: {
+  checks: CheckStatus[];
+  finished: Partial<Record<SweepKind, SweepRow>>;
+  daily: boolean;
+}): 'hourly' | 'daily' | undefined =>
+  (['hourly', 'daily'] as const).find((kind) => {
     const run = finished[kind];
     // After a stop the alerts wait for the next check of the kind: no check failed (`dailyWaits`).
-    if (!run || run.summary?.stopped) return false;
+    if (!run || run.summary?.stopped || (kind === 'daily' && !daily)) return false;
     // The large ad account whose daily numbers are too much has its alerts judged, and a message of its own. An hour has neither.
     if (kind === 'hourly' && run.status === 'parked') return true;
     const alerts = checks.filter((check) => check.kind === kind && check.key in RULE_CHECK_KIND);
@@ -339,7 +358,7 @@ async function readAccount({
   workspaceId,
   account,
   orders,
-  checkedBefore,
+  firstGood,
   hadResults,
   now,
 }: {
@@ -348,8 +367,8 @@ async function readAccount({
   account: MadisonConfig;
   /** The checks that were ordered, and may wait for their turn. */
   orders: Record<string, unknown>;
-  /** A check of the account has ended well at some time. */
-  checkedBefore: boolean;
+  /** The start of the first check of the account that ended well. */
+  firstGood: Date | null;
   hadResults: boolean;
   now: Date;
 }) {
@@ -373,6 +392,13 @@ async function readAccount({
   });
   const campaignNames = new Map(snapshot?.payload.campaigns.map((campaign) => [campaign.id, campaign.name]));
   const nextRuns = nextRunsNow(now);
+  /**
+   * A row that still runs when the next hourly check had to close it (`markAbandonedSweeps`): its scheduler was stopped. Not before that. The
+   * ad accounts of one self-hosted round have the same start, so a row can be older than its check, and a large ad account takes long.
+   */
+  const hasDied = (row: SweepRow | undefined): row is SweepRow =>
+    row?.status === 'running' && now.getTime() - row.startedAt.getTime() > account.staleRunningSweepMs + HOUR_MS;
+  const closed = (row: SweepRow) => ({ ...row, status: 'failed' as const, error: 'abandoned: not closed yet' });
   const kinds = Object.fromEntries(
     SWEEP_KINDS.map((kind) => {
       const last = sweepsPerKind.latest[kind];
@@ -384,9 +410,10 @@ async function readAccount({
           // Nor are the checks of one that is stopped: each round only looks whether its connection is back.
           nextAt:
             account.enabled && !stop
-              ? (kind !== 'hourly' && waitingSince(kind, { last: last?.startedAt ?? null, now })) || nextRuns[kind]
+              ? (kind !== 'hourly' && waitingSince(kind, { last: last?.startedAt ?? null, firstGood, now })) || nextRuns[kind]
               : null,
-          running: sweepTurn({ last, order: orders[orderKey(kind, customerId)], now }).state === 'busy',
+          running:
+            sweepTurn({ last: hasDied(last) ? closed(last) : last, order: orders[orderKey(kind, customerId)], now }).state === 'busy',
           lastJob: reviews[kind],
         },
       ];
@@ -395,8 +422,9 @@ async function readAccount({
   const busy = Object.values(kinds).some(({ running }) => running);
   // A stop is no check that ended.
   const ended = Object.values(sweepsPerKind.finished).filter((sweep) => !sweep?.summary?.stopped);
+  const died = Object.values(sweepsPerKind.latest).some(hasDied);
   // The first good check can end between the two reads.
-  const checked = checkedBefore || ended.some((sweep) => sweep?.status === 'ok');
+  const checked = firstGood !== null || ended.some((sweep) => sweep?.status === 'ok');
   const { hourly } = sweepsPerKind.finished;
   const hourlyNow = hourly && (await withReasonsOfNow(db, account, hourly));
   const second = sweepsPerKind.finished.daily?.summary?.second;
@@ -418,19 +446,18 @@ async function readAccount({
   const planned = account.enabled && nextRuns.daily !== null && !stop;
   // After a stop the daily check can be the first one: then the hourly alerts wait too.
   const hourlyWaits = Boolean(finished.hourly?.summary?.stopped);
-  const dailyWaits =
-    account.enabled &&
-    !stop &&
-    (hourlyWaits || (planned && (await waitsForDaily({ db, account, checks, hasEnded: finished.daily !== undefined }))));
   const { platform } = account;
   const nextDaily = triesAgain && second ? second.hour : kinds.daily.nextAt;
+  const waitsDaily = planned && (await waitsForDaily({ db, account, checks, hasEnded: finished.daily !== undefined }));
+  const dailyWaits = waitsDaily ? { nextAt: nextDaily } : account.enabled && !stop && hourlyWaits ? { nextAt: null } : undefined;
   const stopped = stop && { nextAt: nextRuns.hourly };
-  const message = await messageOf({ db, account, finished, stopped, nextAt: nextDaily, now });
+  const message = await messageOf({ db, account, finished, stopped, lastReview: reviews.daily, nextAt: nextDaily, now });
+  const unjudged = stop ? undefined : unjudgedKind({ checks, finished, daily: planned });
   const status: FeedResponse['status'] = {
     campaignsWatched: snapshot ? snapshot.payload.campaigns.filter((campaign) => campaign.status === 'ENABLED').length : null,
     checks,
     failedSources: stop ? [] : describeFailedSources(sweepsPerKind.finished),
-    firstCheck: checked ? 'done' : busy ? 'running' : ended.length > 0 ? 'failed' : 'none',
+    firstCheck: checked ? 'done' : busy ? 'running' : ended.length > 0 || died ? 'failed' : 'none',
     hadResults,
     unwatched: unwatched && { ...unwatched, platforms: [platform], checked: [] },
     kinds,
@@ -442,9 +469,33 @@ async function readAccount({
     campaignNames,
     adSetNames,
     dailyWaits,
+    lastCheckAt: account.enabled && !stop ? lateLastCheck({ ...sweepsPerKind, now }) : null,
     message,
-    notJudged: account.enabled && (stop !== null || hasUnjudged({ checks, finished })),
+    notJudged: account.enabled && (stop !== null || unjudged !== undefined),
+    judgedAt: unjudged === 'daily' ? nextDaily : null,
   };
+}
+
+/** An hourly check of the cloud can wait for most of its hour, so a shorter time says nothing. */
+const LATE_MS = 2 * HOUR_MS;
+
+/** When the last check ended, if the hourly one after it is late. A row that still runs from then is of a scheduler that died. */
+function lateLastCheck({
+  latest,
+  finished,
+  now,
+}: {
+  latest: Partial<Record<SweepKind, SweepRow>>;
+  finished: Partial<Record<SweepKind, SweepRow>>;
+  now: Date;
+}): string | null {
+  const last = latest.hourly;
+  const next = last && nextRunsNow(last.startedAt).hourly;
+  if (!next || now.getTime() - Date.parse(next) <= LATE_MS) return null;
+  const ends = Object.values(finished).flatMap((sweep) =>
+    sweep.finishedAt && !sweep.summary?.stopped ? [sweep.finishedAt.toISOString()] : [],
+  );
+  return ends.sort().at(-1) ?? null;
 }
 
 /** Two ad accounts that a person chose in the set-up have their first checks in the same hour. */
@@ -510,14 +561,16 @@ export async function listFeed({
   const isChosen = (id: string) => activeCompanyConfig().accounts?.some(({ customerId }) => customerId === id);
   // The end of the set-up starts no check of one that is switched off.
   const chosen = accounts.flatMap(({ customerId, enabled }) => (enabled && isChosen(customerId) ? [customerId] : []));
-  const [orders, firstGood] = await Promise.all([
-    cloudMode() ? readSweepOrders(db, workspaceId) : readFirstOrders(db, { workspaceId, customerIds: chosen, now }),
+  const [ordered, firstGood, afterSetup] = await Promise.all([
+    readSweepOrders(db, workspaceId),
     findFirstGoodSweeps(db, { workspaceId }),
+    cloudMode() ? {} : readFirstOrders(db, { workspaceId, customerIds: chosen, now }),
   ]);
+  const orders = { ...ordered, ...afterSetup };
   const hadResults = [...firstGood.values()].some((at) => now.getTime() - at.getTime() > FIRST_CHECKS_MS);
   const reads = await Promise.all(
     accounts.map((account) =>
-      readAccount({ db, workspaceId, account, orders, checkedBefore: firstGood.has(account.customerId), hadResults, now }),
+      readAccount({ db, workspaceId, account, orders, firstGood: firstGood.get(account.customerId) ?? null, hadResults, now }),
     ),
   );
   const [first] = accounts;
@@ -539,10 +592,12 @@ export async function listFeed({
       campaignsWatched: reads[index].status.campaignsWatched,
       firstCheck: account.enabled ? reads[index].status.firstCheck : 'off',
       running: SWEEP_KINDS.filter((kind) => reads[index].status.kinds[kind].running),
-      ...(reads[index].dailyWaits ? { dailyWaits: true } : {}),
+      ...(reads[index].dailyWaits ? { dailyWaits: reads[index].dailyWaits } : {}),
+      ...(reads[index].lastCheckAt ? { lastCheckAt: reads[index].lastCheckAt } : {}),
       ...(notRun[index] > 0 ? { checksNotRun: notRun[index] } : {}),
       ...(reads[index].message ? { message: reads[index].message } : {}),
       ...(reads[index].notJudged ? { notJudged: true } : {}),
+      ...(reads[index].notJudged && reads[index].judgedAt ? { judgedAt: reads[index].judgedAt } : {}),
     })),
     timeZone: first.timeZone,
     currency: first.currency,

@@ -3,6 +3,7 @@
 
 import type { ActionToolName, Question, Report, ShownToolName } from '@madison/chat-tools';
 
+import type { LastCallWord } from '@madison/errors';
 import type { AgentTime } from '../../../packages/core/madison/workspace-chat-rpc.ts';
 
 /** The agent programs a sandbox runs (cli.ts). */
@@ -18,8 +19,11 @@ export type Scope =
  * Called per request by the outbound hook only: a value is never stored, logged or passed to the sandbox.
  */
 export type Secrets = {
-  /** The workspace's own key for `provider`, or null: then every model call of that provider is refused. */
-  modelKey(workspaceId: string, provider: Provider): Promise<string | null>;
+  /**
+   * The workspace's own key for `provider`, or null: then every model call of that provider is refused. `savedAt` hears when that key was
+   * saved (ms).
+   */
+  modelKey(workspaceId: string, provider: Provider, savedAt?: (at: number) => void): Promise<string | null>;
   /**
    * What the workspace calls Zernio with, or null: then every Zernio call is refused, and a person connects Zernio in Settings.
    * It throws when the workspace has a login and there is no token now: the call then asks to try again.
@@ -124,6 +128,9 @@ export type ModelVerdict =
   | { ok: true; reserved?: Reservation; model?: string; leaveOut?: true }
   | { ok: false; message: string; unchecked?: true; wait?: true };
 
+/** What a provider's answer said of the key of the call: `word` null: it took it. `savedAt`: when that key was saved (ms). */
+export type KeyCall = { provider: Provider; savedAt: number; word: LastCallWord | null };
+
 export type HookHost = {
   /**
    * The scope of the run that holds `token`; null when no run holds it (a run ended, or a process guessed). Asked once for each request of
@@ -148,8 +155,8 @@ export type HookHost = {
   ): Promise<{ held: boolean; reason?: string }>;
   /** Before a model call that makes tokens: whether the run may make it; `reserve` (its most) is counted at once. */
   modelAllowed(token: string, reserve: number): Promise<ModelVerdict>;
-  /** After a model call: the tokens its answer used, in place of its reservation. */
-  modelUsed(tokens: number, reserved?: Reservation): Promise<void>;
+  /** After a model call: the tokens its answer used, in place of its reservation. `call`: what the answer said of the key, when it did. */
+  modelUsed(tokens: number, reserved?: Reservation, call?: KeyCall): Promise<void>;
   /** web_fetch (web-mcp.ts): checks and counts one fetch of the chat run that holds `token`. None: refused. */
   webFetch?(token: string): Promise<WebVerdict>;
   /** Why the run that holds `token` does not open pages of the first of `hosts` that it may not (a scheduled run: routine-sites.ts); null when it may open all. `from`: after a redirect, the host that was asked for. */
@@ -182,10 +189,15 @@ export type HookHost = {
   busyModel?(token: string): Promise<string | null>;
   /** What the provider answered to a model call of a job (workspace.ts `busyJob`). A call with no answer is not told. */
   noteJobAnswer?(token: string, model: string, answer: ModelAnswer): Promise<void>;
+  /** The provider's own count of a model call of a job, once for each call; not told for an estimate. */
+  noteJobTokens?(token: string, tokens: number): Promise<void>;
 };
 
-/** `good`: tokens came. `busy`: too much to do now, no tokens. `refused`: the key, the credit, a limit or the request. `failed`: any other error. */
-export type ModelAnswer = 'good' | 'busy' | 'refused' | 'failed';
+/**
+ * `good`: tokens came. `busy`: too much to do now, no tokens. `refused`: the key, the credit, a limit or the request. `down`: another error of
+ * the provider itself. `failed`: any other one, on the way to it.
+ */
+export type ModelAnswer = 'good' | 'busy' | 'refused' | 'down' | 'failed';
 
 /** A process that `exec` started (a subset of the Workers `ExecProcess`). */
 export type ProcessLike = {

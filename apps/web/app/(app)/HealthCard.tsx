@@ -232,10 +232,12 @@ function Stat({ value, label, problem = false }: { value: string; label: string;
   );
 }
 
+/** What the ad platform itself answers in the hourly check. */
+const LIVE_READS: string[] = ['campaigns', 'change-events'] satisfies SourceKey[];
 const DAILY_NUMBERS: string[] = ['campaign-economics', 'campaign-inventory'] satisfies SourceKey[];
 
-/** One line per check that did not run, review that did not deliver and source that could not be read on the last runs, but not what `told` says over them. */
-function problemsOf(status: Status, { told }: { told: AccountMessage | null }): string[] {
+/** One line per check that did not run, review that did not deliver and source that could not be read on the last runs, but not what `told` or the bar of a login that ended says over them. */
+function problemsOf(status: Status, { told, ended }: { told: AccountMessage | null; ended: boolean }): string[] {
   const saysNotActive = told?.kind === 'not-active';
   const saysNoNumbers = told?.kind === 'no-report' || told?.kind === 'missing-days';
   const label = (kind: SweepKind) => SCHEDULES.find((schedule) => schedule.kind === kind)?.label ?? kind;
@@ -246,21 +248,24 @@ function problemsOf(status: Status, { told }: { told: AccountMessage | null }): 
       .map((check) => `${check.label}: ${check.reason ?? 'did not run.'}`),
     ...SCHEDULES.flatMap(({ kind }) => {
       const job = status.kinds[kind].lastJob;
-      return failedReview(job)
+      return failedReview(job) && !(kind === 'daily' && told?.kind === 'no-review')
         ? [`Madison's ${label(kind).toLowerCase()} review: ${job.error ? withLocalMoments(job.error) : JOB_STATUS[job.status].label}`]
         : [];
     }),
     ...status.failedSources
-      .filter(({ source, notActive }) => !(saysNotActive && notActive) && !(saysNoNumbers && DAILY_NUMBERS.includes(source)))
+      .filter(
+        ({ source, notActive }) =>
+          !(saysNotActive && notActive) && !(saysNoNumbers && DAILY_NUMBERS.includes(source)) && !(ended && LIVE_READS.includes(source)),
+      )
       .map((failure) => `${label(failure.kind)} run: ${failure.reason}`),
   ];
 }
 
-function StatusOverview({ status, told }: { status: Status; told: AccountMessage | null }) {
+function StatusOverview({ status, told, ended }: { status: Status; told: AccountMessage | null; ended: boolean }) {
   const nextHourly = useMinutesUntil(status.kinds.hourly.nextAt);
   const ran = status.checks.filter((check) => check.state === 'ok').length;
   const possible = status.checks.filter((check) => check.state !== 'not-available' && check.state !== 'not-used').length;
-  const problems = problemsOf(status, { told });
+  const problems = problemsOf(status, { told, ended });
   // Also where the message says why.
   const notRun = status.checks.some(({ state }) => state === 'skipped' || state === 'not-set-up');
   return (
@@ -295,6 +300,7 @@ export function HealthCard({
   generatedAt,
   forcing,
   stopped = false,
+  ended = false,
   onForce,
 }: {
   /** Whose checks these are, where Madison watches more than one ad account. */
@@ -307,6 +313,8 @@ export function HealthCard({
   forcing: SweepKind | null;
   /** The checks of each ad account in view are stopped. A start is for all of them, so with one that can run it is of use. */
   stopped?: boolean;
+  /** The login of this ad account ended. */
+  ended?: boolean;
   onForce: (kind: SweepKind) => void;
 }) {
   const [view, setView] = useState<HealthView>('schedule');
@@ -370,7 +378,7 @@ export function HealthCard({
           </div>
         ) : (
           <div className="flex flex-1 flex-col justify-center">
-            <StatusOverview status={status} told={message?.message ?? null} />
+            <StatusOverview status={status} told={message?.message ?? null} ended={ended} />
           </div>
         )}
       </Widget>

@@ -4,7 +4,7 @@
 
 import '../../../scripts/checks/test-temp.mjs'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,8 +12,10 @@ import { test } from 'node:test'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { z } from 'zod'
+import { modelErrorKind, modelErrorText } from '@madison/errors'
 import { McpProxy } from '../src/mcp-proxy.ts'
-import { GeminiHost, geminiMcp, geminiProcess } from '../src/runtime/gemini.ts'
+import { GEMINI_JOB_SETTINGS } from '../src/runtime/gemini-config.ts'
+import { GeminiHost, geminiMcp, geminiOnce, geminiProcess } from '../src/runtime/gemini.ts'
 import { Store } from '../src/store.ts'
 import type { AgentEvent } from '../src/runtime/types.ts'
 
@@ -44,6 +46,7 @@ const listen = (handler: (req: IncomingMessage, res: ServerResponse) => Promise<
     )
   })
 const outbound: string[] = []
+const OVERLOADED = 'The model is overloaded. Please try again later.'
 
 test(
   'the real Gemini CLI: only the MCP tools, Madison instructions, staged writes, names and inputs, no commands',
@@ -63,6 +66,10 @@ test(
       },
     ]
     const requests: any[] = []
+    /** The calls that wait for Google, which says nothing: each ends when the CLI closes it. */
+    const silent: Promise<void>[] = []
+    /** The calls that Google is too busy for, by the text of the message. */
+    const busy = new Map<string, number>()
     const seen: { url: string; key: string }[] = []
     const model = await listen(async (req, res) => {
       const b = JSON.parse((await body(req)) || '{}')
@@ -80,6 +87,20 @@ test(
         .flatMap((c) => c.parts ?? [])
         .filter((p: any) => p.functionResponse).length
       const userText = (contents[lastUser]?.parts ?? []).map((p: any) => p.text ?? '').join('')
+      if (userText.includes('SILENT')) return void silent.push(new Promise((resolve) => res.on('close', () => resolve())))
+      if (userText.includes('BUSY')) {
+        const name = userText.includes('BUSY job') ? 'job' : 'chat'
+        const tries = (busy.get(name) ?? 0) + 1
+        busy.set(name, tries)
+        // The first answer names a short wait, from which the CLI counts its later ones: else ten tries take minutes.
+        const details = [
+          { '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'MODEL_CAPACITY_EXHAUSTED', domain: 'googleapis.com' },
+          { '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay: '0.01s' },
+        ]
+        const error = { code: 503, message: OVERLOADED, status: 'UNAVAILABLE', ...(tries === 1 ? { details } : {}) }
+        res.writeHead(503, { 'content-type': 'application/json' })
+        return void res.end(JSON.stringify({ error }))
+      }
       const step = userText.includes('TOOLS') ? steps[done] : undefined
       const part = step ? { functionCall: step } : { text: `echo: ${userText.slice(0, 80)}` }
       res.writeHead(200, { 'content-type': 'text/event-stream' })
@@ -290,6 +311,76 @@ test(
     const goneResult = goneEvents.find((e) => e.type === 'result') as any
     assert.match(String(goneResult?.result.error), /No conversation found with session ID: 00000000-0000-4000-8000-000000000000/)
     gone.close()
+
+    // A stop ends a call that waits for Google at once, in a chat and in a job, and the CLI goes on with the next one.
+    const waits = async (calls: number) => {
+      while (silent.length < calls) await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    const chat = geminiProcess(host, { mcp: servers('chat2'), resumeId: null })
+    const turns = chat[Symbol.asyncIterator]()
+    chat.send({ text: 'SILENT', images: [] })
+    const stopped = read(turns)
+    await waits(1)
+    const pressed = Date.now()
+    await chat.interrupt()
+    await Promise.all([stopped, silent[0]])
+    assert.ok(Date.now() - pressed < 5_000, `the stop took ${Date.now() - pressed} ms`)
+    chat.send({ text: 'and now', images: [] })
+    const next = (await read(turns)).find((e) => e.type === 'result') as any
+    assert.equal(next.result.ok, true)
+    assert.match(JSON.stringify(requests.at(-1).contents), /and now/)
+    chat.close()
+    const over = new AbortController()
+    const job = geminiOnce(host, { instructions: 'A job.', text: 'SILENT', signal: over.signal })
+    await waits(2)
+    over.abort()
+    await assert.rejects(job, /^Error: stopped$/)
+    await silent[1]
+    assert.match(await geminiOnce(host, { instructions: 'A job.', text: 'the next job' }), /^echo: /)
+    assert.equal(silent.length, 2)
+
+    // A job gets what a chat gets for the same words and servers: the same tools, instructions and message.
+    const words = 'The same words.\n\nFor both.'
+    const asked = async (ask: () => Promise<unknown>) => {
+      const from = requests.length
+      await ask()
+      assert.equal(requests.length, from + 1)
+      // The one difference: the CLI names its temporary folder after the folder of the session.
+      const parts = JSON.stringify(requests[from]).split(join(root, '.gemini', 'tmp') + '/')
+      assert.equal(parts.length, 2)
+      return parts.join('').replace(/(temporary directory is: )(?:work(?:-\d+)?|jobs)\b/, '$1FOLDER')
+    }
+    const same = geminiProcess(host, { mcp: servers('chat1'), resumeId: null })
+    const inChat = await asked(() => {
+      same.send({ text: words, images: [] })
+      return read(same[Symbol.asyncIterator]())
+    })
+    same.close()
+    const inJob = await asked(() => geminiOnce(host, { instructions: 'The same words.', text: 'For both.', mcp: servers('chat1b') }))
+    assert.match(inChat, /mcp_zernio_ad_campaigns_update_ad_campaign/)
+    assert.equal(inJob, inChat)
+
+    // Google is busy: a chat says so after 3 tries, a job after 10, both in one CLI and at the same time.
+    const waiting = geminiProcess(host, { mcp: servers('chat2'), resumeId: null })
+    waiting.send({ text: 'BUSY chat', images: [] })
+    const [refused] = await Promise.all([
+      read(waiting[Symbol.asyncIterator]()),
+      assert.rejects(geminiOnce(host, { instructions: 'A job.', text: 'BUSY job' }), /overloaded/),
+    ])
+    waiting.close()
+    assert.deepEqual(Object.fromEntries(busy), { chat: 3, job: 10 })
+    const said = String((refused.find((e) => e.type === 'result') as any).result.error)
+    assert.equal(
+      modelErrorText({ provider: 'gemini', kind: modelErrorKind({ text: said }), run: 'chat' }),
+      'Google is busy with this model. Try again in a minute, or the owner can choose another model in Settings.',
+    )
+    // The folder of the jobs has the one file that Madison wrote, as it wrote it. Madison's model, endpoint and key counted there too.
+    assert.deepEqual(readdirSync(join(root, 'jobs'), { recursive: true }).sort(), ['.gemini', join('.gemini', 'settings.json')])
+    assert.deepEqual(JSON.parse(readFileSync(join(root, 'jobs', '.gemini', 'settings.json'), 'utf8')), GEMINI_JOB_SETTINGS)
+    assert.ok(
+      seen.slice(before).every((r) => r.url.includes('/models/gemini-fake:') && r.key === 'fake-gemini-key-2'),
+      JSON.stringify(seen.slice(before)),
+    )
 
     assert.deepEqual(outbound, [])
     assert.deepEqual(readdirSync(join(root, 'work')), [])

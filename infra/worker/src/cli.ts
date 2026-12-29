@@ -3,6 +3,7 @@
 // on the way out. The base URL and resume flags of each CLI are set here only.
 
 import { cloudNote, type RunKind } from '../../../apps/server/src/agent-texts.ts';
+import { CODEX_TOOLS_NOTE, codexDirectTools } from '../../../apps/server/src/runtime/codex-base.ts';
 import { GEMINI_BASE_SETTINGS, GEMINI_DEFAULT_MODEL } from '../../../apps/server/src/runtime/gemini-base.ts';
 import { CODEX_JOB_NOTE, GEMINI_JOB_NOTE, jsonAnswer, jsonInstructions } from '../../../apps/server/src/runtime/job-answer.ts';
 import { CHAT_TOOLS } from '@madison/chat-tools';
@@ -173,17 +174,19 @@ export function cliRun(input: CliInput): CliRun {
           `mcp_servers.zernio.url=${JSON.stringify(zernio)}`,
           // A held call answers at once (the run parks); the longest is launch_chat (LAUNCH_SHOW_MS, 57 s).
           ...(tools ? ['-c', `mcp_servers.madison.url=${JSON.stringify(madison)}`, '-c', 'mcp_servers.madison.tool_timeout_sec=60'] : []),
+          '-c',
+          `features.code_mode.${codexDirectTools(['zernio', ...(tools ? ['madison'] : [])], ['functions'])}`,
           // The provider's web search is refused by the hook (model-body.ts): Codex must not declare it.
           '-c',
           'web_search="disabled"',
           '-c',
           'tools.web_search=false',
+          '-c',
+          `developer_instructions=${JSON.stringify(input.resultSchema ? `${CODEX_JOB_NOTE}\n\n${CODEX_TOOLS_NOTE}` : CODEX_TOOLS_NOTE)}`,
           ...model,
           // A job: its last answer fits the result schema (strict as forModel gives it, the same schema madison-agentd
           // sends Codex), with the job's note added to the instructions.
-          ...(input.resultSchema
-            ? ['--output-schema', CODEX_SCHEMA_FILE, '-c', `developer_instructions=${JSON.stringify(CODEX_JOB_NOTE)}`]
-            : []),
+          ...(input.resultSchema ? ['--output-schema', CODEX_SCHEMA_FILE] : []),
           ...(input.resume ? ['resume'] : []),
           // With `=`: the flag of a new session takes every word that follows it.
           ...pictures.map(({ path }) => `--image=${path}`),

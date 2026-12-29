@@ -7,7 +7,12 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 
 // "Run now" in the cloud, with the real statements on the real migrations: one order per kind, ad account and hour.
 
-const h = vi.hoisted(() => ({ db: null as unknown, workspace: 'w1', nextDaily: '2026-12-22T06:00:00.000Z' as string | null }));
+const h = vi.hoisted(() => ({
+  db: null as unknown,
+  workspace: 'w1',
+  nextDaily: '2026-12-22T06:00:00.000Z' as string | null,
+  numbers: vi.fn(),
+}));
 vi.mock('@madison/core/db', async (original) => ({ ...(await original<object>()), getDb: () => h.db }));
 vi.mock('@madison/core/madison/active-workspace', () => ({
   activeCompanyConfig: () => ({
@@ -18,17 +23,31 @@ vi.mock('@madison/core/madison/active-workspace', () => ({
   }),
   activeWorkspaceId: () => h.workspace,
 }));
+vi.mock('@madison/core/madison/services/ad-numbers', () => ({ hasAdNumbers: h.numbers }));
+vi.mock('@madison/core/madison/config', async (original) => ({
+  ...(await original<object>()),
+  madisonAccount: (customerId: string) => ({ customerId }),
+}));
+vi.mock('@madison/core/madison/user-rules/zernio-rules-api', () => ({ ownRulesApis: () => ({ api: 'the api' }) }));
 vi.mock('@madison/core/madison/setup/next-runs', () => ({ nextRunsNow: () => ({ daily: h.nextDaily }) }));
 vi.mock('@madison/core/madison/services/require-model', () => ({ requireModel: async () => {} }));
 vi.mock('@madison/core/madison/setup/read-setup', () => ({ readModelLogin: async () => ({ claude: { state: 'ok' } }) }));
 
 import { madisonRulesSetup } from '@madison/core/db/schema/madison-rules-setup';
+import { madisonSecrets } from '@madison/core/db/schema/madison-secrets';
 import { madisonSweeps } from '@madison/core/db/schema/madison-sweeps';
 import { nextSweepPlace } from '@madison/core/madison/repositories/ended-sweeps';
-import { dropSweepOrders, readFirstOrders, readSweepOrders } from '@madison/core/madison/repositories/sweep-orders';
+import { dropSweepOrders, firstDailyKey, readFirstOrders, readSweepOrders } from '@madison/core/madison/repositories/sweep-orders';
 import { findFirstGoodSweeps } from '@madison/core/madison/repositories/sweeps.repository';
 import { hadFirstChecks, startFirstChecks } from '@madison/core/madison/services/first-check';
-import { queueFirstCheck, queueSweep, setCloudSweepQueue, type SweepOrder } from '@madison/core/madison/services/sweep-queue';
+import {
+  queueFirstCheck,
+  queueFirstDaily,
+  queueSweep,
+  setCloudSweepQueue,
+  type SweepOrder,
+} from '@madison/core/madison/services/sweep-queue';
+import { markSetupDone } from '@madison/core/madison/setup/setup-done';
 import type { MadisonDb } from '@madison/core/madison/types';
 
 const pg = drizzle(new PGlite(), { casing: 'snake_case' });
@@ -363,5 +382,195 @@ describe('the check that reads the first alerts of an ad account', () => {
     setCloudSweepQueue(async (all) => void orders.push(...all));
     await first(2);
     expect(orders).toHaveLength(1);
+  });
+});
+
+describe('the first daily check of a new ad account', () => {
+  const orders: SweepOrder[] = [];
+  const at = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000);
+  const ask = (minutes = 0) =>
+    queueFirstDaily(db, { workspaceId: h.workspace, customerId: '1', now: at(minutes), settings: {}, hasNumbers: h.numbers });
+  const note = async () => (await readSweepOrders(db, 'w1'))[firstDailyKey('1')];
+  const ran = (values: Partial<typeof madisonSweeps.$inferInsert> = {}) =>
+    db
+      .insert(madisonSweeps)
+      .values({ workspaceId: 'w1', customerId: '1', kind: 'hourly', trigger: 'cron', status: 'ok', startedAt: at(-1), ...values });
+  const giveModel = () => db.insert(madisonSecrets).values({ workspaceId: 'w1', name: 'anthropic-api-key', sealed: 'x', last4: 'x' });
+  const EARLY = { v: 1, workspaceId: 'w1', customerId: '1', hour: '2026-12-21T14:00:00.000Z', kinds: ['daily'], early: true };
+
+  beforeEach(async () => {
+    await pg.execute(sql`delete from madison_secrets`);
+    orders.length = 0;
+    h.numbers.mockReset().mockResolvedValue(true);
+    h.nextDaily = '2026-12-22T06:00:00.000Z';
+    setCloudSweepQueue(async (all) => void orders.push(...all));
+  });
+
+  it('starts once after the first good hourly check, for ten calls at the same time, and shows as an order that waits', async () => {
+    await Promise.all([markSetupDone(), giveModel(), ran()]);
+    const started = await Promise.all(Array.from({ length: 10 }, () => ask()));
+    expect(started.filter(Boolean)).toHaveLength(1);
+    expect(orders).toEqual([EARLY]);
+    expect(await note()).toBe('ordered');
+    // The page says that it waits, also when it went back into the next hour. Until then a press of a person starts no other one.
+    const minutes = [0, 30, 70];
+    for (const minute of minutes) await press({ kind: 'daily', platform: 'google', now: at(minute) });
+    await ran({ startedAt: at(47) });
+    expect(await ask(48)).toBe(false);
+    expect(orders).toHaveLength(1);
+  });
+
+  it('starts none for an ad account with old good checks and no note, as on the day that this version comes', async () => {
+    await Promise.all([markSetupDone(), giveModel(), ran(), ran({ startedAt: at(-181) })]);
+    expect(await ask()).toBe(false);
+    // Also in the later hours, and with the last press of the set-up.
+    await ran({ startedAt: at(59) });
+    expect(await ask(60)).toBe(false);
+    await startFirstChecks();
+    expect(orders.filter(({ kinds }) => kinds[0] === 'daily')).toEqual([]);
+    expect(h.numbers).not.toHaveBeenCalled();
+    // The note ends the reads of the later hours.
+    expect(await note()).toBe('passed');
+  });
+
+  it('starts the one of an ad account whose first look failed, at the check of the next hour', async () => {
+    await Promise.all([markSetupDone(), giveModel(), ran({ startedAt: at(-61) }), ran()]);
+    expect(await ask()).toBe(true);
+    expect(await note()).toBe('ordered');
+  });
+
+  it('waits for the end of the set-up and for a model, and starts at the next look', async () => {
+    await ran();
+    expect(await ask()).toBe(false);
+    expect(await note()).toBe('waits');
+    await markSetupDone();
+    expect(await ask(1)).toBe(false);
+    expect(await note()).toBe('waits');
+    await giveModel();
+    // The last hourly check did not end well: what it could not read, a daily one cannot read either.
+    await ran({ startedAt: at(47), status: 'parked' });
+    expect(await ask(48)).toBe(false);
+    await ran({ startedAt: at(107) });
+    expect(await ask(108)).toBe(true);
+    expect(orders).toEqual([{ ...EARLY, hour: '2026-12-21T16:00:00.000Z' }]);
+  });
+
+  it('waits while Zernio has no numbers of the ad account, or does not say it, and starts at the next look that finds some', async () => {
+    await Promise.all([markSetupDone(), giveModel(), ran()]);
+    h.numbers.mockResolvedValueOnce(false).mockRejectedValueOnce(new Error('no answer'));
+    expect(await ask()).toBe(false);
+    await expect(ask(60)).rejects.toThrow('no answer');
+    expect(await note()).toBe('waits');
+    expect(orders).toEqual([]);
+    expect(await ask(120)).toBe(true);
+    expect(orders).toHaveLength(1);
+  });
+
+  it('leaves it to the planned one when Zernio never has numbers, as with campaigns that did not run for a long time', async () => {
+    await Promise.all([markSetupDone(), giveModel(), ran()]);
+    h.numbers.mockResolvedValue(false);
+    expect(await ask()).toBe(false);
+    h.nextDaily = '2026-12-21T17:20:00.000Z';
+    expect(await ask(60)).toBe(false);
+    expect(await note()).toBe('passed');
+    expect(h.numbers).toHaveBeenCalledOnce();
+    expect(orders).toEqual([]);
+  });
+
+  it('starts with "Open Madison" when the first check ended before that press', async () => {
+    await Promise.all([giveModel(), ran({ startedAt: new Date(Date.now() - 60_000) })]);
+    h.nextDaily = new Date(Date.now() + 9 * 3_600_000).toISOString();
+    await startFirstChecks();
+    const daily = () => orders.filter(({ kinds }) => kinds[0] === 'daily').map(({ customerId }) => customerId);
+    expect(daily()).toEqual([]);
+    expect(await note()).toBe('waits');
+    await markSetupDone();
+    await startFirstChecks();
+    await startFirstChecks();
+    expect(daily()).toEqual(['1']);
+    expect(h.numbers.mock.calls).toEqual([
+      [{ client: 'the api', config: { customerId: '1' }, now: expect.any(Date), stop: expect.any(AbortSignal) }],
+    ]);
+  });
+
+  it.each([
+    ['comes within three hours', '2026-12-21T17:20:00.000Z'],
+    ['is off', null],
+  ])('leaves it to the schedule when the planned one %s', async (_name, next) => {
+    await Promise.all([markSetupDone(), giveModel(), ran()]);
+    h.nextDaily = next;
+    expect(await ask()).toBe(false);
+    expect(await note()).toBe('passed');
+    h.nextDaily = '2026-12-22T17:20:00.000Z';
+    expect(await ask(60)).toBe(false);
+    expect(orders).toEqual([]);
+  });
+
+  it('starts when the planned one is more than three hours away', async () => {
+    await Promise.all([markSetupDone(), giveModel(), ran()]);
+    h.nextDaily = '2026-12-21T17:21:00.000Z';
+    expect(await ask()).toBe(true);
+  });
+
+  it.each(['running', 'ok', 'parked', 'failed'] as const)('starts none beside or after a daily check that is %s', async (status) => {
+    await Promise.all([markSetupDone(), ran()]);
+    expect(await ask()).toBe(false);
+    await giveModel();
+    await ran({ kind: 'daily', status });
+    expect(await ask(1)).toBe(false);
+    expect(await note()).toBe('passed');
+    expect(orders).toEqual([]);
+  });
+
+  it.each(['parked', 'failed'] as const)('starts no second early one after an early one that is %s', async (status) => {
+    await Promise.all([markSetupDone(), giveModel(), ran()]);
+    expect(await ask()).toBe(true);
+    await ran({ kind: 'daily', status, startedAt: at(2) });
+    await ran({ startedAt: at(47) });
+    expect(await ask(48)).toBe(false);
+    expect(await note()).toBe('ordered');
+    // Also when no row of it is there: its message was dropped.
+    await pg.execute(sql`delete from madison_sweeps where kind = 'daily'`);
+    expect(await ask(49)).toBe(false);
+    expect(orders).toHaveLength(1);
+  });
+
+  it('waits no more when its message was dropped: then a person can start one', async () => {
+    await Promise.all([markSetupDone(), giveModel(), ran()]);
+    expect(await ask()).toBe(true);
+    await dropSweepOrders(db, { workspaceId: 'w1', customerId: '1', kinds: ['daily'], hour: '2026-12-21T14:00:00.000Z' });
+    await press({ kind: 'daily', platform: 'google', now: at(5) });
+    expect(orders.map(({ early }) => early)).toEqual([true, undefined]);
+  });
+
+  it('leaves the first place to a daily check that a person started', async () => {
+    await Promise.all([markSetupDone(), giveModel(), ran()]);
+    await press({ kind: 'daily', platform: 'google' });
+    expect(await ask(1)).toBe(false);
+    expect(orders).toHaveLength(1);
+    expect(orders[0]).not.toHaveProperty('early');
+  });
+
+  it('asks again after an error of the queue, and starts none without a queue', async () => {
+    await Promise.all([markSetupDone(), giveModel(), ran()]);
+    setCloudSweepQueue(async () => {
+      throw new Error('queue down');
+    });
+    await expect(ask()).rejects.toThrow('queue down');
+    expect(await note()).toBe('waits');
+    setCloudSweepQueue(null);
+    expect(await ask(1)).toBe(false);
+    setCloudSweepQueue(async (all) => void orders.push(...all));
+    expect(await ask(2)).toBe(true);
+    expect(orders).toHaveLength(1);
+  });
+
+  it('starts none in a workspace that staff stopped, and asks again later', async () => {
+    await Promise.all([markSetupDone(), giveModel(), ran()]);
+    const settings = { MADISON_MODE: 'cloud', MADISON_SERVICE_STOPPED: '1' };
+    expect(await queueFirstDaily(db, { workspaceId: 'w1', customerId: '1', now: NOW, settings, hasNumbers: h.numbers })).toBe(false);
+    expect(h.numbers).not.toHaveBeenCalled();
+    expect(await note()).toBe('waits');
+    expect(await ask(1)).toBe(true);
   });
 });

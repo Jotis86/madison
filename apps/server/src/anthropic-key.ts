@@ -32,10 +32,22 @@ export const useOwnLogin = (own: boolean): void => {
 export function loginInSettings(env: NodeJS.ProcessEnv): boolean {
   // ANTHROPIC_AUTH_TOKEN: the token of a gateway (with ANTHROPIC_BASE_URL); the typed key must not go there.
   if (ownLogin || env.ANTHROPIC_API_KEY?.trim() || env.CLAUDE_CODE_OAUTH_TOKEN?.trim() || env.ANTHROPIC_AUTH_TOKEN?.trim()) return true
-  return ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'].some((name) => {
+  return usesCloud(env)
+}
+
+const usesCloud = (env: NodeJS.ProcessEnv): boolean =>
+  ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'].some((name) => {
     const value = env[name]?.trim()
     return value !== undefined && value !== '' && value !== '0' && value.toLowerCase() !== 'false'
   })
+
+/**
+ * The API key that Claude Code calls Anthropic with now, for last-calls.ts, or null when it calls with something else: a login of its own,
+ * a token or a cloud provider. An API key of the settings wins over the token of a subscription, as in Claude Code.
+ */
+export function anthropicKeyInUse(env: NodeJS.ProcessEnv = process.env): string | null {
+  if (ownLogin || env.ANTHROPIC_AUTH_TOKEN?.trim() || usesCloud(env)) return null
+  return env.ANTHROPIC_API_KEY?.trim() || anthropicKeyFor(env) || null
 }
 
 /** `env` without any of those logins: Claude Code then uses the one of its own `claude auth login`. */

@@ -7,7 +7,6 @@ import {
   type ReadBidding,
   type ReadPlatformIds,
   campaignsOfChange,
-  fits,
   v1DiffOf,
   partFailureOf,
   wireChangeOf,
@@ -15,7 +14,17 @@ import {
   wireErrorOf,
 } from './ad-changes-v2.ts'
 // From zernio-guard.ts, not guard.ts: the cloud's Worker imports this file, and guard.ts reads the file system.
-import { errorForLog, relayedReason, reportError } from '@madison/errors'
+import { reportError } from '@madison/errors'
+import {
+  type AdChangeState,
+  isJobId,
+  limitWords,
+  type OpenConfirm,
+  type ResultMemory,
+  resultMemory,
+  resultReader,
+  stateOfJob,
+} from './ad-change-results.ts'
 import { isZernioStagingCall } from './zernio-guard.ts'
 
 /** Which Zernio API holds the changes Madison stages: the one her MCP server is on, since each keeps its own list. */
@@ -74,13 +83,49 @@ export type AdChangesClient = {
    * approve confirms the change on the ad network; reject discards it. An approve carries the `version` of the change that the person
    * saw (`seen`). It is compared with the one of now right before the confirm: a confirm of another change on the object moves the values that this
    * one starts from, and Zernio then takes it all the same. `change`: the change as it was read right before a confirm that was sent, for the
-   * record of what the person confirmed. Absent when no confirm was sent.
+   * record of what the person confirmed. Absent when no confirm was sent. `changeStatus`: after a confirm that was refused, Zernio's status of
+   * the change then: one that is still staged was only not taken.
    */
-  decide: (changeId: string, decision: 'approve' | 'reject', seen?: string | null) => Promise<ZernioReply & { change?: Json }>
+  decide: (
+    changeId: string,
+    decision: 'approve' | 'reject',
+    seen?: string | null,
+    /** The confirms that the caller's record has as not ended, of the ad accounts of the workspace. This one waits for those of its own account. */
+    before?: readonly EarlierConfirm[],
+  ) => Promise<ZernioReply & { change?: Json; changeStatus?: string }>
+  /**
+   * How confirms stand that had not ended, in their order. Each one is asked for seldom, whoever asks: the answer can be the last one that is
+   * known.
+   */
+  results: (confirms: readonly OpenConfirm[]) => Promise<(AdChangeState & { changeId: string })[]>
 }
 
+/** A confirm that makes something in an ad account, or gives an ad a new creative. */
+export type EarlierConfirm = OpenConfirm & { adAccountId: string; at: number }
+
 const isChangeId = (id: string): boolean => /^[0-9a-f]{24}$/.test(id)
-const isJobId = (id: unknown): id is string => typeof id === 'string' && /^job_[A-Za-z0-9]+$/.test(id)
+
+/** One ad account, also when it is written in another way: `act_123`, `123-456-7890`. */
+const accountKey = (account: unknown): string =>
+  String(account)
+    .toLowerCase()
+    .replace(/^act_/, '')
+    .replace(/[^a-z0-9]/g, '')
+
+/**
+ * Whether Zernio writes this change one after the other in its ad account: what makes something, and on Meta also a new creative of an ad. A
+ * second one is refused after a short wait. Other edits need no turn.
+ */
+function takesTurnInAccount({ creates, platform, diff }: Json): boolean {
+  if (creates === true) return true
+  if (platform !== 'facebook' && platform !== 'instagram') return false
+  return Array.isArray(diff) && diff.some((entry) => isObject(entry) && /^creatives?(?:\.|$)/.test(String(entry.field)))
+}
+const hasJob = (body: unknown): boolean => isObject(body) && isObject(body.details) && body.details.jobId !== undefined
+/** Zernio ends a job that did not end by itself after 60 minutes, so an older confirm holds nothing up. */
+const JOB_MOST_MS = 65 * 60_000
+/** Changes that one call asks for: the reads of a minute are fewer. */
+const RESULTS_AT_ONCE = 5
 
 type StoredEvent = { type: string; payload: Record<string, unknown> }
 type ContentBlock = { type?: unknown; id?: unknown; name?: unknown; input?: unknown }
@@ -181,6 +226,7 @@ export function adChangesClient({
   clock = realClock,
   known = new Map(),
   turn = confirmTurns(),
+  memory = resultMemory(),
 }: {
   apiKey: string | null
   api?: ZernioApiVersion
@@ -189,6 +235,8 @@ export function adChangesClient({
   /** Kept by a caller that makes a client for each call. */
   known?: KnownIds
   turn?: ConfirmTurn
+  /** Kept as `known`: what was read of the results, and the creates that were sent. */
+  memory?: ResultMemory
 }): AdChangesClient {
   /** How many reads Zernio refused for Madison's own login. */
   let refusedReads = 0
@@ -211,7 +259,47 @@ export function adChangesClient({
       return { status: res.status, body: { error } }
     }
   }
-  const { summaries, detail, campaigns, approve, reject } = api === 'v1' ? v1Changes(call) : v2Changes(call, clock, known)
+  const { summaries, detail, campaigns, approve, reject, record, job } = api === 'v1' ? v1Changes(call) : v2Changes(call, clock, known)
+
+  /** The record itself; null when Zernio has none (any more), undefined for no clear answer. */
+  const recordOf = async (read: () => Promise<{ status: number; body: unknown }>): Promise<Json | null | undefined> => {
+    const { status, body } = await read()
+    if (status === 404) return null
+    return status === 200 && isObject(body) ? body : undefined
+  }
+  const result = resultReader({
+    memory,
+    now: clock.now,
+    readChange: (id) => recordOf(() => record(id)),
+    readJob: (id) => recordOf(() => job(id)),
+  })
+
+  /** Why a change that takes a turn in its ad account is not sent now; null when it can go. */
+  const heldUp = async (
+    account: string,
+    changeId: string,
+    before: readonly EarlierConfirm[],
+    deadline: number,
+  ): Promise<ZernioReply | null> => {
+    const since = clock.now() - JOB_MOST_MS
+    memory.creates = memory.creates.filter(({ at }) => at > since)
+    const told = before.filter((one) => one.at > since && accountKey(one.adAccountId) === account)
+    const own = memory.creates.filter((one) => one.account === account)
+    const open = new Map<string, OpenConfirm>([...told, ...own].map((one) => [one.changeId, one]))
+    // Its own earlier confirm did not take when the change is still staged.
+    open.delete(changeId)
+    for (const one of open.values()) {
+      if (clock.now() > deadline - SEND_MS) return TOO_LATE
+      const { state } = await result(one, { atOnce: true })
+      if (state === 'in_progress') return ACCOUNT_BUSY
+      // One without an answer is enough to wait for: the others are not asked while Zernio is out.
+      if (state === 'later') return BEFORE_UNKNOWN
+      memory.creates = memory.creates.filter((mine) => mine.changeId !== one.changeId)
+      // The Zernio of now does not know a change of another login: that is no answer to keep for the one that does.
+      if (state === 'unknown') memory.kept.delete(one.changeId)
+    }
+    return null
+  }
 
   /** The change of now, when it has the values that the person saw. Else why it is not confirmed: they are other ones, or cannot be compared. */
   const asSeen = async (changeId: string, seen: string): Promise<{ change: Json } | { refusal: ZernioReply }> => {
@@ -252,16 +340,51 @@ export function adChangesClient({
       return { status: 200, body: { changes: changes.filter((change) => change !== null) }, open }
     },
     campaignsOf: async (changeId) => (isChangeId(changeId) ? campaigns(changeId) : null),
-    decide: async (changeId, decision, seen) => {
+    results: async (confirms) => {
+      const states: (AdChangeState & { changeId: string })[] = []
+      const known = confirms.filter(({ changeId }) => isChangeId(changeId))
+      for (let at = 0; at < known.length; at += RESULTS_AT_ONCE)
+        states.push(
+          ...(await Promise.all(
+            known.slice(at, at + RESULTS_AT_ONCE).map(async (one) => ({ ...(await result(one)), changeId: one.changeId })),
+          )),
+        )
+      return states
+    },
+    decide: async (changeId, decision, seen, before = []) => {
       if (!isChangeId(changeId)) return { status: 400, body: { error: 'Invalid change id' } }
       if (decision === 'reject') return reject(changeId)
-      if (!apiKey) return approve(changeId, 0)
+      if (!apiKey) return approve(changeId, 0, false)
       if (!seen) return notConfirmed(409, 'The page does not have its values. Reload the page, then confirm again.')
       // The wait for a job counts from here, so that the answer comes before the web app gives up.
       const deadline = clock.now() + APPROVE_MS
       const reply = await turn(async () => {
+        // One that waited is asked for again and again: its own values are read when it can go.
+        const waitsIn = memory.waiting.get(changeId)
+        const waits = waitsIn === undefined ? null : await heldUp(waitsIn, changeId, before, deadline)
+        if (waits) return waits
+        memory.waiting.delete(changeId)
         const read = await asSeen(changeId, seen)
-        return 'refusal' in read ? read.refusal : { ...(await approve(changeId, deadline)), change: read.change }
+        if ('refusal' in read) return read.refusal
+        const account = takesTurnInAccount(read.change) ? accountKey(read.change.adAccountId) : null
+        const refusal = account === null || waitsIn === account ? null : await heldUp(account, changeId, before, deadline)
+        if (refusal) {
+          memory.waiting.set(changeId, account!)
+          return refusal
+        }
+        // The page and the web app give up soon: a confirm that goes out now would look like one that did not.
+        if (clock.now() > deadline - SEND_MS) return TOO_LATE
+        const answer = await approve(changeId, deadline, read.change.creates === true)
+        // What was read of an earlier confirm of this change, also while this one was sent, says nothing about this one.
+        memory.kept.delete(changeId)
+        // Not told as ended: the next one of this ad account asks first.
+        if (account !== null && answer.status === 504) {
+          const { jobId } = (isObject(answer.body) && isObject(answer.body.details) ? answer.body.details : {}) as { jobId?: string }
+          memory.creates.push({ account, changeId, jobId, at: clock.now() })
+        }
+        const isRefused = answer.status >= 400 && answer.status !== 504 && !hasJob(answer.body)
+        const after = isRefused ? await recordOf(() => record(changeId)).catch(() => undefined) : undefined
+        return { ...answer, change: read.change, ...(typeof after?.status === 'string' ? { changeStatus: after.status } : {}) }
       })
       return reply ?? notConfirmed(503, 'Another confirm still runs in this workspace. Try again in a minute.')
     },
@@ -275,8 +398,11 @@ type ChangesApi = {
   detail: (summary: Json) => Promise<Json | null>
   /** The network's ids of the campaigns of a staged change; null when they are not known. */
   campaigns: (id: string) => Promise<string[] | null>
-  approve: (id: string, deadline: number) => Promise<ZernioReply>
+  approve: (id: string, deadline: number, creates: boolean) => Promise<ZernioReply>
   reject: (id: string) => Promise<ZernioReply>
+  /** The change as Zernio has it now, whatever its status, and the job of a long write. */
+  record: (id: string) => Promise<ZernioReply>
+  job: (id: string) => Promise<ZernioReply>
 }
 
 /** How long the read of the values before a confirm may take. */
@@ -286,6 +412,18 @@ const notConfirmed = (status: number, why: string): ZernioReply => ({
   status,
   body: { error: `Not confirmed. ${why}`, code: status === 409 ? 'invalid_resource_state' : 'temporarily_unavailable' },
 })
+
+const TOO_LATE = notConfirmed(503, 'Zernio was too slow, so nothing was sent. Try again in a minute.')
+
+/** Nothing was sent, and nothing is wrong: the change goes when the write before it has ended. */
+const ACCOUNT_BUSY: ZernioReply = {
+  status: 409,
+  body: { error: 'Not confirmed. Another ad is still being created in this ad account.', code: 'ad_account_busy' },
+}
+const BEFORE_UNKNOWN: ZernioReply = {
+  status: 503,
+  body: { error: 'Not confirmed. Zernio did not say if the ad before it is done.', code: 'ad_account_busy' },
+}
 
 const cursorOf = (value: unknown) => (typeof value === 'string' ? value : undefined)
 const cursorQuery = (cursor?: string) => (cursor ? `&cursor=${encodeURIComponent(cursor)}` : '')
@@ -321,6 +459,12 @@ function v1Changes(call: ZernioCall): ChangesApi {
       return reply.status < 400 && (reply.status !== 200 || !receipt || receipt.error) ? NOT_STATED : reply
     },
     reject: (id) => call(`${ZERNIO_V1_CHANGES}/${id}`, 'DELETE'),
+    record: async (id) => {
+      const { status, body } = await call(`${ZERNIO_V1_CHANGES}/${id}`, 'GET', { timeoutMs: RESULT_READ_MS })
+      return { status, body: (body as { change?: Json } | null)?.change ?? null }
+    },
+    // v1 has none: its confirm waits for the write.
+    job: async () => ({ status: 404, body: null }),
   }
 }
 
@@ -328,12 +472,6 @@ const NO_ANSWER: ZernioReply = {
   status: 504,
   body: { error: 'Zernio did not answer, so this change may be on the ad network. Check the ad account before you stage it again.' },
 }
-
-/**
- * The codes of a failed job whose write may be done all the same: Zernio stopped before it knew, or lost the connection in the middle. A
- * write that the ad network refused has a code of its own.
- */
-const UNKNOWN_JOB_CODES: readonly unknown[] = ['outcome_unknown', 'job_abandoned', 'internal_error', 'temporarily_unavailable']
 
 /** Zernio took the confirm and did not say how it ended: never told as done. */
 const NOT_STATED: ZernioReply = {
@@ -343,12 +481,21 @@ const NOT_STATED: ZernioReply = {
 
 /** How long an approve may take, the confirm and the wait for its job together: the web app gives up after 120 s. */
 const APPROVE_MS = 100_000
+/** A confirm is sent only with so much of that time left. */
+const SEND_MS = 30_000
+/** A person waits so long for a job that ends soon. One that takes longer is told as in progress, and its result is read later. */
+const JOB_WAIT_MS = 10_000
 const JOB_POLL_MS = 3_000
-const JOB_READ_MS = 10_000
+const RESULT_READ_MS = 10_000
 
 function v2Changes(call: ZernioCall, { now, sleep }: Clock, known: KnownIds): ChangesApi {
   const changes = `${ZERNIO_V2}/ads/changes`
-  const refused = (reply: ZernioReply): ZernioReply => ({ status: reply.status, body: wireErrorOf(reply.body) })
+  /** `again`: false where a part of the change can be there. */
+  const refused = (reply: ZernioReply, again = true): ZernioReply => {
+    const body = wireErrorOf(reply.body)
+    const words = isObject(body) ? limitWords({ code: body.code, message: body.error }, again) : null
+    return { status: reply.status, body: words ? { ...(body as Json), error: words } : body }
+  }
 
   // An object's platform ids never change, and the panel reads the list again every 30 s.
   const readIds: ReadPlatformIds = (path, zernioId) => {
@@ -381,16 +528,16 @@ function v2Changes(call: ZernioCall, { now, sleep }: Clock, known: KnownIds): Ch
     return failure ? { status: 409, body: failure } : { status: 200, body }
   }
 
-  /** The job of a confirmed change: done, failed, or still running at the deadline. */
+  /** The job of a confirmed change: done, failed, or in progress after a short wait. */
   const outcomeOfJob = async (jobId: string, deadline: number): Promise<ZernioReply> => {
     while (now() < deadline) {
       // Zernio has the change by now, so a read that fails is tried again: it says nothing about the write.
-      const reply = await call(`${ZERNIO_V2}/jobs/${jobId}`, 'GET', { timeoutMs: JOB_READ_MS }).catch(() => null)
-      const job = (reply?.status === 200 ? reply.body : null) as { status?: unknown; errors?: unknown; result?: unknown } | null
+      const reply = await call(`${ZERNIO_V2}/jobs/${jobId}`, 'GET', { timeoutMs: RESULT_READ_MS }).catch(() => null)
+      const job = (reply?.status === 200 ? reply.body : null) as Json | null
       if (job?.status === 'succeeded') return done(job, job.result)
       if (job?.status === 'failed') {
-        const errors = Array.isArray(job.errors) ? job.errors : []
-        if (errors.some((error) => UNKNOWN_JOB_CODES.includes((error as Json | null)?.code)))
+        const state = stateOfJob(job, jobId)
+        if (state.state !== 'failed')
           return {
             status: 504,
             body: {
@@ -399,23 +546,10 @@ function v2Changes(call: ZernioCall, { now, sleep }: Clock, known: KnownIds): Ch
               details: { jobId },
             },
           }
-        const reasons = errors
-          .map((error) => (error as Json | null)?.message)
-          .map((said) => relayedReason({ where: `ad change, job ${jobId}`, said }))
-          .filter((words) => words !== null)
-        const shown = reasons.filter((_, at) => fits(reasons.slice(0, at + 1), 480))
-        if (shown.length < reasons.length)
-          console.error(
-            `ad change, job ${jobId}, reasons that are too long to show: ${errorForLog(reasons.slice(shown.length).join('; '))}`,
-          )
-        return {
-          status: 502,
-          body: {
-            error: `The ad network write failed: ${shown.join('; ') || (reasons.length > 0 ? 'the reason is too long to show here' : 'Zernio gave no plain reason')}. Check the ad account: part of it may be done.`,
-            // What Zernio says that the write left on the ad network.
-            details: { ...((errors[0] as Json | null)?.details as Json | undefined), jobId },
-          },
-        }
+        const [first] = Array.isArray(job.errors) ? (job.errors as unknown[]) : []
+        // What Zernio says that the write left on the ad network.
+        const details = isObject(first) && isObject(first.details) ? first.details : {}
+        return { status: 502, body: { error: state.reason, details: { ...details, jobId } } }
       }
       await sleep(JOB_POLL_MS)
     }
@@ -423,6 +557,7 @@ function v2Changes(call: ZernioCall, { now, sleep }: Clock, known: KnownIds): Ch
       status: 504,
       body: {
         error: 'Zernio accepted this change and is still writing it. Check the ad account in a few minutes before you stage it again.',
+        code: 'change_in_progress',
         details: { jobId },
       },
     }
@@ -454,7 +589,7 @@ function v2Changes(call: ZernioCall, { now, sleep }: Clock, known: KnownIds): Ch
       const { status, body } = await call(`${changes}/${id}`, 'GET')
       return status === 200 && body ? campaignsOfChange(body as Json, readIds) : null
     },
-    approve: async (id, deadline) => {
+    approve: async (id, deadline, creates) => {
       let reply: ZernioReply
       try {
         // The operation takes no body.
@@ -462,14 +597,16 @@ function v2Changes(call: ZernioCall, { now, sleep }: Clock, known: KnownIds): Ch
       } catch {
         return NO_ANSWER
       }
-      if (reply.status >= 400) return refused(reply)
+      if (reply.status >= 400) return refused(reply, !creates)
       const answer = reply.body as Json | null
-      if (reply.status === 202 && isJobId(answer?.id)) return outcomeOfJob(answer.id, deadline)
+      if (reply.status === 202 && isJobId(answer?.id)) return outcomeOfJob(answer.id, Math.min(deadline, now() + JOB_WAIT_MS))
       return answer?.status === 'confirmed' ? done(answer, answer.result) : NOT_STATED
     },
     reject: async (id) => {
       const reply = await call(`${changes}/${id}`, 'DELETE')
       return reply.status >= 400 ? refused(reply) : reply
     },
+    record: (id) => call(`${changes}/${id}`, 'GET', { timeoutMs: RESULT_READ_MS }),
+    job: (id) => call(`${ZERNIO_V2}/jobs/${id}`, 'GET', { timeoutMs: RESULT_READ_MS }),
   }
 }

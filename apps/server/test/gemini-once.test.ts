@@ -67,6 +67,7 @@ test('geminiOnce: one turn in a new session with no MCP servers, the task first 
   assert.equal(await geminiOnce(h, { instructions: 'Write a title.', text: 'hello' }), 'An answer')
   const created = agent.received.find((m) => m.method === 'session/new')!
   assert.deepEqual(created.params.mcpServers, [])
+  assert.equal(created.params.cwd, join(root, 'jobs'))
   const prompt = agent.received.find((m) => m.method === 'session/prompt')!
   assert.equal(prompt.params.prompt.at(-1).text, 'Write a title.\n\nhello')
   await settle()

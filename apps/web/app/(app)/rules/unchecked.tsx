@@ -2,6 +2,7 @@
 
 import type { ReactNode } from 'react';
 
+import { TO_ALLOW } from '@madison/core/madison/setup/cloud-keys-contract';
 import type { UserRulesPage } from '@madison/core/madison/user-rules/contract';
 
 import { NoticeBar } from '@/components/shell/NoticeBar';
@@ -11,7 +12,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 
 import { useWatchedAccounts } from '../platform';
 import { useAccessNeed } from '../settings/access-need';
-import { AllowChanges, TO_ALLOW, VIEWS_ONLY } from '../settings/ZernioLoginField';
+import { AllowChanges, VIEWS_ONLY } from '../settings/ZernioLoginField';
 import { ALERTS_MISSING, notWatched, OWNER_ALLOWS, ReadsOnly, SETTING_UP, useReadsOnly } from '../unwatched';
 import { whyNoRules } from './why-no-rules';
 

@@ -55,11 +55,11 @@ The checksum finds a broken or cut download. It does not find a release that was
 Get the files of a release. [The list of releases](https://github.com/zernio-dev/madison/releases) has the newest one:
 
 ```sh
-git clone --branch v0.1.7 https://github.com/zernio-dev/madison
+git clone --branch v0.1.8 https://github.com/zernio-dev/madison
 cd madison
 ```
 
-To use the newest code, leave out `--branch v0.1.7`. The steps are the same: your computer then builds the images itself.
+To use the newest code, leave out `--branch v0.1.8`. The steps are the same: your computer then builds the images itself.
 
 Run these in that folder.
 
@@ -207,7 +207,7 @@ Only you can choose, in the page. The agent cannot connect an account or change 
 - The button calls `POST /api/setup/connect` of Madison with `{"platform":"google"|"meta","from":"setup"|"accounts"}` (`from` is optional: `accounts`). Madison answers `{"url","state"}`: `url` is the login link of Zernio, and the page opens it. Only the logged-in owner of a self-hosted Madison can ask, and only from a page of Madison (the `Origin` header is the host of the request, and it is `127.0.0.1`, `localhost` or `[::1]`). The Zernio key stays in the server.
 - Madison asks Zernio's API v2: `POST /v2/connections` with `{"platform":"googleads","profileId","redirectUrl"}` for Google Ads, and `{"platform":"metaads","loginMode":"business","profileId","redirectUrl"}` for Meta Ads (Facebook Login for Business: it needs no Facebook account in Zernio). Zernio answers `status: "awaiting_authorization"` and an `authUrl`. The workspace needs the ads add-on, or Zernio refuses and Madison shows its words. `profileId` is the profile of an ad connection of that platform that the key already has, else the default profile.
 - `redirectUrl` is where Zernio sends the person after the login. Zernio accepts any absolute `http(s)` address, and adds `connected`, `accountId` and `profileId` (or `error` and `error_message`). Madison gives only its own address: the origin of the request, one of two fixed paths (`/setup` or `/ad-accounts`), and `?connect=<state>`, 128 random bits that Madison made for this one request. A made-up `from`, `redirectUrl` or other field in the request is refused, so the return cannot be an open redirect.
-- The page that the person comes back to does not believe the address. It asks `GET /api/setup/connect?state=<state>`, and Madison asks Zernio `GET /v2/connections/{connectionId}` for the state it remembers (`connected`, `failed` with Zernio's message, or not finished). When Zernio refused the login for its billing, the page also passes on two words of the address, `reason` and `can_add_card`. Madison takes only words of a fixed list, and uses them only when Zernio's own answer is `payment_required`. A state that Madison did not make gets one fixed line, with nothing of the address. Madison keeps the states in memory for an hour (at most 20): after a restart, the person comes back to the same page, which says that the login link is old, and presses **Choose ad account**.
+- The page that the person comes back to does not believe the address. It asks `GET /api/setup/connect?state=<state>`, and Madison asks Zernio `GET /v2/connections/{connectionId}` for the state it remembers (`connected`, `failed` with Zernio's message, or not finished). When Zernio refused the login for its billing, the page also passes on two words of the address, `reason` and `can_add_card`. Madison takes only words of a fixed list, and uses them only when Zernio's own answer is `payment_required`. A state that Madison did not make gets one fixed line, with nothing of the address. Madison keeps the states in memory for 3 hours, as Zernio keeps the login (at most 20): after a restart, the person comes back to the same page, which says that the login link is old, and presses **Choose ad account**.
 
 ## The company folder
 
@@ -251,7 +251,7 @@ Madison runs on Claude by default. In **Settings > Connections**, and in the pan
 
 ## Update
 
-A release is a version, such as 0.1.7. [The list of releases](https://github.com/zernio-dev/madison/releases) says what changed.
+A release is a version, such as 0.1.8. [The list of releases](https://github.com/zernio-dev/madison/releases) says what changed.
 
 **Madison tells you.** When there is a newer release, the side menu has the button **Update to** with its number. It opens the command for your install, which you copy and run in a terminal, or this guide when the computer has no Node.js: Madison never updates by itself. For this, Madison asks `https://github.com/zernio-dev/madison/releases/latest` for the number of the newest release, at most once in 24 hours, and only while you have a page of Madison open. The request has no version, no id, no cookie and no other data of your install: only the name `Madison`, and the same general headers as every program that uses this kind of request. GitHub sees the internet address of your computer, as when you install or update. When GitHub cannot be reached, nothing happens. To turn it off, go to **Settings > Check for new versions**: then Madison asks nothing.
 
@@ -267,10 +267,10 @@ A release is a version, such as 0.1.7. [The list of releases](https://github.com
 
    Go on only when it gives no error. Write down the file, and the last line: that is the version you run now. [`backup.md`](backup.md) says what is in the file.
 
-2. Get the files of the new release, and start it. On `main`, use `git pull` in place of `git checkout v0.1.7`:
+2. Get the files of the new release, and start it. On `main`, use `git pull` in place of `git checkout v0.1.8`:
 
    ```sh
-   git fetch --tags && git checkout v0.1.7 &&
+   git fetch --tags && git checkout v0.1.8 &&
      scripts/setup
    ```
 

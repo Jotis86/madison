@@ -253,16 +253,18 @@ export function buildBrain(root: string, tasks: Record<string, JobTask> = TASKS,
   const assetRows = parseAssetIndex(read(root, 'assets/INDEX.md'))
 
   const nodes = new Map<string, BrainNode>()
-  const texts = new Map<string, string>()
+  /** The texts that name files, in parts: Madison's own (`own`), and the company's. */
+  const texts = new Map<string, { text: string; own: boolean }[]>()
   const node = (
     n: Omit<BrainNode, 'lastCommit' | 'openQuestions' | 'learnings' | 'own'> & { text: string },
     commit: Commit | null,
     files = [n.id],
+    parts = [{ text: n.text, own: overlay?.showsDefault(n.id) ?? false }],
   ) => {
     const { text, ...rest } = n
     const own = overlay !== null && files.length > 0 && files.every((path) => overlay.showsDefault(path))
     nodes.set(n.id, { ...rest, lastCommit: commit, openQuestions: openQuestions(text), learnings: [], ...(own ? { own } : {}) })
-    texts.set(n.id, text)
+    texts.set(n.id, parts)
   }
 
   node(
@@ -328,10 +330,9 @@ export function buildBrain(root: string, tasks: Record<string, JobTask> = TASKS,
   for (const skill of skills) {
     const dir = `${SKILLS_DIR}/${skill.name}`
     const files = walk(root, dir)
-    const text = files
-      .filter((f) => f.endsWith('.md'))
-      .map((f) => read(root, f))
-      .join('\n\n')
+    // A skill of Madison's own can have a file of the company in its folder.
+    const parts = files.filter((f) => f.endsWith('.md')).map((f) => ({ text: read(root, f), own: overlay?.showsDefault(f) ?? false }))
+    const text = parts.map((part) => part.text).join('\n\n')
     const fm = parseFrontmatter(read(root, `${dir}/SKILL.md`))
     let commit: Commit | null = null
     for (const f of files) commit = newer(commit, byPath.get(f))
@@ -349,6 +350,7 @@ export function buildBrain(root: string, tasks: Record<string, JobTask> = TASKS,
       },
       commit,
       files,
+      parts,
     )
   }
 
@@ -366,22 +368,29 @@ export function buildBrain(root: string, tasks: Record<string, JobTask> = TASKS,
         text: taskText(task),
       },
       null,
+      [],
+      [{ text: taskText(task), own: overlay !== null }],
     )
   }
 
   // Edges: CLAUDE.md's imports, then every path or reference a node's text names.
   const edges = new Map<string, BrainEdge>()
-  const link = (from: string, to: string, kind: BrainEdge['kind']) => {
+  /** `own`: a text of Madison's own says it. */
+  const link = (from: string, to: string, kind: BrainEdge['kind'], own: boolean) => {
     if (from === to || edges.has(`${from}\n${to}`)) return
-    edges.set(`${from}\n${to}`, { from, to, kind, broken: !nodes.has(to) && !existsSync(join(root, to)) })
+    const broken = !nodes.has(to) && !existsSync(join(root, to))
+    // Madison's own texts name files that a company may write: one that is not there yet is no broken link (as the cloud's map, store/map.ts).
+    if (own && broken) return
+    edges.set(`${from}\n${to}`, { from, to, kind, broken })
   }
-  for (const path of always.paths) link(MASTER, path, 'imports')
-  for (const [id, text] of texts) {
+  for (const path of always.paths) link(MASTER, path, 'imports', overlay?.showsDefault(MASTER) ?? false)
+  for (const [id, parts] of texts) {
     const kind = id.startsWith('job/') ? 'reads' : 'mentions'
-    for (const path of mentions(text, skillNames)) {
-      // A file that exists but is not a node (a script in a skill folder, an INDEX of a folder left out) is not drawn.
-      if (nodes.has(path) || !existsSync(join(root, path))) link(id, path, kind)
-    }
+    for (const { text, own } of parts)
+      for (const path of mentions(text, skillNames)) {
+        // A file that exists but is not a node (a script in a skill folder, an INDEX of a folder left out) is not drawn.
+        if (nodes.has(path) || !existsSync(join(root, path))) link(id, path, kind, own)
+      }
   }
 
   // Learnings land on the files that recorded them.

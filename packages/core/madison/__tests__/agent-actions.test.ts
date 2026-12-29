@@ -41,6 +41,7 @@ vi.mock('../services/request-review', () => ({ requestReview: h.requestReview })
 import { ApiError } from '@madison/core/api/errors';
 import { findAgentActionChat, runAgentAction } from '../agent-actions/run-agent-action';
 import { agentActionRequestSchema } from '../agent-actions/contract';
+import { LOCAL_OWNER_ID } from '../owner-identity';
 // claimAgentApproval is tested in agent-approvals.test.ts; here the caller already carries who approved.
 
 const NOW = new Date('2026-12-10T10:00:00Z');
@@ -250,6 +251,31 @@ describe('list_routines', () => {
     expect(one.routines).toEqual([expect.objectContaining({ prompt: 'x'.repeat(1000) })]);
     expect((await refusal(run('list_routines', { limit: 500 }))).status).toBe(400);
     expect((await refusal(run('list_routines', { routineId: '65f0000000000000000000ff' }))).status).toBe(404);
+  });
+});
+
+describe('the person a routine runs for', () => {
+  const draft = { name: 'Daily CPA', prompt: 'Report CPA' };
+  const answers = async (userEmail: string) => {
+    h.listChatRoutines.mockResolvedValue([routineRow({ userEmail })]);
+    h.findChatRoutine.mockResolvedValue(routineRow({ userEmail }));
+    h.insertChatRoutine.mockImplementation(async (_db, routine) => routineRow({ ...routine, id: ROUTINE_ID, userEmail }));
+    h.updateChatRoutine.mockImplementation(async (_db, { change }) => routineRow({ ...change, userEmail }));
+    return [
+      await run('list_routines'),
+      await run('list_routines', { routineId: ROUTINE_ID }),
+      await run('create_routine', draft),
+      await run('edit_routine', { routineId: ROUTINE_ID, enabled: false }),
+    ];
+  };
+  it('is in no answer when it is the one owner of a self-hosted Madison, who has only an internal id', async () => {
+    for (const answer of await answers(LOCAL_OWNER_ID)) {
+      expect(JSON.stringify(answer)).toContain(ROUTINE_ID);
+      expect(JSON.stringify(answer)).not.toMatch(new RegExp(`createdBy|${LOCAL_OWNER_ID}`));
+    }
+  });
+  it('is in each answer of a workspace with members: a change of another person needs it', async () => {
+    for (const answer of await answers('ana@example.com')) expect(JSON.stringify(answer)).toContain('"createdBy":"ana@example.com"');
   });
 });
 

@@ -273,7 +273,9 @@ describe('each change type shows every value it sets', () => {
     ]);
     fireEvent.error(picture);
     expect(image.getByText('The picture did not load')).toBeTruthy();
-    expect(video.getByText('Video')).toBeTruthy();
+    expect(image.getByRole('link', { name: 'Open the image' }).getAttribute('href')).toBe(picture.getAttribute('src'));
+    const player = video.getByLabelText('Video of the ad');
+    expect([player.getAttribute('src'), player.getAttribute('preload')]).toEqual(['https://images.example.com/founder.mp4', 'none']);
     expect(screen.getByRole('heading', { name: 'Founder video' })).toBeTruthy();
   });
 

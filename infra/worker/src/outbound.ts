@@ -40,7 +40,7 @@ import {
   zernioSiteRefusal,
 } from '../../../apps/server/src/zernio-guard.ts';
 import { PLAN_MODE_REFUSAL } from '@madison/chat-tools';
-import { companyOf, CONTEXT_MANAGEMENT, noKeyText, refusesOnlyContextManagement } from '@madison/errors';
+import { companyOf, CONTEXT_MANAGEMENT, lastCallOf, type LastCallWord, noKeyText, refusesOnlyContextManagement } from '@madison/errors';
 import { strictStagedChangeIdOf } from '../../../apps/server/src/ad-changes.ts';
 import { GEMINI_DEFAULT_MODEL } from '../../../apps/server/src/runtime/gemini-base.ts';
 import { AI_HOST, ALLOW_NOT_CHECKED, GATEWAY_PROVIDERS, type GatewayProvider, MAX_MODEL_BODY, TOOLS_HOST, ZERNIO_HOST } from './config.ts';
@@ -323,7 +323,8 @@ async function model(
   // day first, and its answer's tokens are counted (model-usage.ts).
   const makesTokens = request.method === 'POST' && !/count_?tokens$/i.test(path);
   // The workspace's own key, read for this request only. With none, the call stops here: AI Gateway holds no key to use.
-  const read = await readSecret(() => deps.secrets.modelKey(workspaceId, KEY_OF[provider]));
+  let savedAt: number | null = null;
+  const read = await readSecret(() => deps.secrets.modelKey(workspaceId, KEY_OF[provider], (at) => void (savedAt = at)));
   if ('failed' in read) return notNow(`key read: ${read.failed}`, "Madison could not read this workspace's key.");
   if ('none' in read) {
     const add = noKeyText(KEY_OF[provider]);
@@ -439,11 +440,17 @@ async function model(
     other = verdict.model ?? null;
     leftOut = cut > 0 && verdict.leaveOut === true;
   }
-  const settle = (tokens: number) => {
+  /** `word`: what the provider said of the key, null when it took it; left out when its answer says nothing of the key. */
+  const settle = (tokens: number, word?: LastCallWord | null) => {
+    const call = word === undefined || savedAt === null ? undefined : { provider: KEY_OF[provider], savedAt, word };
     const work = deps.host
-      .modelUsed(tokens, reserved)
+      .modelUsed(tokens, reserved, call)
       .catch((err) => deps.log?.(`outbound ${workspaceId} ai: ${tokens} tokens not counted: ${(err as Error).name}`));
     deps.waitUntil?.(work);
+  };
+  /** The sum decides whether the job may run once more: without this count it is not known. */
+  const noteTokens = async (tokens: number) => {
+    if (scope.kind === 'job') await deps.host.noteJobTokens?.(token, tokens).catch(() => {});
   };
   const firstModel = provider === 'google-ai-studio' && path.startsWith(`${GEMINI_FIRST}:`);
   const target = () => {
@@ -502,7 +509,7 @@ async function model(
             ? 'busy'
             : res.status < 500
               ? 'refused'
-              : 'failed';
+              : 'down';
     await deps.host.noteJobAnswer?.(token, asked, answer).catch(() => {});
   }
   if (gatewayCode !== null) {
@@ -522,7 +529,11 @@ async function model(
     // The provider's refusal or error is not billed: the reservation goes back. A gateway or network failure (the
     // hook's 502, a 504 or 524) may come after the model wrote: the reservation stays.
     // Settled at the reservation itself: the count stays, and the call is no longer open (model-usage.ts).
-    settle(GATEWAY_FAILURES.has(res.status) ? (reserved?.tokens ?? 0) : 0);
+    // Of the key only the provider itself can say something, in an answer that somebody still waited for.
+    const said = gatewayCode === null && !isPage && !request.signal.aborted;
+    const word = said ? lastCallOf({ provider: KEY_OF[provider], status: res.status, body: answered.text }) : null;
+    settle(GATEWAY_FAILURES.has(res.status) ? (reserved?.tokens ?? 0) : 0, word ?? undefined);
+    if (!GATEWAY_FAILURES.has(res.status)) await noteTokens(0);
     // The same for web searches: a refusal ran none, and a gateway failure may have run some (kept).
     release(GATEWAY_FAILURES.has(res.status) ? null : 0);
     return res;
@@ -537,7 +548,10 @@ async function model(
   // that is not streamed): it counts at least its input read and its largest output.
   // Its output is bounded by the time the call ran: no model writes more than about 1,000 tokens a second.
   const counted = meterBody(res.body, { inputTokens: most.input }, (tokens, answer) => {
-    if (answer.final) return settle(tokens);
+    if (answer.final) {
+      deps.waitUntil?.(noteTokens(tokens));
+      return settle(tokens, null);
+    }
     const written = Math.min(most.mostOutput, Math.ceil(((Date.now() - started) / 1000) * TOKENS_PER_SECOND));
     // OpenAI says its usage only at the end: with none read, the input counts as the most that it can be.
     const estimate = Math.max(tokens, (answer.read || most.input) + written);

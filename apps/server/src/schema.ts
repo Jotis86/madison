@@ -2,6 +2,8 @@ import { Ajv, type ValidateFunction } from 'ajv'
 import { JOB_KINDS } from '@madison/jobs'
 import { MAX_IMAGE_BASE64_CHARS } from './images.ts'
 import { invalid } from './types.ts'
+import type { OpenConfirm } from './ad-change-results.ts'
+import type { EarlierConfirm } from './ad-changes.ts'
 
 export { fitJobResult, forModel, JOB_KINDS, type JobKind } from '@madison/jobs'
 
@@ -72,6 +74,8 @@ export type MessageBody = {
   messageId: string
   text?: string
   images?: { data: string; mediaType: (typeof MEDIA_TYPES)[number] }[]
+  /** What the web app tells the agent with this message. The person does not see it. */
+  note?: string
   userEmail: string
 }
 
@@ -92,6 +96,7 @@ export const parseMessage = compile<MessageBody>({
         properties: { data: { type: 'string', minLength: 4, maxLength: MAX_IMAGE_BASE64_CHARS }, mediaType: { enum: MEDIA_TYPES } },
       },
     },
+    note: { type: 'string', minLength: 1, maxLength: 10_000 },
     userEmail: EMAIL,
   },
 })
@@ -142,12 +147,56 @@ export const parseStagedDecision = compile<{ decision: 'approve' | 'reject'; use
   properties: { decision: { enum: ['approve', 'reject'] }, userEmail: EMAIL, seen: { type: 'string', maxLength: 100 } },
 })
 
-/** POST /ad-changes/:changeId. `seen`: the `version` of the change that the person saw, for an approve. */
-export const parseAdChangeDecision = compile<{ decision: 'approve' | 'reject'; userEmail?: string; seen?: string }>({
+const JOB_ID = { type: 'string', maxLength: 100, nullable: true } as const
+const CONFIRMS_MAX = 50
+
+/**
+ * POST /ad-changes/:changeId. `seen`: the `version` of the change that the person saw, for an approve. `before`: the confirms that the web app
+ * has as not ended, with the ad account and the time of each one.
+ */
+export const parseAdChangeDecision = compile<{
+  decision: 'approve' | 'reject'
+  userEmail?: string
+  seen?: string
+  before?: EarlierConfirm[]
+}>({
   type: 'object',
   required: ['decision'],
   additionalProperties: false,
-  properties: { decision: { enum: ['approve', 'reject'] }, userEmail: EMAIL, seen: { type: 'string', maxLength: 100 } },
+  properties: {
+    decision: { enum: ['approve', 'reject'] },
+    userEmail: EMAIL,
+    seen: { type: 'string', maxLength: 100 },
+    before: {
+      type: 'array',
+      maxItems: CONFIRMS_MAX,
+      items: {
+        type: 'object',
+        required: ['changeId', 'adAccountId', 'at'],
+        additionalProperties: false,
+        properties: { changeId: ID, jobId: JOB_ID, adAccountId: { type: 'string', maxLength: 300 }, at: { type: 'number' } },
+      },
+    },
+  },
+})
+
+/** POST /ad-change-results: the confirms that had not ended, with the job of each one when it is known. */
+export const parseAdChangeResults = compile<{ confirms: OpenConfirm[] }>({
+  type: 'object',
+  required: ['confirms'],
+  additionalProperties: false,
+  properties: {
+    confirms: {
+      type: 'array',
+      maxItems: CONFIRMS_MAX,
+      items: {
+        type: 'object',
+        required: ['changeId'],
+        additionalProperties: false,
+        properties: { changeId: ID, jobId: JOB_ID },
+      },
+    },
+  },
 })
 
 /** POST /sessions/:id/rewind: the user message the chat goes back to (it and everything after it are removed). */

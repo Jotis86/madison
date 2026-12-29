@@ -8,6 +8,7 @@ import { toast } from '@/components/ui/sonner';
 import { MADISON_QUERY_KEY } from '../paged-list';
 import { deleteSession, listDeletedSessions, listSessions, purgeSession, renameSession, restoreSession } from './chat-api';
 import type { LastTurn } from './chat-state';
+import type { AdTrouble } from './conversation-attention';
 import { readConversationId, writeConversationId } from './conversation-url';
 
 const SESSIONS_KEY = [...MADISON_QUERY_KEY, 'chat', 'sessions'];
@@ -25,6 +26,8 @@ export interface Conversation {
   status: ChatSession['status'];
   lastTurn: LastTurn;
   asks?: boolean;
+  /** An ad change that a person confirmed there failed, or its result is unknown, and nobody dismissed it. */
+  adTrouble?: AdTrouble;
   lastSeq: number;
   routineId: string | null;
   routineName: string | null;
@@ -37,6 +40,7 @@ const toConversation = (session: ChatSession): Conversation => ({
   status: session.status,
   lastTurn: session.lastTurn ?? null,
   asks: session.asks,
+  adTrouble: session.adTrouble,
   lastSeq: session.lastSeq,
   routineId: session.routineId,
   routineName: session.routineName,

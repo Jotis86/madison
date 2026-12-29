@@ -57,3 +57,7 @@ export async function* shortTurn(
   }
   if (refused) yield* run({ prompt, options: options() })
 }
+
+/** The text of a message of the program, such as its own one for a refused login. */
+export const messageText = (m: Extract<SDKMessage, { type: 'assistant' }>): string =>
+  m.message.content.map((block) => (block.type === 'text' ? block.text : '')).join(' ')

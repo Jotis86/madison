@@ -41,12 +41,23 @@ const LEAST_HOURS_BEFORE = { daily: 12, weekly: 6 * 24 };
 
 /**
  * The hour of a daily or weekly sweep of the cloud that is still to come although its hour began: `last`, the start of the one before, is
- * from before it. Null when none waits, and with no sweep before: the ad account can be newer than that hour.
+ * from before it. With none before, `firstGood` says it: the start of the first check of any kind that ended well. An ad account that is newer
+ * than that hour has no message of it. Null when none waits.
+ *
+ * The first daily check of a new ad account can start before its first planned one (services/first-daily.ts), and the planned one still comes.
+ * `last` is that early check when the first good check is less than a day older than the planned one: no planned check could run before it.
  */
-export function waitingSince(kind: 'daily' | 'weekly', { last, now }: { last: Date | null; now: Date }): string | null {
-  if (!cloudMode() || !last) return null;
+export function waitingSince(
+  kind: 'daily' | 'weekly',
+  { last, firstGood, now }: { last: Date | null; firstGood: Date | null; now: Date },
+): string | null {
+  if (!cloudMode() || (!last && !firstGood)) return null;
   const hour = nextRunsNow(new Date(now.getTime() - (MOST_HOURS_LATE + 1) * HOUR_MS))[kind];
   if (!hour || Date.parse(hour) > now.getTime()) return null;
+  const isNew = firstGood !== null && firstGood.getTime() < Date.parse(hour);
+  if (!last) return isNew ? hour : null;
+  const isEarly = kind === 'daily' && isNew && firstGood.getTime() >= Date.parse(hour) - 24 * HOUR_MS && last.getTime() < Date.parse(hour);
+  if (isEarly) return hour;
   return Date.parse(hour) - last.getTime() >= LEAST_HOURS_BEFORE[kind] * HOUR_MS ? hour : null;
 }
 
@@ -58,3 +69,9 @@ export const nextRunsNow = (now: Date): NextRuns =>
   cloudMode()
     ? nextRunsOf(activeCompanyConfig().schedules, now, { hourly: true })
     : nextRunsOf({ timeZone: SCHEDULE_TIME_ZONE, ...SWEEP_CRONS }, now);
+
+/** Self-hosted: the last time before `now` that a daily check was planned. Null: the daily checks are off. */
+export const lastDailyRun = (now: Date): Date | null =>
+  SWEEP_CRONS.daily === null
+    ? null
+    : (new Cron(SWEEP_CRONS.daily, { mode: '5-part', timezone: SCHEDULE_TIME_ZONE }).previousRuns(1, now)[0] ?? null);

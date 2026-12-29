@@ -32,6 +32,7 @@ vi.mock('@madison/core/db', () => ({ getDb: () => ({}) }));
 vi.mock('@madison/core/madison/setup/cloud-keys', () => ({
   closeRightBar: h.closeBar,
   readCloudKeys: async () => ({ canStore: true, zernioLogin: { state: 'none', workspaceName: null, mayWrite: false, connectedBy: null } }),
+  withLastCalls: async (_db: unknown, keys: unknown) => keys,
 }));
 vi.mock('@madison/core/madison', () => ({ tryFailedRulesAgain: h.tryRules }));
 vi.mock('@madison/core/madison/zernio-login/login', async (importOriginal) => {

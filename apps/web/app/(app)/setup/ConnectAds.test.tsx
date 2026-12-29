@@ -15,8 +15,13 @@ vi.mock('next/navigation', () => ({ usePathname: () => h.path, useRouter: () => 
 vi.mock('@/components/ui/sonner', () => ({ toast: h.toast }));
 
 import { ConnectAds } from './ConnectAds';
+import { startedLogin } from './started-login';
 import { NO_LOGIN } from './use-connect-return';
 
+const STEPS = [
+  ['needed', 'Complete the check on facebook.com, then connect again.'],
+  ['maybe', 'If Facebook asks for a check, complete it on facebook.com first. Then connect again.'],
+] as const;
 const id = (letter: string) => letter.repeat(24);
 const ads = (over: Partial<AdsConnection> = {}): AdsConnection => ({
   platform: 'google',
@@ -136,6 +141,31 @@ describe('connect ads: one state for each row, never two equal buttons', () => {
     expect(screen.getByRole('button', { name: 'Connect Google Ads' })).toBeTruthy();
     expect(await menuItems()).toEqual(['Choose ad account', 'Remove']);
   });
+  it.each(STEPS)(
+    'a login that Meta refused says the step, in the set-up and on the Ad accounts page, and to nobody who cannot connect: %s',
+    async (facebookCheck, step) => {
+      const ended = { platform: 'meta', state: 'reconnect', customerId: '123' } as const;
+      answers['GET /ad-accounts'] = () => ({ adAccounts: [] });
+      open({ ...ended, facebookCheck }, false, 'accounts');
+      expect(screen.getByText(step)).toBeTruthy();
+      expect(screen.getByText('Connection ended')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Reconnect Meta Ads' })).toBeTruthy();
+      cleanup();
+      open({ ...ended, facebookCheck });
+      expect(screen.getByText(`Your Meta Ads connection has ended. ${step}`)).toBeTruthy();
+      cleanup();
+      open(ended, false, 'accounts');
+      expect(screen.queryByText(/facebook\.com|has ended/)).toBeNull();
+      cleanup();
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <ConnectAds connection={ads({ ...ended, facebookCheck })} canRemove={false} canChoose={false} from="accounts" />
+        </QueryClientProvider>,
+      );
+      await act(async () => {});
+      expect(screen.queryByText(/facebook\.com/)).toBeNull();
+    },
+  );
   it.each(['reconnect', 'not_found'] as const)(
     '%s, and another connection reaches the ad account: one press switches to it',
     async (state) => {
@@ -330,6 +360,28 @@ describe('connect ads: one state for each row, never two equal buttons', () => {
     expect(screen.getByText('Connecting your account…')).toBeTruthy();
     expect(screen.queryByText('Your Google Ads connection has ended.')).toBeNull();
   });
+  it.each(
+    STEPS.flatMap(([check, step]) => [
+      [check, 'was refused', step, { tone: 'danger', text: 'The new Meta Ads login is not connected.' }] as const,
+      [check, 'had no result', step, { tone: 'info', open: true, text: 'The Meta Ads login was not finished.' }] as const,
+    ]),
+  )('keeps the step over the words about a login that did not work: %s, %s', (facebookCheck, _, step, how) => {
+    const returned = { platform: 'meta', kind: 'problem', retry: 'connect', again: true, ...how } as const;
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ConnectAds
+          connection={ads({ platform: 'meta', state: 'reconnect', customerId: '123', facebookCheck })}
+          canRemove={false}
+          canChoose
+          from="accounts"
+          login={{ ...NO_LOGIN, returned }}
+        />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByText(step)).toBeTruthy();
+    expect(screen.getByText(how.text)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Try again: connect Meta Ads' })).toBeTruthy();
+  });
   it('has no buttons while the Zernio key does not work', () => {
     render(
       <QueryClientProvider client={new QueryClient()}>
@@ -455,13 +507,95 @@ describe('connect ads: the steps', () => {
   });
   it('names the button that connects Zernio again where the set-up shows one', async () => {
     h.path = '/setup';
-    const [text, details] = ['Your login may not do this.', { zernioPage: 'rights' }];
+    const [text, details] = ['Your login may not do this.', { zernioPage: 'rights', reason: 'by_rights' }];
     answers['POST /connect'] = () => Response.json({ error: text, details }, { status: 409 });
     open({ state: 'missing' }, false, 'setup', 'Allow changes');
     await press('Connect Google Ads');
     const problem = within(await screen.findByRole('alert'));
-    expect(await problem.findByText(`${text} Or press “Allow changes” and connect Zernio again with all rights.`)).toBeTruthy();
+    expect(
+      await problem.findByText(`Google Ads is not connected. ${text} Or press “Allow changes” and connect Zernio again with all rights.`),
+    ).toBeTruthy();
     expect(problem.queryByRole('link', { name: 'Connect Zernio' })).toBeNull();
+  });
+  describe('a start that Zernio refused says first what is not connected', () => {
+    const says = async (connection: Parameters<typeof open>[0], details: object | undefined, start: () => Promise<unknown>) => {
+      answers['POST /connect'] = () => Response.json({ error: 'Why.', ...(details ? { details } : {}) }, { status: 409 });
+      open(connection);
+      await start();
+      return (await screen.findByText(/Why\.$/)).textContent;
+    };
+    const byRights = { reason: 'by_rights' };
+
+    it('after a refusal by rights, also for a person who gets no button', async () => {
+      expect(await says({ state: 'missing' }, byRights, () => press('Connect Google Ads'))).toBe('Google Ads is not connected. Why.');
+    });
+    it.each([
+      ['a login that ended', { state: 'reconnect', customerId: '123' }, () => press('Reconnect Google Ads')],
+      ['a login beside one that works', { state: 'connected', customerId: '123' }, () => pressInMenu('Connect another account')],
+      ['a login where Zernio did not say the state', { state: 'unknown', customerId: '123' }, () => pressInMenu('Connect another account')],
+    ] as const)('%s: only the new one is not connected', async (_name, connection, start) => {
+      expect(await says(connection, byRights, start)).toBe('The new Google Ads login is not connected. Why.');
+    });
+    it('and another refusal keeps its own words', async () => {
+      expect(await says({ state: 'missing' }, undefined, () => press('Connect Google Ads'))).toBe('Why.');
+    });
+  });
+  describe('a login of Zernio that may only read', () => {
+    const TO_ALLOW = 'To allow changes, choose “Read and write” for “Ads” and “Accounts and profiles” in Zernio.';
+    const assign = vi.fn();
+    const refused = async (zernioPage: string, path: '/setup' | '/ad-accounts', again?: string) => {
+      vi.stubGlobal('location', { ...window.location, assign });
+      h.path = path;
+      answers['POST /connect'] = () => Response.json({ error: TO_ALLOW, details: { zernioPage, reason: 'by_rights' } }, { status: 409 });
+      open({ state: 'missing' }, false, path === '/setup' ? 'setup' : 'accounts', again);
+      await press('Connect Google Ads');
+      const problem = within(await screen.findByRole('alert'));
+      expect(await problem.findByText(`Google Ads is not connected. ${TO_ALLOW}`)).toBeTruthy();
+      return problem;
+    };
+    const names = (problem: Awaited<ReturnType<typeof refused>>) =>
+      [...problem.queryAllByRole('button'), ...problem.queryAllByRole('link')].map(({ textContent }) => textContent);
+
+    it('hosted, on Ad accounts: "Allow changes" is in the message, and goes to Zernio and back to this page', async () => {
+      const problem = await refused('allow', '/ad-accounts');
+      expect(names(problem)).toEqual(['Allow changes']);
+      answers['POST /api/settings/zernio-login'] = () => ({ url: 'https://zernio.test/oauth/authorize?state=s' });
+      await userEvent.click(problem.getByRole('button', { name: 'Allow changes' }));
+      expect(calls.at(-1)).toEqual({ method: 'POST', path: '/api/settings/zernio-login', body: { from: 'accounts', wish: 'allow' } });
+      await vi.waitFor(() => expect(assign).toHaveBeenCalledExactlyOnceWith('https://zernio.test/oauth/authorize?state=s'));
+    });
+    it('hosted, in the set-up: the button is over the ad accounts, so there is no second one', async () => {
+      const problem = await refused('allow', '/setup', 'Allow changes');
+      expect(names(problem)).toEqual(['Contact support']);
+    });
+    it('hosted, in the set-up, where that button is not there yet: the message has it', async () => {
+      const problem = await refused('allow', '/setup');
+      expect(names(problem)).toEqual(['Allow changes']);
+    });
+    it('hosted, in the set-up, where the button over the ad accounts is "Change": the message has "Allow changes"', async () => {
+      const problem = await refused('allow', '/setup', 'Change');
+      expect(names(problem)).toEqual(['Allow changes']);
+      answers['POST /api/settings/zernio-login'] = () => ({ url: 'https://zernio.test/oauth/authorize?state=s' });
+      await userEvent.click(problem.getByRole('button', { name: 'Allow changes' }));
+      expect(calls.at(-1)).toEqual({ method: 'POST', path: '/api/settings/zernio-login', body: { from: 'setup', wish: 'allow' } });
+    });
+    it('self-hosted, on Ad accounts: the way is Settings', async () => {
+      const problem = await refused('settingsAllow', '/ad-accounts');
+      expect(names(problem)).toEqual(['Open Settings']);
+      expect(problem.getByRole('link').getAttribute('href')).toBe('/settings');
+    });
+    it('self-hosted, in the set-up, where Settings is closed: "Connect again" goes to Zernio and back to the set-up', async () => {
+      const problem = await refused('settingsAllow', '/setup');
+      expect(names(problem)).toEqual(['Connect again']);
+      answers['POST /api/auth/zernio/start'] = () => Response.json({ code: 'not-a-known-code' }, { status: 500 });
+      await userEvent.click(problem.getByRole('button', { name: 'Connect again' }));
+      await vi.waitFor(() => expect(problem.getByRole('alert').textContent).toMatch(/\w/));
+      answers['POST /api/auth/zernio/start'] = () => ({ url: 'https://zernio.test/oauth/authorize?state=s' });
+      await userEvent.click(problem.getByRole('button', { name: 'Connect again' }));
+      expect(calls.at(-1)).toEqual({ method: 'POST', path: '/api/auth/zernio/start', body: { from: 'setup' } });
+      await vi.waitFor(() => expect(assign).toHaveBeenCalledExactlyOnceWith('https://zernio.test/oauth/authorize?state=s'));
+      expect(problem.queryByRole('alert')).toBeNull();
+    });
   });
   it('sends the person to the one page of Zernio that solves it, and the button of the row connects again', async () => {
     const assign = vi.fn();
@@ -626,5 +760,166 @@ describe('connect ads: the steps', () => {
     cleanup();
     open({ state: 'not_found', customerId: '123' });
     expect(await menuItems()).toEqual(['Choose ad account']);
+  });
+});
+
+describe('in the browser inside another app, where Google and Meta refuse their login', () => {
+  const IPHONE =
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/22B83 Instagram 361.0';
+  const ANDROID =
+    'Mozilla/5.0 (Linux; Android 15; Pixel 9; wv) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+  const GOOGLE = 'Open Madison in Safari to connect Google Ads.';
+  const assign = vi.fn();
+  const writeText = vi.fn();
+  const browser = (userAgent: string) => vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(userAgent);
+  const clipboard = (value: object | undefined) => Object.defineProperty(window.navigator, 'clipboard', { configurable: true, value });
+  const says = async () => (await screen.findByRole('alert')).textContent;
+  const started = () => calls.filter(({ path }) => path === '/connect').length;
+  beforeEach(() => {
+    assign.mockReset();
+    writeText.mockReset().mockResolvedValue(undefined);
+    vi.stubGlobal('location', { ...window.location, assign });
+    clipboard({ writeText });
+    browser(IPHONE);
+    answers['POST /connect'] = () => ({ url: 'https://login.example/start', state: 'a'.repeat(32) });
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    clipboard(undefined);
+  });
+
+  it('says nothing before the press; then where to open Madison, with no login started, and the button that was pressed stays', async () => {
+    open({ state: 'missing' });
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Copy link' })).toBeNull();
+    const connect = screen.getByRole('button', { name: 'Connect Google Ads' });
+    connect.focus();
+    await press('Connect Google Ads');
+    expect(await says()).toBe(GOOGLE);
+    expect(document.activeElement).toBe(connect);
+    expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual(['Connect', 'Copy link', 'Try here anyway']);
+    expect(screen.queryByRole('link')).toBeNull();
+    await press('Connect Google Ads');
+    expect(await says()).toBe(GOOGLE);
+    expect(calls).toEqual([]);
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['Reconnect', { state: 'reconnect', customerId: '123' }, () => press('Reconnect Google Ads')],
+    ['Connect another account, the small link', { state: 'not_chosen' }, () => press('Connect another account')],
+    ['Connect another account, in the menu', { state: 'connected', customerId: '123' }, () => pressInMenu('Connect another account')],
+  ] as const)('says it after a press on %s too', async (_name, over, pressIt) => {
+    open(over);
+    await pressIt();
+    expect(await says()).toBe(GOOGLE);
+    expect(started()).toBe(0);
+    await press('Try here anyway');
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledExactlyOnceWith('https://login.example/start'));
+  });
+
+  it('takes the place of a login that was not finished, after a press on Try again', async () => {
+    const clear = vi.fn();
+    const returned = { platform: 'google', kind: 'problem', tone: 'info', text: 'The login was not finished.', retry: 'login' } as const;
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ConnectAds connection={ads()} canRemove={false} canChoose from="setup" login={{ ...NO_LOGIN, returned, clear } as never} />
+      </QueryClientProvider>,
+    );
+    await press('Try again: connect Google Ads');
+    expect(await says()).toBe(GOOGLE);
+    expect(clear).toHaveBeenCalledOnce();
+    expect(screen.queryByText('The login was not finished.')).toBeNull();
+    expect(started()).toBe(0);
+  });
+
+  it.each([
+    ['setup', '/setup?step=connect'],
+    ['accounts', '/ad-accounts'],
+  ] as const)('copies the address of the row, and nothing of the query of now: %s', async (from, page) => {
+    window.history.replaceState(null, '', '/any?connect=abc&zernio=stored#part');
+    vi.stubGlobal('location', { ...window.location, assign });
+    open({ state: 'missing' }, false, from);
+    await press('Connect Google Ads');
+    await press('Copy link');
+    expect(await screen.findByRole('button', { name: 'Link copied' })).toBeTruthy();
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(`${window.location.origin}${page}`);
+    expect(screen.queryByText(/^https?:/)).toBeNull();
+    window.history.replaceState(null, '', '/');
+  });
+
+  it.each([
+    ['refuses the copy', { writeText: () => Promise.reject(new Error('no')) }],
+    ['has no clipboard', undefined],
+  ])('shows the address where the browser %s, and does not say that it is copied', async (_name, value) => {
+    clipboard(value);
+    open({ state: 'missing' }, false, 'accounts');
+    await press('Connect Google Ads');
+    await press('Copy link');
+    const address = await screen.findByText(`${window.location.origin}/ad-accounts`);
+    expect(address.closest('[role=status]')).toBeTruthy();
+    expect(address.className).toContain('select-all');
+    expect(screen.queryByText('Link copied')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Copy link' })).toBeTruthy();
+  });
+
+  it('starts the login as always with Try here anyway; when that start fails, the row says why', async () => {
+    answers['POST /connect'] = () => Response.json({ error: 'Ads add-on required' }, { status: 409 });
+    open({ platform: 'meta', state: 'missing' });
+    browser(ANDROID);
+    await press('Connect Meta Ads');
+    expect(await says()).toBe('Open Madison in Chrome to connect Meta Ads.');
+    await press('Try here anyway');
+    await vi.waitFor(async () => expect(await says()).toContain('Ads add-on required'));
+    expect(screen.queryByRole('button', { name: 'Copy link' })).toBeNull();
+    expect(calls).toEqual([{ method: 'POST', path: '/connect', body: { platform: 'meta', from: 'setup' } }]);
+    // The person chose this browser already: Try again is the same login, and does not send them to another one.
+    answers['POST /connect'] = () => ({ url: 'https://login.example/start', state: 'a'.repeat(32) });
+    await press('Try again: connect Meta Ads');
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledExactlyOnceWith('https://login.example/start'));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('tries the login here again too when its page did not open', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    open({ state: 'missing' });
+    await press('Connect Google Ads');
+    await press('Try here anyway');
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    await act(() => vi.advanceTimersByTimeAsync(31_000));
+    expect(await says()).toContain('The Google Ads login did not open. Try again.');
+    await press('Try again: connect Google Ads');
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledTimes(2));
+    expect(started()).toBe(2);
+  });
+
+  it('a Reconnect stays one with Try here anyway: nothing is to choose after it', async () => {
+    open({ state: 'reconnect', customerId: '123' });
+    await press('Reconnect Google Ads');
+    await press('Try here anyway');
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledOnce());
+    expect(startedLogin()).toMatchObject({ platform: 'google', again: true });
+    cleanup();
+    // Another account is no Reconnect.
+    open({ state: 'connected', customerId: '123' });
+    await pressInMenu('Connect another account');
+    await press('Try here anyway');
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledTimes(2));
+    expect(startedLogin()).toMatchObject({ platform: 'google', again: false });
+  });
+
+  it('is over once the platform is connected in the other browser', async () => {
+    const client = new QueryClient();
+    const row = (over: Partial<AdsConnection>) => (
+      <QueryClientProvider client={client}>
+        <ConnectAds connection={ads(over)} canRemove={false} canChoose from="setup" />
+      </QueryClientProvider>
+    );
+    const { rerender } = render(row({ state: 'missing' }));
+    await press('Connect Google Ads');
+    expect(await says()).toBe(GOOGLE);
+    rerender(row({ state: 'not_chosen' }));
+    await vi.waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+    expect(screen.queryByRole('button', { name: 'Copy link' })).toBeNull();
   });
 });

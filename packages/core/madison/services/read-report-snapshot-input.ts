@@ -7,10 +7,22 @@ import { listNotes } from '../repositories/campaign-notes.repository';
 import { countFeedItemFeedback, findLatestFeedItem } from '../repositories/feed-items.repository';
 import { listLiveProblems } from '../repositories/findings.repository';
 import { listScorecardsForDate } from '../repositories/scorecards.repository';
-import { findMissingDays, findSweep } from '../repositories/sweeps.repository';
+import { findLastDailyReads, findSweep } from '../repositories/sweeps.repository';
 import { shiftDate } from '../schedule';
+import type { MadisonPlatform } from '../config';
 import type { MadisonWatchlistEntry } from '../../db/schema/madison-feed-items';
-import type { MissingDays, ReviewedChangeOrigin, FindingRow, FeedbackStats, ReportCampaignRow, ReportFigures } from '../types';
+import type {
+  CheckKey,
+  MissingDays,
+  ReviewedChangeOrigin,
+  FindingRow,
+  RuleSkipReason,
+  SweepRow,
+  FeedbackStats,
+  ReportCampaignRow,
+  ReportFigures,
+} from '../types';
+import { canNumbersGrow } from './ad-numbers';
 import { findAccountJob } from './job-account';
 import {
   daysAgo,
@@ -45,8 +57,14 @@ export interface ReportSnapshotInput {
   date: string;
   account: JobAccount;
   figures: ReportFigures | null;
+  /** Madison read that whole week, and no campaign ran in it. False with no figures: she has no numbers of it. */
+  nothingRan: boolean;
   /** The days before that week that the ad platform did not send; null when all were read. */
   missingDays: MissingDays | null;
+  /** The alerts of a daily check that were not judged yet, because they are new. Empty in a weekly report. */
+  notJudgedYet: CheckKey[];
+  /** A Google ad account in its first hours: Zernio can still read it, so numbers and days can be missing. */
+  numbersMayGrow: boolean;
   /** The campaigns that delivered in that week, biggest spender first. */
   campaigns: ReportCampaignRow[];
   /** The most urgent live problems; the rest are in `signalCounts` and one query away. */
@@ -65,6 +83,24 @@ const isImportantChange = (change: Change) =>
   change.movesSpend ||
   (change.resourceType !== null && IMPORTANT_RESOURCES.has(change.resourceType)) ||
   (change.resourceType === 'CAMPAIGN' && change.operation !== 'UPDATE');
+
+/** Whether that daily check read the week ending on `date` of every campaign, so that a campaign with no numbers did not run. */
+const readWholeWeek = (
+  sweep: Pick<SweepRow, 'summary' | 'report'> | null,
+  { platform, date }: { platform: MadisonPlatform; date: string },
+) => {
+  const { 'campaign-economics': economics, 'impression-share-week': shares } = sweep?.summary?.sources ?? {};
+  const isOfWeek = sweep?.report?.kind === 'daily' && sweep.report.date === date;
+  // The scorecards of Google wait for both.
+  const isWhole = economics?.status === 'ok' && economics.leftOut === 0 && !economics.unseen;
+  return isOfWeek && isWhole && (platform === 'meta' || shares?.status === 'ok');
+};
+
+/** A new alert has its first run soon. A read that failed is something else. */
+const notJudgedYetOf = (sweep: Pick<SweepRow, 'summary'> | null): CheckKey[] =>
+  (Object.entries(sweep?.summary?.skipReasons ?? {}) as Array<[CheckKey, RuleSkipReason]>).flatMap(([check, reason]) =>
+    reason === 'first-run' ? [check] : [],
+  );
 
 function countSignals(rows: FindingRow[]): SignalCount[] {
   const counts = new Map<string, SignalCount>();
@@ -103,7 +139,7 @@ export async function readReportSnapshotInput({
   const { workspaceId } = job;
   const scoredDate = kind === 'daily' ? shiftDate(date, -account.conversionLagDays) : date;
   const since = daysAgo(now, kind === 'daily' ? DAILY_CHANGES_DAYS : WEEKLY_CHANGES_DAYS);
-  const [scorecards, live, previous, notes, feedbackStats, staff, platform, missingDays] = await Promise.all([
+  const [scorecards, live, previous, notes, feedbackStats, staff, platform, dailySweep, canGrow] = await Promise.all([
     listScorecardsForDate(db, { workspaceId, customerId, date: scoredDate }),
     listLiveProblems(db, { workspaceId, customerId }),
     findLatestFeedItem(db, { workspaceId, customerId, kind: kind === 'daily' ? 'brief' : 'weekly' }),
@@ -112,10 +148,11 @@ export async function readReportSnapshotInput({
     readChanges(db, { workspaceId, customerId, origin: 'staff', since, limit: CHANGES_READ_PER_ORIGIN }),
     readChanges(db, { workspaceId, customerId, origin: 'platform', since, limit: CHANGES_READ_PER_ORIGIN }),
     kind === 'weekly'
-      ? findMissingDays(db, { workspaceId, customerId })
+      ? findLastDailyReads(db, { workspaceId, customerId })
       : job.sweepId
-        ? findSweep(db, { workspaceId, sweepId: job.sweepId, customerId }).then(missingDaysOf)
+        ? findSweep(db, { workspaceId, sweepId: job.sweepId, customerId })
         : null,
+    canNumbersGrow(db, { workspaceId, customerId, platform: account.platform, now }),
   ]);
   const problems = live.filter((row) => isTriageProblem(row, account)).sort(compareProblems);
   const shown = problems.slice(0, PROBLEMS_SHOWN);
@@ -126,12 +163,16 @@ export async function readReportSnapshotInput({
     rows: shown,
     whyOf: () => null,
   });
+  const figures = sumFigures({ rows: scorecards, to: scoredDate });
   return {
     kind,
     date: scoredDate,
     account: jobAccount(now, account),
-    figures: sumFigures({ rows: scorecards, to: scoredDate }),
-    missingDays,
+    figures,
+    nothingRan: !figures && !canGrow && readWholeWeek(dailySweep, { platform: account.platform, date: scoredDate }),
+    missingDays: missingDaysOf(dailySweep),
+    notJudgedYet: kind === 'daily' ? notJudgedYetOf(dailySweep) : [],
+    numbersMayGrow: canGrow,
     campaigns: scorecards
       .map(toReportCampaignRow)
       .sort((a, b) => b.spend - a.spend)

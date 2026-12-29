@@ -132,6 +132,23 @@ describe('POST /api/brain/import', () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
+  it('takes the token of a Merge that removes the example product, for a Merge only', async () => {
+    const token = 'e'.repeat(64);
+    const removed = ['knowledge/products/example-product.md'];
+    const withExample = () => Response.json(plan({ example: { removed, changed: [], token } }));
+    fetchMock.mockResolvedValueOnce(withExample());
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ ok: true, result: { commit: 'c'.repeat(40), added: 1, changed: 0, removed: 1, settingsChanged: false } }),
+    );
+    expect((await post(`mode=merge&token=${token}`)).status).toBe(200);
+    expect(fetchMock.mock.calls[1]![0]).toBe(`https://madison-agent.test/company/brain/import?mode=merge&token=${token}`);
+    fetchMock.mockResolvedValueOnce(withExample());
+    expect((await post(`mode=replace&token=${token}`)).status).toBe(409);
+    fetchMock.mockResolvedValueOnce(Response.json(plan()));
+    expect((await post(`mode=merge&token=${token}`)).status).toBe(409);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
   it('undoes an import with no zip: the commit goes to madison-agentd, which checks it is still the last one', async () => {
     fetchMock.mockResolvedValueOnce(Response.json({ ok: true, result: { commit: 'd'.repeat(40), settingsChanged: false } }));
     const done = await post(`mode=undo&commit=${'c'.repeat(40)}`, null);

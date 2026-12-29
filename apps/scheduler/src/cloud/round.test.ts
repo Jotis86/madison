@@ -44,6 +44,10 @@ const world = {
   /** How long the check of an ad account takes; the others take `CHECK_MS`, some seconds more or less. */
   takes: {} as Record<string, number>,
   fails: new Set<string>(),
+  /** A time for each kind, in place of the ones above. */
+  timeOf: null as ((kind: string, customerId: string) => number) | null,
+  /** What the end of a good first hourly check puts on the queue. */
+  afterFirst: null as ((account: { workspaceId: string; customerId: string; now: Date }) => SweepMessage | null) | null,
 };
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -64,6 +68,11 @@ const deps = {
     client: {},
   }),
   limiter: { check: vi.fn(), startSweep: async () => ({ allowed: true as const }) },
+  startFirstDaily: async (_db: unknown, account: { workspaceId: string; customerId: string; now: Date }) => {
+    const message = world.afterFirst?.(account);
+    if (message) send(message);
+    return Boolean(message);
+  },
 } as unknown as Parameters<typeof consumeSweeps>[1];
 
 /** One consumer of the queue: it takes the message that waits longest, runs it, and takes the next one. */
@@ -139,6 +148,8 @@ beforeEach(() => {
     mostAtOnce: 0,
     mostOfOne: new Map(),
     takes: {},
+    timeOf: null,
+    afterFirst: null,
   });
   world.fails = new Set();
   h.ended.mockImplementation(
@@ -167,7 +178,8 @@ beforeEach(() => {
       const ofOne = [...world.open.keys()].filter((id) => workspaceId === 'big' && Number(id.slice(1)) >= 490).length;
       world.mostOfOne.set(workspaceId, Math.max(world.mostOfOne.get(workspaceId) ?? 0, ofOne));
       await wait(
-        world.takes[customerId] ??
+        world.timeOf?.(kind, customerId) ??
+          world.takes[customerId] ??
           (kind === 'hourly' ? CHECK_MS : DAILY_CHECK_MS) + (Number(customerId.slice(1)) % 7) * SECOND - 3 * SECOND,
       );
       run.end = Date.now();
@@ -351,6 +363,90 @@ describe('the hourly round of 500 ad accounts', () => {
         const last = Math.max(...hourly.filter((run) => !slow || run.account !== account(7)).map(({ start }) => start - from));
         expect(last).toBeLessThanOrEqual(planned + MINUTE);
       }
+    },
+  );
+});
+
+describe('the first daily checks of new ad accounts beside the round', () => {
+  const HOURS = 3;
+  const OLD = 200;
+  const PEOPLE = 10;
+  type Mode = 'none' | 'early, no guard' | 'early';
+
+  /** The hourly round of 200 ad accounts, three hours long. In a quarter of an hour ten people with two ad accounts each end the set-up. */
+  async function play({ mode, from, slow }: { mode: Mode; from: number; slow: boolean }) {
+    const isNew = (customerId: string) => Number(customerId.slice(1)) >= 900;
+    world.timeOf = (kind, customerId) =>
+      kind === 'hourly' ? 20 * SECOND : slow && customerId === account(904) ? 10 * MINUTE : 90 * SECOND;
+    const ordered = new Set<string>();
+    if (mode !== 'none')
+      world.afterFirst = ({ workspaceId, customerId, now }) => {
+        if (!isNew(customerId) || ordered.has(customerId)) return null;
+        ordered.add(customerId);
+        const hour = new Date(Math.floor(now.getTime() / HOUR) * HOUR).toISOString();
+        return { v: 1, workspaceId, customerId, hour, kinds: ['daily'], ...(mode === 'early' && { early: true as const }) };
+      };
+    const all = Array.from({ length: OLD }, (_, index): CloudWorkspace => ({
+      id: `w${index}`,
+      schedules: { timeZone: 'UTC', hourly: '7 * * * *', daily: '20 6 * * *', weekly: null },
+      accounts: [{ customerId: account(index), enabled: true, timeZone: 'UTC', lastCheckAt: new Date(START - HOUR + index) }],
+    }));
+    const done = consumers(START + (HOURS + 1) * HOUR);
+    const asked = new Map<string, number>();
+    const presses = Array.from({ length: PEOPLE }, async (_, person) => {
+      await wait(from + person * 90 * SECOND);
+      for (const customerId of [account(900 + 2 * person), account(901 + 2 * person)]) {
+        asked.set(customerId, Date.now());
+        send({ ...order(customerId), workspaceId: `p${person}`, hour: new Date(Math.floor(Date.now() / HOUR) * HOUR).toISOString() });
+      }
+    });
+    for (let hour = 0; hour < HOURS; hour += 1) {
+      await cron(all);
+      await vi.advanceTimersByTimeAsync(HOUR);
+    }
+    await vi.advanceTimersByTimeAsync(HOUR + MINUTE);
+    await Promise.all([done, ...presses]);
+    const runs = (kind: string, isOf: (customerId: string) => boolean) =>
+      world.runs.filter((run) => run.kind === kind && isOf(run.account) && run.status !== 'skipped');
+    const rounds = Array.from({ length: HOURS }, (_, hour) => {
+      const start = START + hour * HOUR;
+      const ends = runs('hourly', (id) => !isNew(id)).filter((run) => run.start >= start && run.start < start + HOUR);
+      expect(ends).toHaveLength(OLD);
+      return (Math.max(...ends.map(({ end }) => end)) - start) / MINUTE;
+    });
+    const firsts = [...asked].map(([customerId, at]) => runs('hourly', (id) => id === customerId)[0]!.start - at);
+    const daily = runs('daily', isNew);
+    const reports = daily.map((run) => (run.end - asked.get(run.account)!) / MINUTE);
+    expect(new Set(daily.map((run) => run.account)).size).toBe(daily.length);
+    expect(world.waiting).toEqual([]);
+    return {
+      roundEnd: Math.round(Math.max(...rounds) * 10) / 10,
+      firstWait: Math.round(Math.max(...firsts) / SECOND),
+      daily: daily.length,
+      lastReport: Math.round(Math.max(0, ...reports)),
+    };
+  }
+
+  it.each([0, 5, 15, 50].flatMap((from) => [false, true].map((slow) => [from, slow] as const)))(
+    'leaves the round and the first hourly checks their time, with set-ups that end from minute %i on (one daily check of ten minutes: %s)',
+    async (from, slow) => {
+      const results = {} as Record<Mode, Awaited<ReturnType<typeof play>>>;
+      for (const mode of ['none', 'early, no guard', 'early'] as const) {
+        Object.assign(world, { runs: [], open: new Map(), waiting: [], acked: [], sent: 0, busy: 0 });
+        vi.setSystemTime(START);
+        results[mode] = await play({ mode, from: from * MINUTE, slow });
+      }
+      const { none, early } = results;
+      expect(none).toMatchObject({ roundEnd: 33.5, firstWait: 10, daily: 0 });
+      // Each new ad account has its daily check, once, within the hour.
+      expect(early.daily).toBe(2 * PEOPLE);
+      expect(early.lastReport).toBeLessThanOrEqual(45);
+      expect(early.roundEnd - none.roundEnd).toBeLessThanOrEqual(0.5);
+      expect(early.firstWait).toBeLessThanOrEqual(70);
+      // Without the mark on the message the new people of a full quarter of an hour wait for minutes, and the round is late.
+      const free = results['early, no guard'];
+      expect(free.firstWait).toBeGreaterThan(early.firstWait);
+      if (from < 15) expect([free.firstWait > 270, free.roundEnd - none.roundEnd > 0.5]).toEqual([true, true]);
     },
   );
 });

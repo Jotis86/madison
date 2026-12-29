@@ -93,6 +93,6 @@ export const fetchCampaignEconomics: Source<'campaign-economics'> = {
     }
     // Results that are still on their way are no failure, but they do not make up for the ones that failed.
     if (read === 0 && failures.length > 0) throw new NoResultsError(failures);
-    return { daily };
+    return { daily, leftOut: inventory.length - read };
   },
 };

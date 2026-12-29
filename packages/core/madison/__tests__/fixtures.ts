@@ -48,7 +48,7 @@ export function liveFinding(overrides: Partial<LiveFinding> = {}): LiveFinding {
 }
 
 export function economics(daily: CampaignDayEconomics[]): CampaignEconomics {
-  return { daily };
+  return { daily, leftOut: 0 };
 }
 
 export function impressionShareWeek(overrides: Partial<ImpressionShareWeekRow> = {}): ImpressionShareWeekRow {

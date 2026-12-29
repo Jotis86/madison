@@ -10,8 +10,9 @@ import { withMadisonRequest } from '@madison/core/madison/workspaces';
 
 import { requireStaffApi } from '@/libs/auth';
 import { isCloudMode } from '@/libs/auth/cloud-staff';
+import { cameThroughProxy } from '@/libs/auth/local-request';
 import { opensDuringSetup } from '@/libs/setup/open-during-setup';
-import { hasSetup } from '@/libs/setup/self-hosted';
+import { hasSetup, isSelfHosted } from '@/libs/setup/self-hosted';
 import { setupFirst, waitsForSetup } from '@/libs/setup/setup-gate';
 
 import { BODY_LIMITS, readBytes, refuseManyValues } from './body';
@@ -43,11 +44,25 @@ export function withApiErrors<Args extends unknown[]>(label: string, handler: Ha
 /**
  * `withApiErrors` for the callbacks of the agent service and of setup (api/internal): a program calls them, with a bearer secret, and no
  * page does. So each checks its secret (`requireBearerSecret`) and none looks at a page. In the cloud they do not answer (404, or 401): a
- * cloud agent has a path of its own, which opens the workspace of its job. The walk in app/api/__tests__/own-page.test.ts names each one that changes something.
+ * cloud agent has a path of its own, which opens the workspace of its job. In somebody's own install the callers are on the same computer, so
+ * there a request that came through a proxy gets a 403, before its secret is looked at. Not a 404: for the agent service that
+ * says that the app does not know the chat, and it drops the events that wait (apps/server/src/callback.ts). The walk in app/api/__tests__/own-page.test.ts names each one that changes something.
  */
 export function withServiceErrors<Args extends unknown[]>(label: string, handler: Handler<Args>): Handler<Args> {
-  return withErrors(label, inWorkspaceOfCaller(handler));
+  return withErrors(label, notThroughProxy(inWorkspaceOfCaller(handler)));
 }
+
+const notThroughProxy =
+  <Args extends unknown[]>(handler: Handler<Args>): Handler<Args> =>
+  async (...args) => {
+    if (args.length > 0 && isSelfHosted() && cameThroughProxy((args[0] as Request).headers))
+      throw new ApiError({
+        code: ErrorCodes.INSUFFICIENT_PERMISSIONS,
+        status: 403,
+        message: 'This address of Madison answers no request that came through a proxy',
+      });
+    return handler(...args);
+  };
 
 const afterSetup =
   <Args extends unknown[]>(label: string, handler: Handler<Args>): Handler<Args> =>

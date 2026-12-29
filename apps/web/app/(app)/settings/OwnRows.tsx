@@ -18,7 +18,7 @@ import { ConnectionRow } from '../setup/ConnectionRow';
 import { claudeText, codexText, describeKey, type StateText } from '../setup/connection-text';
 import { useZernioKeyChange, ZernioKeyForm } from '../setup/ZernioKey';
 import { ProviderTile, useOpenFocus } from './CloudKeyRow';
-import { KEY_TEXT } from './connection-states';
+import { KEY_TEXT, LAST_CALL_TEXT } from './connection-states';
 import { Problem } from './Problem';
 
 /**
@@ -49,10 +49,11 @@ const NOT_KNOWN: StateText = { label: 'Not known', variant: 'neutral', help: nul
 export const runsOnKey = (login: SetupAnswer['claude']) => login?.kind === 'api_key' && login.loginSource !== null;
 
 /** The state of Claude's login. An API key is no login: it is only saved, and nobody checked that it works now. */
-function ownClaudeText(setup: Pick<SetupAnswer, 'claude' | 'agentDown' | 'model'>): StateText {
+function ownClaudeText(setup: Pick<SetupAnswer, 'claude' | 'agentDown' | 'model'>, lastCall: ModelStatus['lastCall'][Runtime]): StateText {
   const text = claudeText(setup);
   if (!runsOnKey(setup.claude)) return text;
-  if (text.variant === 'warning') return { ...text, label: 'Key refused' };
+  if (lastCall) return LAST_CALL_TEXT[lastCall];
+  if (text.variant === 'warning') return LAST_CALL_TEXT.refused;
   if (text.variant !== 'success') return text;
   return { ...text, label: setup.claude?.loginSource === 'settings' ? 'Set in .env' : 'Key saved' };
 }
@@ -60,6 +61,8 @@ function ownClaudeText(setup: Pick<SetupAnswer, 'claude' | 'agentDown' | 'model'
 const SAVED: StateText = { label: 'Key saved', variant: 'success', help: null };
 const NOT_TAKEN: StateText = { label: 'Not in use', variant: 'warning', help: "Madison's agent does not have this key yet." };
 const IN_ENV: StateText = { label: 'Set in .env', variant: 'success', help: null };
+/** Where a refused key is that no button of the page can change. */
+const KEY_IN_ENV = 'OPENAI_API_KEY in .env';
 type Login = { title: string; text: StateText };
 
 const CODEX_TITLES: Record<CodexUses, string> = {
@@ -88,7 +91,10 @@ function otherLogin(
     if (source === 'unreadable') return { ...KEY_TEXT.unreadable, help: null };
     return silent ? NOT_KNOWN : KEY_TEXT.none;
   };
-  if (provider === 'gemini') return { title: 'Gemini API key', text: keyText('gemini', Boolean(status.agent?.keysInSettings.gemini)) };
+  const sign = status.lastCall[provider];
+  const lastCall = sign && LAST_CALL_TEXT[sign];
+  if (provider === 'gemini')
+    return { title: 'Gemini API key', text: lastCall ?? keyText('gemini', Boolean(status.agent?.keysInSettings.gemini)) };
   const { uses, envKey, keyRefused, loginKeyRefused, endpointKeyless } = codexLoginOf(status);
   const title = CODEX_TITLES[uses];
   const wrong = (refused: 'key' | 'login' | 'login_key' | null): Login => {
@@ -103,13 +109,15 @@ function otherLogin(
     return {
       title,
       text: {
-        label,
-        variant,
-        help: fields || (refused === 'key' && envKey) ? (line?.replaceAll('in the panel above', 'below') ?? null) : null,
+        // Of a key only its last call is known: a refusal can pass by itself.
+        ...(refused === 'key' || refused === 'login_key' ? LAST_CALL_TEXT.refused : { label, variant }),
+        help: refused === 'key' ? (envKey ? KEY_IN_ENV : null) : fields ? (line?.replaceAll('in the panel above', 'below') ?? null) : null,
       },
     };
   };
-  if (keyRefused) return wrong('key');
+  // What ended last counts: an account with no credit left took the key.
+  if (sign === 'credit') return { title, text: LAST_CALL_TEXT.credit };
+  if (keyRefused || sign) return wrong('key');
   switch (uses) {
     case 'chatgpt':
       if (status.codexLogin === 'refused') return wrong('login');
@@ -230,7 +238,7 @@ export function OwnModel({
         icon={<ProviderTile provider="claude" />}
         title={claudeOnKey ? 'Anthropic API key' : 'Claude login'}
         label="Claude login"
-        text={setup.agentDown ? NOT_KNOWN : ownClaudeText(setup)}
+        text={setup.agentDown ? NOT_KNOWN : ownClaudeText(setup, status?.lastCall.claude)}
       >
         {children}
       </ConnectionRow>

@@ -1,10 +1,16 @@
 import type { AdsConnection, SetupStatus, ZernioKeyStatus, ZernioState } from '@madison/core/madison';
+import type { MadisonPlatform } from '@madison/core/madison/config';
 import { CONNECTION_GONE } from '@madison/core/madison/feed/account-message';
 import { ZERNIO_FOR_ALERTS } from '@madison/core/madison/setup/cloud-keys-contract';
+import type { FacebookCheck } from '@madison/core/madison/setup/contract';
 
 import type { PillVariant } from '@/components/ui/status-pill';
 
 import { MADISON_PLATFORM_LABELS } from '../platform';
+
+/** What is not connected after a login that failed. `isNew`: the platform has a login already, and only the new one is not. */
+export const loginName = (platform: MadisonPlatform, isNew: boolean): string =>
+  isNew ? `The new ${MADISON_PLATFORM_LABELS[platform]} login` : MADISON_PLATFORM_LABELS[platform];
 
 export interface StateText {
   label: string;
@@ -99,6 +105,17 @@ export const OLD_CONNECTION: StateText = {
   label: 'Old connection',
   variant: 'warning',
   help: 'Madison still uses a connection that has ended. Another one in Zernio reaches this ad account.',
+};
+
+/** What an owner does first when Meta refused the login: after the check alone, the next look of Madison ends the notice too. */
+export const FACEBOOK_CHECK: Record<FacebookCheck, string> = {
+  needed: 'Complete the check on facebook.com, then connect again.',
+  maybe: 'If Facebook asks for a check, complete it on facebook.com first. Then connect again.',
+};
+/** The same for a member, after "Ask <owner> to". */
+export const ASK_FACEBOOK_CHECK: Record<FacebookCheck, string> = {
+  needed: 'complete the check on facebook.com, then connect it again',
+  maybe: 'complete any check on facebook.com, then connect it again',
 };
 
 export function adsText({ platform, state, issues }: Pick<AdsConnection, 'platform' | 'state' | 'issues'>): StateText {

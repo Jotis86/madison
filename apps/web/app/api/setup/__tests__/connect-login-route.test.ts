@@ -134,6 +134,21 @@ describe('GET /api/setup/connect', () => {
     expect((await GET(new Request(`${SITE}/api/setup/connect`, { headers: { host: '127.0.0.1:3000' } }))).status).toBe(400);
     expect(h.readAdsLogin).not.toHaveBeenCalled();
   });
+  it('knows the login for 3 hours after its start, as Zernio does, and not after that', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { state } = await (await POST(post({ platform: 'meta' }))).json();
+      h.readAdsLogin.mockResolvedValue({ status: 'connected', message: null });
+      vi.setSystemTime(Date.now() + 3 * 3600_000 - 1);
+      expect((await GET(read(state))).status).toBe(200);
+      h.readAdsLogin.mockClear();
+      vi.setSystemTime(Date.now() + 1);
+      expect((await GET(read(state))).status).toBe(404);
+      expect(h.readAdsLogin).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it('is for the logged-in owner of a self-hosted install only', async () => {
     const { state } = await (await POST(post({ platform: 'google' }))).json();
     h.requireStaffApi.mockRejectedValue(new ApiError({ code: ErrorCodes.MISSING_CREDENTIALS, status: 401, message: 'Log in first' }));

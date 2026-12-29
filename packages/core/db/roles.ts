@@ -82,6 +82,8 @@ const MEMBERSHIP_FUNCTIONS = 'public.madison_memberships_of(text), public.madiso
 const WAITING_INVITES = 'public.madison_invites_of_person(text)';
 /** The function of migration 0024 that says whether staff stopped the whole service (limits/service-stop.ts). */
 const SERVICE_STOPPED = 'public.madison_service_stopped()';
+/** The function of migration 0025 that gives the workspaces with something for the daily purge: for the scheduler's login alone. */
+const DUE_DELETES = 'public.madison_workspaces_with_due_deletes(timestamp)';
 
 /**
  * A hosted Madison with many workspaces (MADISON_MODE=cloud in the env file): the group role `madison_tenant`, and each
@@ -103,6 +105,11 @@ export function tenantStatements(roles: readonly MadisonRole[]): string[] {
     ...(held.includes('madison_web')
       ? [
           `DO $$ BEGIN IF to_regprocedure('${WAITING_INVITES}') IS NOT NULL THEN GRANT EXECUTE ON FUNCTION ${WAITING_INVITES} TO madison_web; END IF; END $$`,
+        ]
+      : []),
+    ...(held.includes('madison_scheduler')
+      ? [
+          `DO $$ BEGIN IF to_regprocedure('${DUE_DELETES}') IS NOT NULL THEN GRANT EXECUTE ON FUNCTION ${DUE_DELETES} TO madison_scheduler; END IF; END $$`,
         ]
       : []),
   ];

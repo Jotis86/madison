@@ -27,11 +27,17 @@ test('Codex gets the schema file as --output-schema and the job note as develope
   const run = cliRun({ ...base, provider: 'codex', resultSchema: SCHEMA });
   const file = run.argv[run.argv.indexOf('--output-schema') + 1]!;
   assert.deepEqual(run.files, [{ path: file, content: JSON.stringify(SCHEMA) }]);
-  assert.ok(run.argv.includes(`developer_instructions=${JSON.stringify(CODEX_JOB_NOTE)}`));
+  assert.ok(run.argv.some((arg) => arg.startsWith(`developer_instructions=${JSON.stringify(CODEX_JOB_NOTE).slice(0, -1)}`)));
   // The flags come before the prompt's `-`.
   assert.ok(run.argv.indexOf('--output-schema') < run.argv.indexOf('-'));
   const chat = cliRun({ ...base, provider: 'codex' });
   assert.ok(!chat.argv.includes('--output-schema') && chat.files.length === 0, 'a chat has no schema');
+  // The newer models see only the tools of the servers that this setting names.
+  const direct = ({ argv }: { argv: string[] }) => argv.find((arg) => arg.includes('direct_only_tool_namespaces'));
+  assert.match(direct(run)!, /\["functions","mcp__zernio"\]$/);
+  assert.match(direct(cliRun({ ...base, provider: 'codex', tools: true }))!, /\["functions","mcp__zernio","mcp__madison"\]$/);
+  for (const { argv } of [run, chat])
+    assert.ok(argv.some((arg) => arg.startsWith('developer_instructions=') && arg.includes('never use it')));
   assert.deepEqual(jobAnswer('codex', { structured: undefined, texts: ['thinking', '{"said":"x"}'] }), { said: 'x' });
   assert.equal(jobAnswer('codex', { structured: undefined, texts: ['not json'] }), null);
   assert.equal(jobAnswer('codex', { structured: undefined, texts: [] }), null);
@@ -68,6 +74,8 @@ test("Gemini's settings keep it from reading its working folder, as madison-agen
     loadMemoryFromIncludeDirectories: false,
   });
   assert.ok(settings.mcpServers.zernio.httpUrl);
+  // Google can begin its answer after more than the CLI's own minute; the model stays the one of the run (`--model`).
+  assert.deepEqual(settings.model, { requestTimeoutMs: 300_000 });
   // Written before each run with no variable: what another chat left in the saved HOME sets nothing here.
   assert.match(run.files.find((f) => f.path.endsWith('/.gemini/.env'))!.content, /^#[^\n]*\n$/);
 });

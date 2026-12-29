@@ -114,6 +114,9 @@ that is stopped halfway leaves an undo that puts the removed files back. The und
 - A path is at most 800 bytes in UTF-8, so that its longest R2 key (the undo copy) stays under R2's 1,024 bytes. A new file is at most 32 levels deep, its folders and its name; one that is deeper already can still be read, changed, deleted and exported, but an import refuses a zip that has it.
 - A publish is all or nothing for errors that the store sees: it puts back what it wrote. A Worker that is stopped while it writes
   (a deploy, a crash) can leave a change half written, with no history entry. The lock is then taken over after 10 minutes.
+- A Merge that brings a product file also removes Madison's example product, only while its text is one that Madison shipped, and only
+  when the preview said so (`example`, with a token of its own; `apps/server/src/example-product.ts`). It stays when the index of the
+  products in the zip names it or is not UTF-8 text. An import in parts never does.
 - In the cloud, any member of the workspace can import with Merge. Replace, which removes the files that the zip does not have, is for an
   owner. Self-hosted, only the owner can import.
 

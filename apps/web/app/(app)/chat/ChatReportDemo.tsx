@@ -25,7 +25,10 @@ export function ChatReportDemo() {
   const shown = openId ? (transcript.reports[openId] ?? null) : null;
   return (
     <ReportsProvider value={context}>
-      <div ref={layoutRef} className="-m-(--size-page-gutter) flex h-[calc(100%+2*var(--size-page-gutter))] min-h-0 text-foreground">
+      <div
+        ref={layoutRef}
+        className="relative -m-(--size-page-gutter) flex h-[calc(100%+2*var(--size-page-gutter))] min-h-0 overflow-clip text-foreground"
+      >
         <section aria-label="Chat with Madison" className="flex min-w-0 flex-1 flex-col">
           <ChatThread
             transcript={transcript}

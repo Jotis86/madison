@@ -23,17 +23,11 @@ const paths = (workflow) => {
 };
 const starts = (list, file) => list.some((path) => (path.endsWith('/**') ? `${file}/`.startsWith(path.slice(0, -2)) : path === file));
 
-// Only the images' own checks read them.
-const TEXTS = ['LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md'];
-
-test('a change of a file that is in an image starts the runs that test the images', () => {
+// compose, e2e and backup have no such list: they run each night, and before each release.
+test('a change of a file that is in an image starts the run that tests the images', () => {
   assert.ok(copied.includes('defaults') && copied.includes('.claude/settings.json') && copied.includes('apps/web'), copied.join(' '));
-  for (const workflow of ['images', 'compose', 'e2e']) {
-    const missing = copied.filter((file) => !starts(paths(workflow), file) && (workflow === 'images' || !TEXTS.includes(file)));
-    assert.deepEqual(missing, [], workflow);
-  }
-});
-
-test("a change of the agent's defaults or of its settings starts the backup run too", () => {
-  for (const file of ['defaults', '.claude/settings.json']) assert.ok(starts(paths('backup'), file), file);
+  assert.deepEqual(
+    copied.filter((file) => !starts(paths('images'), file)),
+    [],
+  );
 });

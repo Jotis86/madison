@@ -226,6 +226,8 @@ export interface CampaignEconomics {
   missing?: MissingDays;
   /** How many days one query could have, where all of them were too much for the network. */
   partDays?: number;
+  /** How many campaigns of the list are not in it, because their read failed or Zernio still reads them. */
+  leftOut: number;
 }
 
 export interface AdStrengthRow {

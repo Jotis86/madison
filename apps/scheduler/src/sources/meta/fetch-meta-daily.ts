@@ -38,6 +38,6 @@ export const fetchMetaCampaignEconomics: Source<'campaign-economics'> = {
       clicks: row.clicks,
       conversions: leadsOf(row, config),
     }));
-    return { daily, ...(missing && { missing }), ...(partDays && { partDays }) };
+    return { daily, leftOut: 0, ...(missing && { missing }), ...(partDays && { partDays }) };
   },
 };

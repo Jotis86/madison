@@ -1,4 +1,4 @@
-import { hasErrorId, jobFailureWords, reportError, storedErrorText } from '@madison/errors';
+import { hasErrorId, jobFailureWords, keyErrorForLog, reportError, storedErrorText } from '@madison/errors';
 import { withCleanEvent } from './chat/event-errors';
 import { ZernioApiError } from '../zernio-api/client';
 
@@ -35,6 +35,13 @@ const isConnectionGone = (error: unknown): boolean =>
   error instanceof ZernioApiError &&
   error.details.status === 404 &&
   (error.details.code === 'account_not_found' || /\bAccount ID not found\b/.test(error.message));
+
+/**
+ * The ad platform does not take the login of the connection any more, in Zernio's one code for it. The status says nothing: it is 401 for
+ * Meta and 403 for Google, and a wrong Zernio key is a 401 too.
+ */
+export const isLoginEnded = (error: unknown): boolean =>
+  error instanceof ZernioApiError && error.reason === 'http' && error.details.code === 'reconnect_required';
 
 /** Meta refused the query as too much data. */
 const isTooLarge = (error: unknown): boolean =>
@@ -115,7 +122,10 @@ export function jobErrorText(stored: string): string {
 /** What a job that did not deliver stores: the agent's own text when it has an id, else words for the raw error, which goes to the log. */
 export function storedJobError({ where, error, log }: { where: string; error: string; log: Log }): string {
   const text = jobErrorText(error);
-  return hasErrorId(text) ? text : reportError({ where, error, text, log }).text;
+  if (hasErrorId(text)) return text;
+  // The provider's text about its key can hold a part of it: the log gets a word in its place. The provider's name does not change the word.
+  const aboutKey = error.includes('agent run failed') ? keyErrorForLog('claude', { text: error }) : null;
+  return reportError({ where, error: aboutKey ?? error, text, log }).text;
 }
 
 /** Why a routine's run waits or does not come: Madison's own words, stored as they are. */

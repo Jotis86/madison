@@ -67,14 +67,17 @@ function safeJson(value: unknown): string {
 
 /**
  * An error in one line for the server's log, with its causes: keys and tokens masked, emails masked, and the values of a failed query
- * left out (Drizzle writes them after the SQL, and they are a person's data). `chars`: the most of each cause.
+ * left out (Drizzle writes them after the SQL, and they are a person's data). `chars`: the most of each cause. `mask`: takes the keys out
+ * that the caller knows, also one with no usual shape. It gets each text before any cut, because it does not find a part of a key.
  */
-export function errorForLog(error: unknown, chars = LOG_CHARS): string {
+export function errorForLog(error: unknown, chars = LOG_CHARS, mask: (text: string) => string = asItIs): string {
   const text = chainOf(error)
-    .map((one) => masked(one.replace(/\nparams: [\s\S]*$/, '')).slice(0, chars))
+    .map((one) => masked(mask(one.replace(/\nparams: [\s\S]*$/, ''))).slice(0, chars))
     .join(' <- ');
-  return `${text}${masked(framesOf(error))}`.slice(0, 2 * chars);
+  return `${text}${masked(mask(framesOf(error)))}`.slice(0, 2 * chars);
 }
+
+const asItIs = (text: string): string => text;
 
 /**
  * A text that was cut can end in the first part of a key: its last word is left out. In JSON with no spaces that is its last value. An
@@ -103,20 +106,23 @@ export interface ReportedError {
 
 /**
  * Logs what happened and gives the text for the person. `text` is Madison's own words, what happened and what to do next: never a part of
- * `error`, except a `PlainError`, whose own message is more exact. `where` names the route or the step, with no key and no email.
+ * `error`, except a `PlainError`, whose own message is more exact. `where` names the route or the step, with no key and no email. `mask`: as
+ * in `errorForLog`.
  */
 export function reportError({
   where,
   error,
   text,
   log = (line) => console.error(line),
+  mask,
 }: {
   where: string;
   error: unknown;
   text: string;
   log?: (line: string) => void;
+  mask?: (text: string) => string;
 }): ReportedError {
   const id = newErrorId();
-  log(`error ${id} ${where}: ${errorForLog(error)}`);
+  log(`error ${id} ${where}: ${errorForLog(error, LOG_CHARS, mask)}`);
   return { id, text: `${error instanceof PlainError ? error.message : text} (Error ID: ${id})` };
 }

@@ -11,7 +11,7 @@ const none = { copies: 0, bytes: 0 };
 const portsOf = (over: Partial<PurgePorts> = {}): PurgePorts => ({
   now: async () => NOW,
   listIds: async () => ['w1', 'w2'],
-  hasExpired: async () => true,
+  listDue: async () => ['w1', 'w2'],
   expiredChats: async (id, _olderThan, limit, skip = []) =>
     (id === 'w1' ? ['a', 'b', 'c'] : ['d']).filter((chatId) => !skip.includes(chatId)).slice(0, limit),
   purgeChat: async () => ({ ok: true }),
@@ -20,7 +20,7 @@ const portsOf = (over: Partial<PurgePorts> = {}): PurgePorts => ({
   purgeRoutines: async () => 0,
   savedHomes: async () => null,
   deleteOldHomes: async () => null,
-  logger: { info: vi.fn(), warn: vi.fn() },
+  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   ...over,
 });
 
@@ -39,9 +39,9 @@ describe('purgeDeleted', () => {
         return chatId !== 'd';
       },
       purgeRoutines: async (id) => (id === 'w1' ? 2 : 0),
-      logger: { info: vi.fn(), warn },
+      logger: { info: vi.fn(), warn, error: vi.fn() },
     });
-    expect(await purgeDeleted(ports, true)).toEqual({ chats: 1, routines: 2, kept: 1, failed: 2, left: 0, notAsked: 0 });
+    expect(await purgeDeleted(ports, true)).toEqual({ chats: 1, routines: 2, kept: 1, failed: 2, left: 0 });
     // The rows of a chat stay while the object has it: the next day finds it again.
     for (const chatId of ['a', 'b']) expect(steps).not.toContain(`rows ${chatId}`);
     for (const chatId of ['c', 'd']) expect(steps.indexOf(`object ${chatId}`)).toBeLessThan(steps.indexOf(`rows ${chatId}`));
@@ -56,9 +56,9 @@ describe('purgeDeleted', () => {
       purgeRows: purge,
       purgeRoutines: purge,
       countRoutines: async (id) => (id === 'w1' ? 2 : 0),
-      logger: { info, warn: vi.fn() },
+      logger: { info, warn: vi.fn(), error: vi.fn() },
     });
-    expect(await purgeDeleted(ports, false)).toEqual({ chats: 4, routines: 2, kept: 0, failed: 0, left: 0, notAsked: 0 });
+    expect(await purgeDeleted(ports, false)).toEqual({ chats: 4, routines: 2, kept: 0, failed: 0, left: 0 });
     expect(purge).not.toHaveBeenCalled();
     expect(info).toHaveBeenCalledWith('Would purge deleted chats and routines', { workspaceId: 'w1', chats: 3, routines: 2 });
     expect(info).toHaveBeenCalledWith('Deleted chats and routines counted, none purged', expect.objectContaining({ chats: 4 }));
@@ -103,7 +103,7 @@ describe('purgeDeleted', () => {
             tried.push(chatId);
             return Number(chatId.slice(5)) < broken ? { ok: false, status: 503, message: 'text' } : { ok: true };
           },
-          logger: { info, warn: vi.fn() },
+          logger: { info, warn: vi.fn(), error: vi.fn() },
         }),
         true,
         Date.now,
@@ -135,7 +135,7 @@ describe('purgeDeleted', () => {
   it('counts the chats that wait also when the object gives no answer; a count that fails is no failed purge', async () => {
     const all = Array.from({ length: 80 }, (_c, i) => `chat ${i}`);
     const run = async (counts: boolean) => {
-      const logger = { info: vi.fn(), warn: vi.fn() };
+      const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
       const count = await purgeDeleted(
         portsOf({
           listIds: async () => ['w1'],
@@ -214,6 +214,7 @@ describe('purgeDeleted', () => {
       const ports = portsOf({
         now: async () => new Date(NOW.getTime() + day * DAY),
         listIds: async () => ids,
+        listDue: async () => ids,
         purgeRoutines: async (id) => {
           longest = Math.max(longest, day - (last.get(id) ?? 0));
           last.set(id, day);
@@ -241,103 +242,93 @@ describe('purgeDeleted', () => {
     expect(savedHomes).not.toHaveBeenCalled();
   });
 
-  it('asks each workspace first, and goes only to those that have something: all of them in one run, also when each step is slow', async () => {
-    const ids = Array.from({ length: 500 }, (_, i) => `w${i}`);
-    const has = new Set(['w7', 'w250', 'w499']);
+  /** Many workspaces, and a database where each trip takes 1 second. */
+  const slowRun = async (due: string[]) => {
+    const ids = Array.from({ length: 5000 }, (_, i) => `w${i}`);
     let at = 0;
-    const slow = <T>(ms: number, answer: T) => ((at += ms), answer);
-    const asked: string[] = [];
-    const visited = new Set<string>();
-    const purged: string[] = [];
+    const trips: string[] = [];
+    const slow = <T>(trip: string, answer: T) => ((at += 1000), trips.push(trip), answer);
     const info = vi.fn();
     const count = await purgeDeleted(
       portsOf({
-        listIds: async () => ids,
-        hasExpired: async (id) => (asked.push(id), slow(200, has.has(id))),
-        purgeRoutines: async (id) => (visited.add(id), slow(1000, 1)),
-        expiredChats: async (id, _olderThan, _limit, skip = []) => (
-          visited.add(id),
-          slow(1000, has.has(id) && skip.length === 0 ? [`chat of ${id}`] : [])
-        ),
-        purgeChat: async (_, chatId) => (purged.push(chatId), slow(1000, { ok: true as const })),
-        logger: { info, warn: vi.fn() },
+        now: async () => slow('time', NOW),
+        listIds: async () => slow('ids', ids),
+        listDue: async (olderThan) => slow(`due before ${olderThan.toISOString()}`, due),
+        purgeRoutines: async (id) => slow(`routines of ${id}`, 1),
+        expiredChats: async (id, _olderThan, _limit, skip = []) => slow(`chats of ${id}`, skip.length === 0 ? [`chat of ${id}`] : []),
+        purgeChat: async (_, chatId) => slow(`object: ${chatId}`, { ok: true as const }),
+        purgeRows: async (_, chatId) => slow(`rows: ${chatId}`, true),
+        logger: { info, warn: vi.fn(), error: vi.fn() },
       }),
       true,
       () => at,
     );
-    expect(count).toEqual({ chats: 3, routines: 3, kept: 0, failed: 0, left: 0, notAsked: 0 });
-    expect([...asked].sort()).toEqual([...ids].sort());
-    expect(visited).toEqual(has);
-    expect(purged.sort()).toEqual(['chat of w250', 'chat of w499', 'chat of w7']);
+    return { count, trips, info };
+  };
+  const QUESTION = ['time', 'ids', 'due before 2026-11-22T03:00:00.000Z'];
+
+  it('with nothing due it is one question for all workspaces, however many they are', async () => {
+    const { count, trips, info } = await slowRun([]);
+    expect(trips).toEqual(QUESTION);
+    expect(count).toEqual({ chats: 0, routines: 0, kept: 0, failed: 0, left: 0 });
+    expect(info.mock.calls.at(-1)).toEqual(['The daily purge ended', { workspaces: 5000, withExpired: 0, questionSeconds: 1, seconds: 3 }]);
+  });
+
+  it('goes only to the workspaces of the answer, and to none that is not in its own list', async () => {
+    const { count, trips, info } = await slowRun(['w7', 'being deleted', 'w250', 'w4999']);
+    expect(count).toEqual({ chats: 3, routines: 3, kept: 0, failed: 0, left: 0 });
+    expect(trips.slice(0, 3)).toEqual(QUESTION);
+    const visit = (id: string) => [`routines of ${id}`, `chats of ${id}`, `object: chat of ${id}`, `rows: chat of ${id}`];
+    expect(trips.slice(3).sort()).toEqual(['w7', 'w250', 'w4999'].flatMap(visit).sort());
     expect(info.mock.calls.at(-1)).toEqual([
       'The daily purge ended',
-      { asked: 500, withExpired: 3, notAsked: 0, questionSeconds: 100, seconds: 109 },
+      { workspaces: 5000, withExpired: 3, questionSeconds: 1, seconds: 15 },
     ]);
   });
 
-  it('the questions end in time for the purges; the log says how many workspaces were not asked, and the ones that said yes are purged', async () => {
-    let at = 0;
-    const info = vi.fn();
-    const order: string[] = [];
-    const ports = portsOf({
-      listIds: async () => Array.from({ length: 100 }, (_, i) => `w${i}`),
-      hasExpired: async (id) => ((at += 5_000), order.push(id), order.length === 1),
-      expiredChats: async (_id, _olderThan, _limit, skip = []) => (skip.length > 0 ? [] : ['a']),
-      logger: { info, warn: vi.fn() },
-    });
-    expect(await purgeDeleted(ports, true, () => at)).toEqual({ chats: 1, routines: 0, kept: 0, failed: 0, left: 0, notAsked: 70 });
-    expect(info).toHaveBeenCalledWith('Deleted chats and routines purged', expect.objectContaining({ left: 0, notAsked: 70 }));
-    expect(info.mock.calls.at(-1)![1]).toMatchObject({ asked: 30, withExpired: 1, notAsked: 70, questionSeconds: 150 });
-    // The next day another part of them comes first.
-    const first = [...order];
-    order.length = 0;
-    at = 0;
-    await purgeDeleted({ ...ports, now: async () => new Date(NOW.getTime() + DAY) }, true, () => at);
-    expect(order.slice(0, 10)).not.toEqual(first.slice(0, 10));
-  });
-
-  it('asks two at a time; a question that fails counts as failed and stops no other', async () => {
-    let open = 0;
-    let most = 0;
-    const visited: string[] = [];
-    const warn = vi.fn();
-    const count = await purgeDeleted(
-      portsOf({
-        listIds: async () => Array.from({ length: 20 }, (_, i) => `w${i}`),
-        hasExpired: async (id) => {
-          most = Math.max(most, ++open);
-          await new Promise((resolve) => setTimeout(resolve, 1));
-          open--;
-          if (id === 'w3') throw new Error('no database');
-          if (id === 'w4') throw new WorkspaceDeletedError();
-          return id === 'w5';
-        },
-        purgeRoutines: async (id) => (visited.push(id), 1),
-        expiredChats: async () => [],
-        logger: { info: vi.fn(), warn },
-      }),
-      true,
-    );
-    expect(most).toBe(2);
-    expect(visited).toEqual(['w5']);
-    expect(count).toEqual({ chats: 0, routines: 1, kept: 0, failed: 1, left: 0, notAsked: 0 });
-    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.any(String), { workspaceId: 'w3', error: 'Error' });
+  it('without an answer to the question it says so, and deletes and counts nothing', async () => {
+    for (const deletes of [true, false]) {
+      const never = vi.fn();
+      const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+      const listDue = async () => {
+        throw new Error('function does not exist');
+      };
+      const ports = portsOf({
+        listDue,
+        expiredChats: never,
+        purgeChat: never,
+        purgeRows: never,
+        countRoutines: never,
+        purgeRoutines: never,
+        savedHomes: never,
+        deleteOldHomes: never,
+        logger,
+      });
+      expect(await purgeDeleted(ports, deletes)).toEqual({ chats: 0, routines: 0, kept: 0, failed: 1, left: 0 });
+      expect(never).not.toHaveBeenCalled();
+      expect(logger.info).not.toHaveBeenCalled();
+      expect(logger.warn).not.toHaveBeenCalled();
+      expect(logger.error.mock.calls).toEqual([
+        ['PAGE STAFF: The daily purge did not start, and deleted nothing; the next daily run tries again', { error: 'Error' }],
+      ]);
+    }
   });
 
   it('never throws, and says nothing of a workspace that is deleted meanwhile', async () => {
     const warn = vi.fn();
-    const logger = { info: vi.fn(), warn };
+    const error = vi.fn();
+    const logger = { info: vi.fn(), warn, error };
     const broken = async () => {
       throw new Error('no database');
     };
     expect(await purgeDeleted(portsOf({ listIds: broken, logger }), true)).toMatchObject({ failed: 1 });
     expect(await purgeDeleted(portsOf({ now: broken, logger }), true)).toMatchObject({ failed: 1 });
-    expect(warn).toHaveBeenCalledTimes(2);
+    expect([warn.mock.calls.length, error.mock.calls.length]).toEqual([0, 2]);
     const gone = async () => {
       throw new WorkspaceDeletedError();
     };
     const count = await purgeDeleted(portsOf({ purgeRoutines: gone, savedHomes: gone, logger }), true);
-    expect(count).toEqual({ chats: 0, routines: 0, kept: 0, failed: 0, left: 0, notAsked: 0 });
+    expect(count).toEqual({ chats: 0, routines: 0, kept: 0, failed: 0, left: 0 });
     // The object says it with a plain error, or in its answer.
     const answers = vi.fn(async () => ({ ok: false as const, status: 409 as const, message: 'This workspace is being deleted.' }));
     expect(await purgeDeleted(portsOf({ purgeChat: answers, logger }), true)).toEqual(count);
@@ -347,7 +338,7 @@ describe('purgeDeleted', () => {
     });
     expect(await purgeDeleted(portsOf({ purgeChat, logger }), true)).toEqual(count);
     expect(purgeChat).toHaveBeenCalledTimes(2);
-    expect(warn).toHaveBeenCalledTimes(2);
+    expect([warn.mock.calls.length, error.mock.calls.length]).toEqual([0, 2]);
   });
 
   it('one line for each workspace says how much the saved sessions take; a count that fails stops nothing', async () => {
@@ -362,14 +353,14 @@ describe('purgeDeleted', () => {
           if (id === 'w0') throw new Error('no answer');
           return id === 'w1' ? { all: { copies: 3, bytes: 5.25 * mb }, toRemove: none, unrecorded: { copies: 1, bytes: mb } } : null;
         },
-        logger: { info, warn },
+        logger: { info, warn, error: vi.fn() },
       }),
       true,
     );
     expect(info.mock.calls).toEqual([
-      ['Deleted chats and routines purged', { chats: 0, routines: 0, kept: 0, failed: 0, left: 0, notAsked: 0 }],
+      ['Deleted chats and routines purged', { chats: 0, routines: 0, kept: 0, failed: 0, left: 0 }],
       ['Saved chat sessions', { workspaceId: 'w1', copies: 3, mb: 5.3, toRemove: 0, unrecorded: 1, unrecordedMb: 1 }],
-      ['The daily purge ended', { asked: 3, withExpired: 3, notAsked: 0, questionSeconds: 0, seconds: 0 }],
+      ['The daily purge ended', { workspaces: 3, withExpired: 2, questionSeconds: 0, seconds: 0 }],
     ]);
     expect(warn).toHaveBeenCalledTimes(1);
   });
@@ -388,7 +379,7 @@ it('the settings in the repo have the purge on, and only exactly "on" starts it'
 it('an old shared session is only asked for; a line comes when the switch of the object is on', async () => {
   const info = vi.fn();
   const deleteOldHomes = vi.fn(async (id: string) => ({ on: id === 'w2', deleted: id === 'w2' ? 3 : 0, done: id === 'w2' }));
-  await purgeDeleted(portsOf({ expiredChats: async () => [], deleteOldHomes, logger: { info, warn: vi.fn() } }), false);
+  await purgeDeleted(portsOf({ expiredChats: async () => [], deleteOldHomes, logger: { info, warn: vi.fn(), error: vi.fn() } }), false);
   expect(deleteOldHomes).toHaveBeenCalledTimes(2);
   expect(info.mock.calls.filter(([line]) => line === 'Old shared chat sessions deleted')).toEqual([
     ['Old shared chat sessions deleted', { workspaceId: 'w2', files: 3, done: true }],
@@ -402,6 +393,7 @@ it('a workspace with no saved session does not wake its object', async () => {
   const ports = poolPurge({}, { list } as never, () => ({ savedHomes, purgeChat: vi.fn(), deleteOldHomes }), {
     info: vi.fn(),
     warn: vi.fn(),
+    error: vi.fn(),
   });
   expect(await ports.savedHomes('w2')).toBeNull();
   expect(savedHomes).not.toHaveBeenCalled();

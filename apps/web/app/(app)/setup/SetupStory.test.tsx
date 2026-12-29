@@ -914,7 +914,7 @@ describe('the set-up as a story', () => {
       const fetchNow = vi.mocked(fetch).getMockImplementation()!;
       vi.mocked(fetch).mockImplementation(async (input, init) =>
         init?.method === 'POST' && String(input).endsWith('/connect')
-          ? Response.json({ error: 'Your login may not do this.', details: { zernioPage: 'rights' } }, { status: 409 })
+          ? Response.json({ error: 'Your login may not do this.', details: { zernioPage: 'rights', reason: 'by_rights' } }, { status: 409 })
           : fetchNow(input, init),
       );
       open();
@@ -922,9 +922,9 @@ describe('the set-up as a story', () => {
       await new Promise((done) => setTimeout(done, 50));
       if (button) await screen.findByText(button, { selector: 'button' });
       press('Connect Meta Ads');
-      const says = await screen.findByText(/^Your login may not do this\./);
+      const says = await screen.findByText(/Your login may not do this\./);
       expect(says.textContent).toBe(
-        `Your login may not do this.${button ? ` Or press “${button}” and connect Zernio again with all rights.` : ''}`,
+        `Meta Ads is not connected. Your login may not do this.${button ? ` Or press “${button}” and connect Zernio again with all rights.` : ''}`,
       );
     },
   );

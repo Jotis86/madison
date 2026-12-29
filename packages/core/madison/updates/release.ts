@@ -19,7 +19,10 @@ function numbersOf(version: unknown): [number, number, number] | null {
 /** A version that was read from somewhere, built again from its three numbers. Null when it has any other form. */
 export const versionOf = (text: unknown): string | null => numbersOf(text)?.join('.') ?? null;
 
-/** The version that the redirect names. Only the page of a release of Madison counts: any other address is no answer. */
+/**
+ * The version that the redirect names. Only the page of a release of Madison counts: any other address is no answer. `redirectedVersion` of
+ * apps/cli/src/archive.mjs reads the same redirect.
+ */
 export function versionOfRedirect(location: string | null): string | null {
   return location?.startsWith(RELEASE_PAGE) ? versionOf(location.slice(RELEASE_PAGE.length)) : null;
 }

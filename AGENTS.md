@@ -173,7 +173,7 @@ pnpm --filter @zernio/madison test
 node --test 'scripts/**/*.test.mjs'
 ```
 
-Type check what you changed: `pnpm --filter @madison/core typecheck` (or `scheduler`, `web`), `pnpm --filter @madison/server typecheck`. `e2e/` needs Docker and runs in CI after a merge. `scripts/checks/secret-scan .` looks for keys. Never commit a key, a token or a real company's data.
+Type check what you changed: `pnpm --filter @madison/core typecheck` (or `scheduler`, `web`), `pnpm --filter @madison/server typecheck`. `e2e/` needs Docker and runs in CI before each release. `scripts/checks/secret-scan .` looks for keys. Never commit a key, a token or a real company's data.
 
 ## Rules
 

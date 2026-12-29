@@ -20,6 +20,7 @@ import {
   type CopyPlatform,
   type LengthTone,
 } from './ad-copy';
+import { FeedMedia } from './FeedMedia';
 
 /** A group shows this many lines; the rest open with "Show n more". */
 const FOLD_AFTER = 5;
@@ -230,30 +231,6 @@ function SearchAdPreview({ model }: { model: AdCopyModel }) {
   );
 }
 
-const MEDIA_BOX = 'flex aspect-[1.91/1] items-center justify-center bg-muted text-xs text-muted-foreground';
-
-/** The ad's own picture, or a box that says what goes there: a video, a picture that does not load, or one the change does not name. */
-function FeedMedia({ model }: { model: AdCopyModel }) {
-  const [failed, setFailed] = useState(false);
-  const { media } = model;
-  if (media?.kind === 'image' && !failed) {
-    // The picture sits wherever the ad network or the request keeps it, so next/image cannot list its host.
-    // eslint-disable-next-line @next/next/no-img-element
-    return (
-      <img
-        src={media.url}
-        alt="Picture of the ad"
-        loading="lazy"
-        referrerPolicy="no-referrer"
-        onError={() => setFailed(true)}
-        className="max-h-96 w-full bg-muted object-contain"
-      />
-    );
-  }
-  if (model.partial && !media) return null;
-  return <div className={MEDIA_BOX}>{failed ? 'The picture did not load' : media?.kind === 'video' ? 'Video' : 'Image or video'}</div>;
-}
-
 /** A Meta feed ad: the primary text over the creative, then the headline, the description and the button. */
 function FeedAdPreview({ model }: { model: AdCopyModel }) {
   const primary = firstLive(groupOf(model, 'primaryText'));
@@ -267,7 +244,7 @@ function FeedAdPreview({ model }: { model: AdCopyModel }) {
         <p className="text-xs text-muted-foreground">Sponsored</p>
         {primary ? <p className="line-clamp-3 whitespace-pre-wrap break-words text-sm text-foreground">{primary}</p> : null}
       </div>
-      <FeedMedia model={model} />
+      {model.partial && !model.media?.length ? null : <FeedMedia media={model.media ?? []} />}
       {host || headline || description || cta ? (
         <div className="flex items-center gap-2 bg-muted/50 p-3">
           <div className="min-w-0 flex-1">
@@ -283,7 +260,8 @@ function FeedAdPreview({ model }: { model: AdCopyModel }) {
   );
 }
 
-const canPreview = (model: AdCopyModel) => model.preview !== null && model.groups.some((group) => group.kind !== 'cta');
+const canPreview = (model: AdCopyModel) =>
+  model.preview !== null && (model.groups.some((group) => group.kind !== 'cta') || Boolean(model.media?.length));
 
 /** The ad as the network shows it, or nothing when its layout is not one of the two this draws. */
 export function AdPreview({ model }: { model: AdCopyModel }) {

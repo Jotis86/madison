@@ -14,10 +14,27 @@ export interface MadisonMissingDays {
   to: string;
 }
 
+/**
+ * Whether Meta wants the person to complete a check on facebook.com before a new login: `needed`, as Meta said, or `maybe`, when Madison does
+ * not know why Meta refused the login. Absent: a new login is the way on.
+ */
+export type FacebookCheck = 'needed' | 'maybe';
+
 export interface MadisonSweepSummary {
   checks: Record<string, 'ran' | 'skipped'>;
-  /** `missing`: the source has numbers, but not of these days. `partDays`: how many days one query could have, where all of them were too much. */
-  sources: Record<string, { status: MadisonSourceStatus; error?: string; rows?: number; missing?: MadisonMissingDays; partDays?: number }>;
+  /** `missing`: the source has numbers, but not of these days. `partDays`: how many days one query could have, where all of them were too much. `leftOut`: how many campaigns of the list were not read; a check of an older Madison has none. `unseen`: how many campaigns ran in the week by the ad platform's own numbers, with none in the source, because the list was not whole. */
+  sources: Record<
+    string,
+    {
+      status: MadisonSourceStatus;
+      error?: string;
+      rows?: number;
+      missing?: MadisonMissingDays;
+      partDays?: number;
+      leftOut?: number;
+      unseen?: number;
+    }
+  >;
   counts: {
     opened: number;
     escalated: number;
@@ -31,6 +48,8 @@ export interface MadisonSweepSummary {
   stopped?: { since: string };
   /** Zernio did not find the connection, and its list did not have it: since the first of these checks in a row. The next one can stop them. */
   unlisted?: { since: string };
+  /** The ad platform refused the login of this connection when the check read the campaigns. */
+  loginEnded?: { connection: string; facebookCheck?: FacebookCheck };
 }
 
 export interface MadisonDailyReport {

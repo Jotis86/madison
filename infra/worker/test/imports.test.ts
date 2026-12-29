@@ -56,11 +56,13 @@ test('the Worker reaches only the guard files of the agent service, and no other
     files.filter((f) => f.startsWith('apps/')),
     [
       // Zernio's staged ad changes: the parser of a staging answer and the list and decide calls (workspace.ts).
+      'apps/server/src/ad-change-results.ts',
       'apps/server/src/ad-changes-v2.ts',
       'apps/server/src/ad-changes.ts',
       'apps/server/src/agent-paths.ts',
       'apps/server/src/agent-texts.ts',
       'apps/server/src/mcp-message.ts',
+      'apps/server/src/runtime/codex-base.ts',
       'apps/server/src/runtime/gemini-base.ts',
       'apps/server/src/runtime/job-answer.ts',
       'apps/server/src/web-page.ts',

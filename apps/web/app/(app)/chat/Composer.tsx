@@ -293,8 +293,10 @@ export function Composer({
           <PromptInputBody>
             <DraftField {...catalog.field} value={text} placeholder={COMPOSER_PLACEHOLDER} aria-label="Message Madison" />
           </PromptInputBody>
-          <PromptInputFooter>
-            <PromptInputTools>
+          {/* The row looks at its own width, not at the window's: a column beside it makes it narrow too. `max-[40rem]`: icons with no words.
+              A part more than fits goes to a second line, and never under the send button. */}
+          <PromptInputFooter className="@container">
+            <PromptInputTools className="flex-wrap">
               <AddAssetsButton />
               {onPlanMode ? (
                 <PromptInputButton
@@ -306,23 +308,23 @@ export function Composer({
                       : undefined
                   }
                 >
-                  <ListChecks className="size-4" /> <span className="max-sm:sr-only">Plan</span>
+                  <ListChecks className="size-4" /> <span className="@max-[40rem]:sr-only">Plan</span>
                 </PromptInputButton>
               ) : null}
               {onFollowUp ? (
                 <PromptInputButton onClick={onFollowUp}>
-                  <CalendarClock className="size-4" /> <span className="max-sm:sr-only">Follow up</span>
+                  <CalendarClock className="size-4" /> <span className="@max-[40rem]:sr-only">Follow up</span>
                 </PromptInputButton>
               ) : null}
               <CustomTools tools={customTools} />
               {model ? (
-                <span className="whitespace-nowrap px-2 text-xs text-muted-foreground max-sm:hidden" title={model}>
+                <span className="whitespace-nowrap px-2 text-xs text-muted-foreground @max-[40rem]:hidden" title={model}>
                   {describeModel(model)}
                 </span>
               ) : null}
               <McpStatus servers={mcpServers} />
             </PromptInputTools>
-            <PromptInputTools>
+            <PromptInputTools className="shrink-0">
               {dictation.supported ? (
                 <PromptInputButton
                   aria-pressed={dictation.listening}

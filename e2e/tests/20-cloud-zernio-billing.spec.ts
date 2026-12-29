@@ -163,7 +163,7 @@ for (const at of ['start', 'return'] as const)
       await connect();
       // The way back ends in Madison, at the step that the person left, and with a clean address.
       await expect(problem()).toContainText(text, { timeout: 60_000 });
-      if (at === 'return') await expect(problem()).toContainText('Google Ads is not connected.');
+      if (at === 'return') await expect(problem()).toContainText('The new Google Ads login is not connected.');
       await inSetup();
       await expect(problem().getByText('payment_required')).toHaveCount(0);
       if (way) {

@@ -70,8 +70,10 @@ import {
 import { accountClock, accountDateTime, economicsWindow, lastFullDays, searchTermWindow, shiftDate } from '@madison/core/madison/schedule';
 import type {
   AccountClock,
+  CampaignEconomics,
   CheckKey,
   ChangeEvent,
+  ImpressionShareWeekRow,
   MadisonDb,
   RuleCheckState,
   SearchIntents,
@@ -83,6 +85,7 @@ import type {
 } from '@madison/core/madison/types';
 import { planSecondCheck } from '@madison/core/madison/second-check';
 import { usualSpendOf } from '@madison/core/madison/usual-spend';
+import { endedLoginOf, type LoginRun } from './ended-login';
 import type { JobRequest } from './request-agent-job';
 import type { SourceContext, SourceLogger, SourceResults } from './sources';
 import { allPassing } from './sources/passing-reason';
@@ -123,16 +126,38 @@ function okInputs(results: SourceResults): Partial<SourceData> {
   return inputs;
 }
 
-function sourceSummary(results: SourceResults): SweepSummary['sources'] {
+/**
+ * How many campaigns Google itself says ran in the week, with nothing of that week in the numbers that Zernio keeps. After a new connection
+ * Zernio's list can be empty or a part, and an answer without an error.
+ */
+function countUnseen({
+  economics,
+  shares,
+  scoredDate,
+}: {
+  economics: CampaignEconomics;
+  shares: ImpressionShareWeekRow[];
+  scoredDate: string;
+}) {
+  const from = shiftDate(scoredDate, -6);
+  const ran = ({ spend, impressions }: { spend: number; impressions: number }) => spend > 0 || impressions > 0;
+  const seen = new Set(
+    economics.daily.filter((day) => day.date >= from && day.date <= scoredDate && ran(day)).map(({ campaignId }) => campaignId),
+  );
+  return shares.filter((row) => ran(row) && !seen.has(row.campaignId)).length;
+}
+
+function sourceSummary(results: SourceResults, scoredDate: string): SweepSummary['sources'] {
   const summary: SweepSummary['sources'] = {};
   for (const [key, result] of Object.entries(results)) {
     if (!result) continue;
     summary[key] = result.status === 'ok' ? { status: result.status, rows: result.rows } : { status: result.status, error: result.error };
   }
-  const economics = okInputs(results)['campaign-economics'];
+  const { 'campaign-economics': economics, 'impression-share-week': shares } = okInputs(results);
   if (economics) {
-    const { missing, partDays } = economics;
-    Object.assign(summary['campaign-economics']!, missing && { missing }, partDays && { partDays });
+    const { missing, partDays, leftOut } = economics;
+    const unseen = shares ? countUnseen({ economics, shares, scoredDate }) : 0;
+    Object.assign(summary['campaign-economics']!, { leftOut }, missing && { missing }, partDays && { partDays }, unseen > 0 && { unseen });
   }
   return summary;
 }
@@ -755,6 +780,7 @@ async function execute({
   const carriedCursor = stopped ? accountDateTime({ now, timeZone: settings.timeZone }) : storedCursor;
   const turnedOff = new Set<string>();
   const madisonRulesHere: { any: boolean | null } = { any: null };
+  const loginRuns: LoginRun[] = [];
   const context: SourceContext = {
     kind,
     client,
@@ -771,6 +797,7 @@ async function execute({
     readPartDays: () => findPartDays(db, { workspaceId, customerId }),
     turnedOff,
     madisonRulesHere,
+    loginRuns,
     unfollowedRuleIds: new Set(follows.flatMap(({ ruleId, follows: on }) => (on ? [] : [ruleId]))),
     findMetaObjects: (ids) => findMetaObjectsOrThrow({ customerId, ids, logger }),
   };
@@ -849,13 +876,15 @@ async function execute({
     : [results['campaign-economics'], results['campaign-inventory']].flatMap((result) => result ?? []);
   const why = parked && kind === 'daily' && turn?.planned ? allPassing(needed) : null;
   const second = why && turn ? planSecondCheck({ now, of: turn.since, timeZone: settings.timeZone, why }) : null;
+  const loginEnded = kind === 'hourly' ? endedLoginOf({ config: settings, results, runs: loginRuns, now }) : undefined;
   const summary: SweepSummary = {
     checks: Object.fromEntries([...detection.ran.map((k) => [k, 'ran']), ...detection.skipped.map((k) => [k, 'skipped'])]),
     ...(Object.keys(skipReasons).length > 0 && { skipReasons }),
-    sources: sourceSummary(results),
+    sources: sourceSummary(results, shiftDate(clock.date, -config.conversionLagDays)),
     counts: plan.counts,
     ...(second && { second }),
     ...(unlisted && { unlisted }),
+    ...(loginEnded && { loginEnded }),
   };
   const report = kind === 'hourly' ? null : buildReport({ kind, today: clock.date, config });
   const status = parked ? 'parked' : 'ok';

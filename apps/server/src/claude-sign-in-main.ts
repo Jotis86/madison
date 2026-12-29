@@ -5,8 +5,10 @@ import { existsSync } from 'node:fs'
 import { serve } from '@hono/node-server'
 import { ClaudeSignIn } from './claude-sign-in.ts'
 import { createSignInApp, readSignInSettings } from './claude-sign-in-app.ts'
-import { log } from './log-line.ts'
+import { endOnUncaughtError, log, takeConsole } from './log-line.ts'
 
+takeConsole()
+endOnUncaughtError()
 let settings: ReturnType<typeof readSignInSettings>
 try {
   settings = readSignInSettings(process.env)

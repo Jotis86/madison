@@ -105,7 +105,7 @@ describe('buildScorecards', () => {
     const read = (days: number) => {
       const daily = dailyRows({ days, to: SCORED });
       const missing = { from: shiftDate(SCORED, -62), to: shiftDate(SCORED, -days) };
-      return build(daily, { economics: { daily, missing } })[0]!;
+      return build(daily, { economics: { daily, leftOut: 0, missing } })[0]!;
     };
     const whole = build(dailyRows({ days: 63, to: SCORED }))[0]!;
     // Four weeks before this one, and three days of a fifth.

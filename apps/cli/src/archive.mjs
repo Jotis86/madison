@@ -220,15 +220,40 @@ export async function download(url, { fetch: get = fetch } = {}) {
 
 export const archiveUrl = (version) => `https://github.com/${REPO}/archive/refs/tags/v${version}.tar.gz`
 
-/** The newest release: its version without the `v`. */
+const RELEASES = `https://github.com/${REPO}/releases`
+const TAG = /^v(\d+\.\d+\.\d+)$/
+
+/**
+ * The newest release as github.com names it: the address that it redirects to, which is not asked for. Null for any other answer, also for
+ * the page of another repository or host. `versionOfRedirect` of packages/core/madison/updates/release.ts reads the same redirect.
+ */
+async function redirectedVersion(get) {
+  try {
+    const res = await get(`${RELEASES}/latest`, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(30 * 1000) })
+    const to = res.status >= 300 && res.status < 400 ? (res.headers.get('location') ?? '') : ''
+    const page = `${RELEASES}/tag/`
+    return (to.startsWith(page) && TAG.exec(to.slice(page.length))?.[1]) || null
+  } catch {
+    return null
+  }
+}
+
+/** The newest release: its version without the `v`. GitHub's API refuses a network that asked too often; the web site does not count so. */
 export async function latestVersion({ fetch: get = fetch } = {}) {
   const res = await ask(get, `https://api.github.com/repos/${REPO}/releases/latest`, {
     headers: { accept: 'application/vnd.github+json' },
     signal: AbortSignal.timeout(30 * 1000),
   })
+  if (res.status === 403 || res.status === 429) {
+    const version = await redirectedVersion(get)
+    if (version) return version
+    throw new ArchiveError(
+      `GitHub did not tell which release is the newest (it answered ${res.status}). It can refuse a network that asks too often. Nothing was changed. Run this again in an hour, or from another network.`,
+    )
+  }
   if (!res.ok) throw new ArchiveError(`GitHub answered ${res.status} when asked for the newest release.`)
   const tag = String((await res.json()).tag_name ?? '')
-  const m = /^v(\d+\.\d+\.\d+)$/.exec(tag)
+  const m = TAG.exec(tag)
   if (!m) throw new ArchiveError(`The newest release has a name that I do not know: ${tag}`)
   return m[1]
 }

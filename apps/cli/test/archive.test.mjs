@@ -173,3 +173,81 @@ test('the archive of a release is the tag of that version; the newest release is
   assert.equal(await latestVersion({ fetch: async () => answer('{"tag_name":"v0.2.3"}') }), '0.2.3')
   await assert.rejects(latestVersion({ fetch: async () => answer('{"tag_name":"nightly"}') }), /do not know/)
 })
+
+const API = 'https://api.github.com/repos/zernio-dev/madison/releases/latest'
+const LATEST = 'https://github.com/zernio-dev/madison/releases/latest'
+/** GitHub, whose API answers `api`, and whose page of the newest release answers `page`. `asked`: each request. */
+const gitHub = (api, page) => {
+  const asked = []
+  const fetch = async (url, { method = 'GET', redirect = 'follow' } = {}) => {
+    asked.push([url, method, redirect])
+    if (url === API) return api()
+    if (url === LATEST) return page()
+    throw new Error(`not asked for in this test: ${url}`)
+  }
+  return { asked, fetch }
+}
+const refuses = (status) => () => Response.json({ message: 'API rate limit exceeded for 203.0.113.7.' }, { status })
+const redirects =
+  (location, status = 302) =>
+  () =>
+    new Response(null, { status, headers: { location } })
+
+test('the API of GitHub refuses: the newest release is where its page points to, and that address is not opened', async () => {
+  for (const status of [403, 429]) {
+    const { asked, fetch } = gitHub(refuses(status), redirects('https://github.com/zernio-dev/madison/releases/tag/v0.12.3'))
+    assert.equal(await latestVersion({ fetch }), '0.12.3')
+    assert.deepEqual(asked, [
+      [API, 'GET', 'follow'],
+      [LATEST, 'HEAD', 'manual'],
+    ])
+  }
+})
+
+test('the API of GitHub refuses, and its page names no release of Madison: says what happened and what to do', async () => {
+  const pages = {
+    'another repository': redirects('https://github.com/someone/madison/releases/tag/v0.2.3'),
+    'another repository with a name as long as ours': redirects('https://github.com/zernio-dev/madisom/releases/tag/v0.2.3'),
+    'a repository with a longer name': redirects('https://github.com/zernio-dev/madison-other/releases/tag/v0.2.3'),
+    'another host': redirects('https://github.com.example.com/zernio-dev/madison/releases/tag/v0.2.3'),
+    'a name before the host': redirects('https://github.com@example.com/zernio-dev/madison/releases/tag/v0.2.3'),
+    'no https': redirects('http://github.com/zernio-dev/madison/releases/tag/v0.2.3'),
+    'a path only': redirects('/zernio-dev/madison/releases/tag/v0.2.3'),
+    'a pre-release': redirects('https://github.com/zernio-dev/madison/releases/tag/v0.2.3-rc.1'),
+    'more after the version': redirects('https://github.com/zernio-dev/madison/releases/tag/v0.2.3/../v9.9.9'),
+    'no v': redirects('https://github.com/zernio-dev/madison/releases/tag/0.2.3'),
+    'no release yet': redirects('https://github.com/zernio-dev/madison/releases'),
+    'a redirect to nowhere': () => new Response(null, { status: 302 }),
+    'no redirect': () => new Response('a page', { headers: { location: 'https://github.com/zernio-dev/madison/releases/tag/v0.2.3' } }),
+    'refused too': refuses(429),
+    'no answer': () => {
+      throw new TypeError('fetch failed')
+    },
+  }
+  for (const [name, page] of Object.entries(pages)) {
+    const { asked, fetch } = gitHub(refuses(403), page)
+    await assert.rejects(
+      latestVersion({ fetch }),
+      (error) => {
+        assert.ok(error instanceof ArchiveError, name)
+        assert.equal(
+          error.message,
+          'GitHub did not tell which release is the newest (it answered 403). It can refuse a network that asks too often. Nothing was changed. Run this again in an hour, or from another network.',
+          name,
+        )
+        return true
+      },
+      name,
+    )
+    assert.equal(asked.length, 2, name)
+  }
+})
+
+test('the API of GitHub answers, or fails in another way: nothing more is asked', async () => {
+  const good = gitHub(() => Response.json({ tag_name: 'v0.2.3' }), redirects('https://github.com/zernio-dev/madison/releases/tag/v9.9.9'))
+  assert.equal(await latestVersion(good), '0.2.3')
+  assert.equal(good.asked.length, 1)
+  const down = gitHub(refuses(500), redirects('https://github.com/zernio-dev/madison/releases/tag/v9.9.9'))
+  await assert.rejects(latestVersion(down), /GitHub answered 500 when asked/)
+  assert.equal(down.asked.length, 1)
+})

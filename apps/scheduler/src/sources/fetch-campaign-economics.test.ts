@@ -78,6 +78,9 @@ describe('fetchCampaignEconomics', () => {
     get.mockImplementation(async (path: string) => analytics(path.split('/')[5], path.includes('/2/') ? { backfillPending: true } : {}));
     const result = await fetchCampaignEconomics.fetch(context, { 'campaign-inventory': inventory });
     expect(result.daily.map((d) => d.campaignId)).toEqual(['1', '3']);
+    expect(result.leftOut).toBe(1);
+    get.mockImplementation(async (path: string) => analytics(path.split('/')[5]));
+    expect((await fetchCampaignEconomics.fetch(context, { 'campaign-inventory': inventory })).leftOut).toBe(0);
   });
   it('fails only when every campaign failed', async () => {
     get.mockRejectedValue(new ZernioApiError('boom', 'http', { status: 500 }));
@@ -103,7 +106,7 @@ describe('fetchCampaignEconomics', () => {
     await expect(read()).rejects.toMatchObject({ passing: 'answer 503' });
     get.mockReset();
     get.mockResolvedValue(analytics('x', { backfillPending: true }));
-    await expect(read()).resolves.toEqual({ daily: [] });
+    await expect(read()).resolves.toEqual({ daily: [], leftOut: 3 });
   });
   it('gives no part of the campaigns when the time runs out, in a wait or in a call', async () => {
     const inWait = new AbortController();
@@ -146,7 +149,7 @@ describe('fetchCampaignEconomics', () => {
     }
   });
   it('yields nothing for an empty inventory and fails without one', async () => {
-    await expect(fetchCampaignEconomics.fetch(context, { 'campaign-inventory': [] })).resolves.toEqual({ daily: [] });
+    await expect(fetchCampaignEconomics.fetch(context, { 'campaign-inventory': [] })).resolves.toEqual({ daily: [], leftOut: 0 });
     await expect(fetchCampaignEconomics.fetch(context, {})).rejects.toThrow('campaign inventory unavailable');
   });
 });

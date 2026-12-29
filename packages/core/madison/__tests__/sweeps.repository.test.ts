@@ -6,7 +6,7 @@ import {
   findDailyGap,
   findChangesReadAt,
   findLatestSweepsPerKind,
-  findMissingDays,
+  findLastDailyReads,
   findPartDays,
   findRunningSweep,
   findStop,
@@ -148,13 +148,14 @@ describe('sweeps repository', () => {
     rows = [[JSON.stringify(sources({}))]];
     expect(await findPartDays(fakeDb(), { workspaceId: 'w', customerId: '1234567890' })).toBeNull();
   });
-  it('findMissingDays reads the days from the last daily check that ended well', async () => {
-    const missing = { from: '2026-08-28', to: '2026-09-20' };
-    rows = [[JSON.stringify({ checks: {}, sources: { 'campaign-economics': { status: 'ok', missing } } })]];
-    expect(await findMissingDays(fakeDb(), { workspaceId: 'w', customerId: 'c' })).toEqual(missing);
+  it('findLastDailyReads gives what the last daily check that ended well read, and of which day', async () => {
+    const summary = { checks: {}, sources: { 'campaign-economics': { status: 'ok', leftOut: 1 } } };
+    const report = { kind: 'daily', date: '2026-10-12' };
+    rows = [[JSON.stringify(summary), JSON.stringify(report)]];
+    expect(await findLastDailyReads(fakeDb(), { workspaceId: 'w', customerId: 'c' })).toEqual({ summary, report });
     expect(statements[0].values).toEqual(['w', 'c', 'daily', 'ok', 1]);
     rows = [];
-    expect(await findMissingDays(fakeDb(), { workspaceId: 'w', customerId: 'c' })).toBeNull();
+    expect(await findLastDailyReads(fakeDb(), { workspaceId: 'w', customerId: 'c' })).toBeNull();
   });
   it('findDailyGap reads the last good daily check, and the first one after it that was not', async () => {
     const at = '2026-10-06T05:00:00.000Z';

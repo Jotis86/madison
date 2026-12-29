@@ -17,6 +17,12 @@ export const GEMINI_MODEL_NAMES: Readonly<Record<string, string>> = {
   [GEMINI_SECOND_MODEL]: 'Gemini 3.5 Flash-Lite',
 }
 
+/**
+ * How long the CLI waits for an answer to begin. Its own limit is 60 seconds, and Google can need longer for a long prompt: the CLI then gives
+ * the call up and sends it again, and a call that was given up can cost tokens too.
+ */
+const GEMINI_ANSWER_WAIT_MS = 300_000
+
 export const GEMINI_BASE_SETTINGS = {
   security: {
     auth: { selectedType: 'gemini-api-key' },
@@ -32,6 +38,7 @@ export const GEMINI_BASE_SETTINGS = {
     topicUpdateNarration: false,
     sessionRetention: { enabled: false },
   },
+  model: { requestTimeoutMs: GEMINI_ANSWER_WAIT_MS },
   advanced: { autoConfigureMemory: false },
   experimental: { enableAgents: false, autoMemory: false },
   // No folder tree for the model, no scan of the working folder, and no GEMINI.md search above it.

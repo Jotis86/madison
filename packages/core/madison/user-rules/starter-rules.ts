@@ -38,9 +38,16 @@ export interface StarterRule {
   needs?: AccountFigure;
   /** The first condition says what the rule watches: a check of Madison's that watches the same (starter-cover.ts) makes the suggestion go. */
   conditions: Array<StarterCondition | FittedCondition>;
+  /** The conditions that the rule had before: a person who saved it with them has this rule already, also under another name. */
+  earlier?: StarterCondition[];
+  /** Not suggested while all of Madison's own checks are on for the ad account (`isInFullSet`, starter-cover.ts). */
+  goesWithFullSet?: true;
   why: string;
   fallbackWhy?: string;
 }
+
+/** Starter rules that Madison suggested before: a page that is still open can hold one, and a denial of it is stored as any other. */
+export const EARLIER_STARTER_KEYS: readonly string[] = ['budget-almost-spent'];
 
 export const STARTER_RULES: readonly StarterRule[] = [
   {
@@ -52,6 +59,7 @@ export const STARTER_RULES: readonly StarterRule[] = [
       { metric: 'spend', window: 'yesterday', op: '>=', value: 2, compareTo: 'usual' },
       { metric: 'spend', window: 'yesterday', op: '>=', fit: { figure: 'campaignDailySpend', times: 1 }, fallback: null },
     ],
+    goesWithFullSet: true,
     why: 'A campaign spent {figure} a day (median) from {from} to {to}. Alerts at twice its usual spend and at least {limit} in a day.',
     fallbackWhy: 'It alerts when a campaign spends twice its usual in a day.',
   },
@@ -82,8 +90,14 @@ export const STARTER_RULES: readonly StarterRule[] = [
     conditions: [
       { metric: 'roas', window: 'last_7d', op: '<', value: 1 },
       { metric: 'roas', window: 'last_7d', op: '>', value: 0 },
+      // The value of one conversion says little about the return.
+      { metric: 'conversions', window: 'last_7d', op: '>=', value: 2 },
     ],
-    why: 'Alerts when ROAS over 7 days is under 1.',
+    earlier: [
+      { metric: 'roas', window: 'last_7d', op: '<', value: 1 },
+      { metric: 'roas', window: 'last_7d', op: '>', value: 0 },
+    ],
+    why: 'Alerts when ROAS is under 1 over 7 days, with 2 conversions or more.',
   },
   {
     key: 'delivery-stopped',
@@ -95,14 +109,6 @@ export const STARTER_RULES: readonly StarterRule[] = [
       { metric: 'impressions', window: 'last_7d', op: '>=', value: 1 },
     ],
     why: 'Alerts when a campaign that showed ads in the last 7 days showed none yesterday.',
-  },
-  {
-    key: 'budget-almost-spent',
-    name: 'Budget almost spent',
-    level: 'campaign',
-    every: '1h',
-    conditions: [{ metric: 'budget_used', window: 'today', op: '>=', value: 90 }],
-    why: 'Alerts when a campaign has used 90% of its daily budget.',
   },
   {
     key: 'ctr-low',

@@ -8,15 +8,22 @@ import { fileURLToPath } from 'node:url';
 import { assertConfig } from '@madison/config';
 import { Cron } from 'croner';
 import { redactLogFields } from '@madison/core/api/redact-log-fields';
+import { errorForLog } from '@madison/errors';
 import { redactUrlSecrets } from '@madison/errors/redact';
 import { logger as jsonLogger } from '@madison/core/logger';
 import { ApiError } from '@madison/core/api/errors';
+import { installWorkspaceId } from '@madison/core/madison/active-workspace';
+import { keepAdChangeEnds } from '@madison/core/madison/chat/ad-change-ends';
+import type { ConfirmedChangesDb } from '@madison/core/madison/chat/confirmed-changes';
 import { readCompanyFile } from '@madison/core/madison/brain/company-files';
 import { refreshAccounts } from '@madison/core/madison/config';
 import { retryMissingRules } from '@madison/core/madison/setup/setup-rules';
 import { ROUTINE_CRON, SCHEDULE_TIME_ZONE, SWEEP_CRONS } from '@madison/core/madison/schedule';
 import { loadZernioKey } from '@madison/core/madison/secrets/zernio-key';
+import { readAgentAdChangeResults } from '@madison/core/madison/services/agent-client';
 import { envZernioKey, type ZernioApi, zernioApiKey } from '@madison/core/zernio-api';
+import { startFirstDailies } from './first-daily';
+import { dailyTurns, startMissedDailies } from './missed-daily';
 import { MIN_SECRET_LENGTH, parsePort, startSweepServer, type SweepServer } from './http';
 import { agentEndpoint } from './request-agent-job';
 import {
@@ -34,6 +41,11 @@ const APPLICATION_NAME = 'madison-scheduler';
 /** How long a stop waits for the jobs in flight. A sweep cut short is marked abandoned by a later one. */
 const STOP_TIMEOUT_MS = 10_000;
 const REPEATED_SIGNAL_MS = 1_000;
+/**
+ * The look for a missed daily check: so long after the start, and again so often, so many times at most. The agent service starts too. A look
+ * that finds a round of daily checks does not count.
+ */
+const MISSED_LOOK = { afterMs: 2 * 60_000, againMs: 60_000, times: 10 };
 
 /**
  * The jobs of this process: the shared ones, and `rules`, which only a self-hosted install has. It makes Madison's own rules on a
@@ -236,21 +248,76 @@ export function startScheduler(
     saidMissing = missing;
     return 'client' in zernio ? zernio.client : null;
   };
-  const run = async (job: NodeJob, now: Date) => {
+  /** A daily check can take longer than an hour: the next hourly one does not wait for it, and a stop of the process does. */
+  const afterHourly = async (client: ZernioApi) =>
+    runtime.waitUntil(
+      startFirstDailies({ runtime, client, logger }).catch((error: unknown) => logger.error('The first daily check failed', { error })),
+    );
+  /** How the confirmed ad changes ended that nobody looked at since. The agent service asks Zernio, and nothing is confirmed. */
+  const readEnds = async () => {
+    if (!agent) return;
+    const workspaceId = installWorkspaceId();
+    const ended = await keepAdChangeEnds({
+      workspaceId,
+      inWorkspace: (query) => runtime.withDb((db) => query(db as unknown as ConfirmedChangesDb)),
+      readResults: (confirms) => readAgentAdChangeResults(confirms, agent),
+    });
+    if (ended > 0) logger.info('Confirmed ad changes ended', { ended });
+  };
+  /** A person may have chosen another ad account in the web app since the last run. */
+  const takeAccounts = () => {
     try {
-      // A person may have chosen another ad account in the web app since the last run.
       refreshAccounts();
     } catch (error) {
       logger.error('The changed madison.yaml is not used', { error: error instanceof Error ? error.message : String(error) });
     }
+  };
+  const turns = dailyTurns();
+  const runJob = async (job: NodeJob, now: Date, leaveOut?: ReadonlySet<string>) => {
+    takeAccounts();
     // With no key, nothing runs. Without one in the settings this also reads the key that a person typed, which the rules use too.
     const client = await usableClient();
     if (!client) return;
     if (job === 'rules') await runtime.withDb((db) => retryMissingRules({ db, log: logger }));
-    else await runScheduled({ runtime, client, job, now });
+    else await runScheduled({ runtime, client, job, now, leaveOut });
+    if (job !== 'hourly') return;
+    runtime.waitUntil(
+      readEnds().catch((error: unknown) =>
+        logger.warn('The results of the confirmed ad changes were not read', { error: errorForLog(error) }),
+      ),
+    );
+    await afterHourly(client);
+  };
+  const run = (job: NodeJob, now: Date) => (job === 'daily' ? turns.round((leaveOut) => runJob(job, now, leaveOut)) : runJob(job, now));
+  let stopped = false;
+  let nextLook: ReturnType<typeof setTimeout> | undefined;
+  /** The daily check that was planned earlier today, while this process was stopped. */
+  const lookForMissed = (times: number, waitMs: number) => {
+    nextLook = setTimeout(() => {
+      const look = async () => {
+        if (turns.roundIsOn()) return false;
+        takeAccounts();
+        const client = await usableClient();
+        return client !== null && (await startMissedDailies({ runtime, client, logger, startedAt, turns }));
+      };
+      runtime.waitUntil(
+        look()
+          .catch((error: unknown) => {
+            logger.error('The look for a missed daily check failed', { error });
+            return false;
+          })
+          .then((done) => {
+            const left = turns.roundIsOn() ? times : times - 1;
+            if (!done && !stopped && left > 0) lookForMissed(left, MISSED_LOOK.againMs);
+          }),
+      );
+    }, waitMs);
   };
   const timer = startTimer({ schedules: configuredSchedules(processEnv), timeZone: SCHEDULE_TIME_ZONE, logger, run });
+  // After the timer is set: a daily check that is planned in this moment is one of the timer, or it was missed, and never neither.
+  const startedAt = new Date();
   logger.info('Scheduler started', { nextRuns: timer.next() });
+  lookForMissed(MISSED_LOOK.times, MISSED_LOOK.afterMs);
   // At the start, and not only at the first job. With no answer of the database, the first job asks again.
   if (!envZernioKey(processEnv)) runtime.waitUntil(usableClient().catch(() => {}));
   const secret = processEnv.CRON_SECRET;
@@ -262,13 +329,9 @@ export function startScheduler(
           runtime,
           logger,
           client: zernioClient,
-          beforeSweep: () => {
-            try {
-              refreshAccounts();
-            } catch (error) {
-              logger.error('The changed madison.yaml is not used', { error: error instanceof Error ? error.message : String(error) });
-            }
-          },
+          afterHourly,
+          beforeSweep: takeAccounts,
+          turns,
         },
         host,
         port,
@@ -297,6 +360,8 @@ export function startScheduler(
   return {
     listening,
     stop: async () => {
+      stopped = true;
+      clearTimeout(nextLook);
       const server = await listening;
       await Promise.all([timer.stop(), server?.close()]);
       await runtime.settled();

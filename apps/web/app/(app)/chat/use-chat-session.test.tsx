@@ -115,6 +115,31 @@ it('keeps the state and the time of a turn while the connection is lost, and goe
   expect(state()).toBe('stopped');
 });
 
+it('shows that Madison works in a chat that is opened again while a model says nothing for five minutes', async () => {
+  const event = (seq: number, type: string, payload: object) => ({ seq, sessionId: 's1', ts: '2026-12-21T10:00:00.000Z', type, payload });
+  const events = [event(1, 'user.message', { messageId: 'u1', text: 'Why?' }), event(2, 'session.status', { status: 'running' })];
+  api.getJson.mockResolvedValue({ session: { status: 'running', model: null }, events, now: new Date().toISOString() });
+  const { result } = renderHook(() => useChatSession('s1'));
+  await wait(0);
+  act(() => FakeStream.last.onopen?.());
+  const works = () => {
+    expect(openChatState({ ...result.current, sending: false })).toBe('working');
+    expect(result.current).toMatchObject({ connection: 'live', error: null });
+    expect(result.current.transcript.time?.since).toBe(Date.parse('2026-12-21T10:00:00.000Z'));
+  };
+  works();
+  // The server ends each stream before five minutes, and the page opens the next one.
+  await wait(285_000);
+  works();
+  const first = FakeStream.last;
+  act(() => void first.dispatchEvent(new MessageEvent('rotate', { data: '{}' })));
+  expect(FakeStream.last).not.toBe(first);
+  expect(FakeStream.last.url).toMatch(/after=2$/);
+  act(() => FakeStream.last.onopen?.());
+  await wait(15_000);
+  works();
+});
+
 it('opens a chat again whose history did not load', async () => {
   api.getJson.mockRejectedValueOnce(new Error('Madison does not answer right now. Try again in a minute.'));
   const { result } = renderHook(() => useChatSession('s1'));

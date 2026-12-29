@@ -20,7 +20,7 @@ import { adsText, ZERNIO_CHECKING } from '../setup/connection-text';
 import { SETUP_KEY, useSetup } from '../setup/use-setup';
 import { CLOUD_KEYS_KEY, keyHref, useCloudKeys } from './cloud-keys-api';
 import { ProviderTile } from './CloudKeyRow';
-import { cloudZernioText, KEY_TEXT, needsFix, usesZernioKey } from './connection-states';
+import { cloudZernioText, modelKeyState, needsFix, usesZernioKey } from './connection-states';
 import { Problem } from './Problem';
 import { SettingsPanel } from './SettingsPanel';
 import { useZernioAnswer } from './use-zernio-answer';
@@ -40,7 +40,8 @@ function Fix({ shown, href, label, children }: { shown: boolean; href: string; l
 function ModelRow({ keys }: { keys: CloudKeys }) {
   const { provider, model } = keys.model;
   const name = CLOUD_PROVIDER_KEYS[provider];
-  const text = KEY_TEXT[keys.keys[name].state];
+  const key = keys.keys[name];
+  const text = modelKeyState(key);
   return (
     <ConnectionRow
       icon={<ProviderTile provider={provider} />}
@@ -51,7 +52,7 @@ function ModelRow({ keys }: { keys: CloudKeys }) {
       text={text}
       actions={
         <Fix shown={keys.canChange && needsFix(text)} href={keyHref(name)}>
-          Add key
+          {key.state === 'set' ? 'Change key' : 'Add key'}
         </Fix>
       }
     />

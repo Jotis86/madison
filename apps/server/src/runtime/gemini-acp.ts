@@ -3,6 +3,8 @@
 // refuses every permission request (with Madison's settings the CLI sends none: the MCP proxy is the guard).
 
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { programLineForLog } from '@madison/errors'
+import { ProgramLines, programLine } from './program-lines.ts'
 
 /** A JSON-RPC error the agent sent: `code` and `message` as sent. */
 class AcpError extends Error {
@@ -36,6 +38,8 @@ export class AcpConnection {
   /** Settles when the process has really ended (its 'exit' or 'error'), also after close(): then it writes nothing more. */
   readonly exited: Promise<void>
   private ended: string | null = null
+  /** Each key this process was given, for the lines of the log: an earlier one can still be in what it writes. */
+  private readonly keys = new Set<string | undefined>()
   readonly ready: Promise<{ agentInfo?: { version?: string } }>
 
   constructor(
@@ -51,6 +55,7 @@ export class AcpConnection {
     },
   ) {
     const lineMax = opts.lineMax ?? LINE_MAX
+    this.keys.add(opts.env.GEMINI_API_KEY)
     const start: AcpSpawn = opts.spawn ?? ((c, a, o) => spawn(c, a, { ...o, stdio: ['pipe', 'pipe', 'pipe'] }))
     this.proc = start(command, [...args, '--acp'], {
       env: opts.env,
@@ -83,9 +88,9 @@ export class AcpConnection {
       if (dropping) buf = ''
     })
     this.proc.stderr.setEncoding('utf8')
-    this.proc.stderr.on('data', (chunk: string) => {
-      for (const line of chunk.split('\n')) if (line.trim()) opts.log(`gemini: ${line.slice(0, 500)}`)
-    })
+    const beside = new ProgramLines((line) => opts.log(`gemini: ${programLineForLog('gemini', this.forLog(line, 500))}`))
+    this.proc.stderr.on('data', (chunk: string) => beside.push(chunk))
+    this.proc.stderr.on('end', () => beside.end())
     this.exited = new Promise((resolve) => {
       // 'error' also comes for a failed kill of a process that still runs: only one that never started has ended.
       this.proc.on('error', () => {
@@ -108,6 +113,11 @@ export class AcpConnection {
 
   get closed(): boolean {
     return this.ended !== null
+  }
+
+  /** A text of the process as the log may show it: masked, and then cut to `chars`. */
+  forLog(text: string, chars: number): string {
+    return programLine(text, this.keys, chars)
   }
 
   private onLine(line: string, log: (msg: string) => void): void {
@@ -133,7 +143,7 @@ export class AcpConnection {
     try {
       msg = JSON.parse(line)
     } catch {
-      return log(`gemini: not JSON on stdout: ${line.slice(0, 200)}`)
+      return log(`gemini: not JSON on stdout: ${programLineForLog('gemini', this.forLog(line, 200))}`)
     }
     if (msg.method && msg.id !== undefined) {
       // A request of the agent: Madison grants nothing it asks for.
@@ -196,6 +206,7 @@ export class AcpConnection {
 
   request(method: string, params: unknown): Promise<unknown> {
     if (this.ended) return Promise.reject(new Error(this.ended))
+    if (method === 'authenticate') this.keys.add((params as { _meta?: { 'api-key'?: string } })._meta?.['api-key'])
     const id = this.nextId++
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject })

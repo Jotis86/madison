@@ -16,6 +16,7 @@ import { createHash } from 'node:crypto'
 import type { CallbackTarget } from '../config.ts'
 import { StoredSecret } from '../zernio-key.ts'
 import type { CodexLogin } from './codex-config.ts'
+import { keepOutOfLog } from './program-lines.ts'
 
 /** The forms the web app takes (KEY_PATTERNS in packages/core/madison/providers/providers.ts, which this service cannot import). */
 const OPENAI_KEY = /^sk-[A-Za-z0-9_-]{20,400}$/
@@ -64,6 +65,8 @@ function readEndpoint(body: Record<string, unknown>): string | null {
   } catch {
     throw new Error('answered in an unknown form')
   }
+  // What this gives is a longer text, and not the key itself.
+  keepOutOfLog(key)
   return JSON.stringify({ key, url })
 }
 

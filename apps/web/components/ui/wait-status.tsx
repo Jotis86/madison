@@ -1,5 +1,7 @@
 'use client';
 
+import { isValidElement, type ReactElement } from 'react';
+
 import { useSupportChat } from '@/components/shell/SupportChat';
 import { Button } from '@/components/ui/button';
 import { Callout } from '@/components/ui/callout';
@@ -80,7 +82,7 @@ export function ContactSupport({ problem = '', leave }: { problem?: string; leav
 /**
  * A wait that ended with no result, in black and white: what happened, then Try again and Contact support. It stays until the person does
  * something. `way`: the one page where the person does what is missing, in place of Contact support. A page of Zernio opens beside Madison,
- * so Try again stays for after it. A page of Madison opens in this tab, and is the only button.
+ * so Try again stays for after it. A page of Madison opens in this tab, and is the only button, as a button that is given in its place.
  */
 export function WaitProblem({
   children,
@@ -93,11 +95,13 @@ export function WaitProblem({
   children: string;
   onRetry?: () => void;
   retryText?: string;
-  way?: { text: string; href: string };
+  way?: { text: string; href: string } | ReactElement;
   leave?: () => void;
   tone?: 'danger' | 'info';
 }) {
-  const leaves = way?.href.startsWith('/') ?? false;
+  const button = isValidElement(way) ? way : null;
+  const link = way && !isValidElement(way) ? way : null;
+  const leaves = button !== null || (link?.href.startsWith('/') ?? false);
   return (
     <Callout
       icon={tone === 'info' ? Info : ErrorCircle}
@@ -106,10 +110,11 @@ export function WaitProblem({
       actionBelow
       action={
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 pt-1">
-          {way ? (
+          {button}
+          {link ? (
             <Button asChild size="sm" variant="outline">
-              <a href={way.href} {...(leaves ? {} : { target: '_blank', rel: 'noopener noreferrer' })}>
-                {way.text}
+              <a href={link.href} {...(leaves ? {} : { target: '_blank', rel: 'noopener noreferrer' })}>
+                {link.text}
               </a>
             </Button>
           ) : null}

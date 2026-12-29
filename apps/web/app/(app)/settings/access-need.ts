@@ -5,12 +5,17 @@ import { createContext, useContext } from 'react';
 import type { SetupStatus } from '@madison/core/madison';
 import type { MadisonPlatform } from '@madison/core/madison/config';
 import type { CloudKeys } from '@madison/core/madison/setup/cloud-keys-contract';
+import type { FacebookCheck } from '@madison/core/madison/setup/contract';
 
 /**
  * What Madison needs from a person at Zernio, said by one bar over every page of a hosted workspace (AccessBar): the Zernio login ended, the
- * login of a watched ad account ended, or the login may only read, so there are no alerts.
+ * login of a watched ad account ended, or the login may only read, so there are no alerts. `saysStep`: the bar tells this person the step of
+ * `facebookCheck` now. Not while it says what came of the way to Zernio, nor to a member, who reads whom to ask.
  */
-export type AccessNeed = { kind: 'zernio' } | { kind: 'ads'; platform: MadisonPlatform } | { kind: 'right' };
+export type AccessNeed =
+  | { kind: 'zernio' }
+  | { kind: 'ads'; platform: MadisonPlatform; facebookCheck?: FacebookCheck; saysStep?: true }
+  | { kind: 'right' };
 
 export const AccessNeedContext = createContext<AccessNeed | null>(null);
 
@@ -31,7 +36,7 @@ export function accessNeedOf(
   if (login.state === 'reconnect') return { kind: 'zernio' };
   // A login of an ad platform where no ad account is chosen stops nothing.
   const ended = setup?.ads.find(({ state, customerId }) => state === 'reconnect' && customerId !== null);
-  if (ended) return { kind: 'ads', platform: ended.platform };
+  if (ended) return { kind: 'ads', platform: ended.platform, ...(ended.facebookCheck && { facebookCheck: ended.facebookCheck }) };
   const reads = login.state === 'connected' && !login.mayWrite && setup?.zernio !== 'wrong_key';
   return reads && !rightIsSaid ? { kind: 'right' } : null;
 }

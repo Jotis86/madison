@@ -1,4 +1,4 @@
-import type { ReactNode, Ref } from 'react';
+import { type ReactNode, type Ref, useId } from 'react';
 
 import { StatusPill } from '@/components/ui/status-pill';
 import { cn } from '@/libs/utils/cn';
@@ -46,20 +46,35 @@ export function ConnectionRow({
   /** Under the row, across its width. */
   children?: ReactNode;
 }) {
+  const id = useId();
+  const says = pill && text;
   return (
-    <div ref={ref} className="flex flex-wrap items-center gap-x-4 gap-y-3 px-4 py-3" role="group" aria-label={label}>
+    <div
+      ref={ref}
+      className="flex flex-wrap items-center gap-x-4 gap-y-3 px-4 py-3"
+      role="group"
+      aria-label={label}
+      // A screen reader hears the state with the row, and the title when the name of the row is another one.
+      aria-describedby={says ? `${label === title ? '' : `${id}-title `}${id}-state` : undefined}
+    >
       <div className={cn('flex min-w-0 flex-1 items-center gap-3', tight ? 'basis-20' : 'basis-56')}>
         {icon}
         <div className="min-w-0">
           {name && nameFirst ? <p className="text-base font-semibold text-foreground [overflow-wrap:anywhere]">{name}</p> : null}
-          <p className={cn('text-sm text-foreground', !(name && nameFirst) && 'font-medium')}>{title}</p>
+          <p id={`${id}-title`} className={cn('text-sm text-foreground', !(name && nameFirst) && 'font-medium')}>
+            {title}
+          </p>
           {name && !nameFirst ? <p className="text-sm text-foreground [overflow-wrap:anywhere]">{name}</p> : null}
           {detail ? <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{detail}</p> : null}
           {text?.help ? <p className="text-sm text-muted-foreground">{text.help}</p> : null}
         </div>
       </div>
       <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2">
-        {pill && text ? <StatusPill label={text.label} variant={text.variant} /> : null}
+        {says ? (
+          <span id={`${id}-state`} className="contents">
+            <StatusPill label={says.label} variant={says.variant} />
+          </span>
+        ) : null}
         {actions}
       </div>
       {children ? <div className="min-w-0 basis-full space-y-2 empty:hidden">{children}</div> : null}

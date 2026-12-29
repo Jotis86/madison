@@ -9,14 +9,10 @@ import { activeWorkspaceId } from '../active-workspace';
 import { cloudMode } from '../install-mode';
 import { workspaceContext } from '../workspace-context';
 import { readZernioLogin } from '../zernio-login/login';
-import { BUSY_WAIT_S, ZERNIO_IS_BUSY, type ZernioPage } from './connect-contract';
+import { BUSY_WAIT_S, BY_RIGHTS, ZERNIO_IS_BUSY, type ZernioPage } from './connect-contract';
+import { rightsRefusal } from './rights-refusal';
 import { needsZernio } from './zernio-billing';
 
-/**
- * The right can be missing in the login of Madison, or the person has it not in their Zernio workspace: Zernio does not say which. The page adds
- * the other way out, where the person can go it (`rightsAgain`).
- */
-export const NO_RIGHT = 'Zernio did not allow this for your Zernio login. Ask an owner of your Zernio workspace.';
 const NOT_ACCEPTED = 'Zernio did not take this, and Madison does not know why.';
 
 /** Zernio asks the ad platform before it answers. */
@@ -43,8 +39,6 @@ async function hasOwnLogin(): Promise<boolean> {
   }
 }
 const atConnection = (): { zernioPage: ZernioPage } => ({ zernioPage: cloudMode() ? 'connection' : 'settings' });
-/** The place for a refusal by rights (`NO_RIGHT`). */
-export const rightsPage = (): ZernioPage => (cloudMode() ? 'rights' : 'settingsRights');
 
 /** Madison has nothing to ask Zernio with. */
 function noKey(): ApiError {
@@ -186,21 +180,21 @@ async function relayed(error: unknown, { late, mayHaveChanged }: Said): Promise<
       details: { reason: ZERNIO_IS_BUSY, waitSeconds: retryAfterSeconds ?? BUSY_WAIT_S },
     });
   if (status && status >= 400 && status < 500) {
-    const needs = needsZernio(error.details);
-    const page = needs ? needs.page : status === 403 ? rightsPage() : undefined;
+    const needed = needsZernio(error.details);
+    const byRights = !needed && status === 403;
+    const known = byRights ? await rightsRefusal() : needed;
+    const details = { ...(known?.page ? { zernioPage: known.page } : {}), ...(byRights ? { reason: BY_RIGHTS } : {}) };
     return new ApiError({
       code: ErrorCodes.INVALID_RESOURCE_STATE,
       status: status === 404 ? 404 : 409,
       message:
-        needs?.text ??
-        (status === 403
-          ? NO_RIGHT
-          : notKnown(
-              `Zernio set-up, answer ${status}`,
-              code,
-              mayHaveChanged || wrote || status === 408 ? NOT_ACCEPTED : `${NOT_ACCEPTED} Nothing is changed.`,
-            )),
-      ...(page ? { details: { zernioPage: page } } : {}),
+        known?.text ??
+        notKnown(
+          `Zernio set-up, answer ${status}`,
+          code,
+          mayHaveChanged || wrote || status === 408 ? NOT_ACCEPTED : `${NOT_ACCEPTED} Nothing is changed.`,
+        ),
+      ...(Object.keys(details).length > 0 ? { details } : {}),
     });
   }
   const message = late && error.reason === 'timeout' ? late : `${whatFailed(error)} Try again.`;

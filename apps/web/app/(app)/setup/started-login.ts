@@ -10,13 +10,15 @@ export interface StartedLogin {
   platform: MadisonPlatform;
   /** A Reconnect of a login whose ad account is chosen already: nothing to choose after it. */
   again: boolean;
+  /** The platform had a login already, or can have had one: when this one fails, only the new one is not connected. */
+  hasLogin?: boolean;
   /** The page has asked, and it had no result. It is kept: the row says so also after a reload, and another tab can still finish it. */
   told?: boolean;
 }
 
 const KEY = 'madison-ads-login';
 /** As the server's own record (TTL_MS of libs/setup/pending-connects.ts): after it the login is over. */
-const TTL_MS = 60 * 60 * 1000;
+const TTL_MS = 3 * 60 * 60 * 1000;
 
 function put(value: object): void {
   try {
@@ -56,7 +58,13 @@ export function startedLogin(): StartedLogin | null {
     const kept = JSON.parse(localStorage.getItem(KEY) ?? 'null') as (Partial<StartedLogin> & { at?: number }) | null;
     if (!kept || typeof kept.state !== 'string' || typeof kept.at !== 'number' || Date.now() - kept.at > TTL_MS) return null;
     if (kept.platform !== 'google' && kept.platform !== 'meta') return null;
-    return { state: kept.state, platform: kept.platform, again: kept.again === true, told: kept.told === true };
+    return {
+      state: kept.state,
+      platform: kept.platform,
+      again: kept.again === true,
+      hasLogin: kept.hasLogin === true,
+      told: kept.told === true,
+    };
   } catch {
     return null;
   }

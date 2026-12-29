@@ -11,6 +11,7 @@ import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readSync, renam
 import { join } from 'node:path'
 import type { McpServerConfig } from '@anthropic-ai/claude-agent-sdk'
 import { InputQueue } from '../input-queue.ts'
+import { modelErrorForLog } from '../last-calls.ts'
 import { type McpProxy, type ProxyScope, THREAD_HEADER } from '../mcp-proxy.ts'
 import { AcpConnection, type AcpSpawn, type SessionUpdate } from './gemini-acp.ts'
 import { GEMINI_CLI_VERSION, geminiEnv, writeGeminiHome, type GeminiHome } from './gemini-config.ts'
@@ -720,6 +721,11 @@ export class GeminiHost {
     return this.home?.cwd ?? join(this.opts.root, 'work')
   }
 
+  /** The folder of a session that nobody resumes: the same settings but for the number of tries (gemini-config.ts). */
+  get jobsCwd(): string {
+    return this.home?.jobsCwd ?? join(this.opts.root, 'jobs')
+  }
+
   /**
    * The startup check: the CLI starts and is of Madison's version (no model call, no tokens spent). The servers are the
    * ones its settings name: a session gets them through the proxy.
@@ -789,7 +795,7 @@ export function geminiProcess(
   const untrack = host.track()
   // The model of the CLI this session runs on: a new choice reaches the next one.
   const runningModel = host.runningModel
-  const cwd = host.cwd
+  const cwd = opts.ephemeral ? host.jobsCwd : host.cwd
   let calls: SessionToolCalls | null = null
   const lookup =
     opts.lookup ??
@@ -852,7 +858,7 @@ export function geminiProcess(
         const message = (err as Error)?.message ?? String(err)
         if (/Invalid session identifier|Session not found|No session found/i.test(message)) {
           // The CLI's text names its folders: the log has it, the chat only the reason.
-          host.opts.log(`gemini: session ${resumeId} not loaded: ${message.slice(0, 500)}`)
+          host.opts.log(`gemini: session ${resumeId} not loaded: ${modelErrorForLog('gemini', conn.forLog(message, 500))}`)
           throw new Error(`No conversation found with session ID: ${resumeId}`)
         }
         throw err

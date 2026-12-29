@@ -21,6 +21,7 @@ import {
   type AgentRunSync,
 } from './agent-workspaces.ts'
 import type { Overlay } from './overlay.ts'
+import { keysIn, programLine, ProgramLines } from './runtime/program-lines.ts'
 import { defaultTranscriptsRoot, Workspaces } from './staging.ts'
 
 const execFileAsync = promisify(execFile)
@@ -182,7 +183,8 @@ const SUDO_ENV = { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' }
 
 /**
  * The SDK's `spawnClaudeCodeProcess` for the agent user. The MCP config goes into a file in `runDir` (mode 640, the
- * folder's group), which is deleted when the CLI exits. The CLI's stderr goes to `onStderr`, line by line.
+ * folder's group), which is deleted when the CLI exits. The CLI's stderr goes to `onStderr`, line by line, as the log
+ * may show it (runtime/program-lines.ts).
  */
 export function agentSpawner(
   agent: AgentUser,
@@ -217,9 +219,10 @@ export function agentSpawner(
     child.once('exit', cleanup)
     child.once('error', cleanup)
     child.stderr?.setEncoding('utf8')
-    child.stderr?.on('data', (data: string) => {
-      for (const line of data.split('\n')) if (line.trim()) onStderr(line)
-    })
+    const keys = keysIn(opts.env)
+    const lines = new ProgramLines((line) => onStderr(programLine(line, keys, 500)))
+    child.stderr?.on('data', (data: string) => lines.push(data))
+    child.stderr?.on('end', () => lines.end())
     return child as SpawnedProcess
   }
 }

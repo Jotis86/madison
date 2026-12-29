@@ -1,6 +1,7 @@
 import type { MadisonPlatform } from '@madison/core/madison/config';
 import {
   BUSY_WAIT_S,
+  BY_RIGHTS,
   CHOOSE_AD_ACCOUNT,
   LISTS_ARE_BUSY,
   NOT_CONNECTED,
@@ -21,6 +22,7 @@ import { failedRequest } from '@/libs/failed-request';
 import { timedFetch } from '@/libs/timed-fetch';
 
 import { deleteJson, postJson, readError } from '../paged-list';
+import { loginName } from './connection-text';
 
 const API = '/api/setup';
 /** Just over the limit of the route (`maxDuration`, 60 s), whose own answer has the better words. */
@@ -96,9 +98,11 @@ export class DoInZernioFirst extends Error {
   }
 }
 
-async function refusalOf(response: Response, options?: { writes: boolean }): Promise<Error> {
-  const { message, details } = await failedRequest(response, options);
+/** `byRights`: what the page says first when Zernio refused by rights. */
+async function refusalOf(response: Response, { byRights, ...options }: { writes?: boolean; byRights?: string } = {}): Promise<Error> {
+  const { message: said, details } = await failedRequest(response, options);
   const { zernioPage, reason, waitSeconds } = (details ?? {}) as { zernioPage?: unknown; reason?: unknown; waitSeconds?: unknown };
+  const message = byRights && reason === BY_RIGHTS ? `${byRights} ${said}` : said;
   if (reason === LISTS_ARE_BUSY) return new ListsAreBusy(message);
   if (reason === ZERNIO_IS_BUSY) return new ZernioIsBusy(message, typeof waitSeconds === 'number' ? waitSeconds : BUSY_WAIT_S);
   const page = zernioPageOf(zernioPage);
@@ -107,8 +111,12 @@ async function refusalOf(response: Response, options?: { writes: boolean }): Pro
   return isFinal ? new RefusedForGood(message) : new Error(message);
 }
 
-/** Zernio's own page for the login of an ad platform; it sends the person back to this page of Madison. */
-export async function startConnect(platform: MadisonPlatform, from: ConnectReturn): Promise<{ url: string; state: string }> {
+/** Zernio's own page for the login of an ad platform; it sends the person back to this page of Madison. `isNew`: as in `loginName`. */
+export async function startConnect(
+  platform: MadisonPlatform,
+  from: ConnectReturn,
+  isNew: boolean,
+): Promise<{ url: string; state: string }> {
   const response = await timedFetch(`${API}/connect`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -118,7 +126,7 @@ export async function startConnect(platform: MadisonPlatform, from: ConnectRetur
   });
   leaveWhenSignedOut(response);
   if (response.ok) return (await response.json()) as { url: string; state: string };
-  throw await refusalOf(response, { writes: true });
+  throw await refusalOf(response, { writes: true, byRights: `${loginName(platform, isNew)} is not connected.` });
 }
 
 /**

@@ -1,3 +1,5 @@
+import type { MadisonConfig } from '../config';
+import { checkOf, type MadisonRuleDefinition, madisonRules, makesNow } from '../rules/definitions';
 import type { StarterRule } from './starter-rules';
 
 /**
@@ -15,6 +17,9 @@ import type { StarterRule } from './starter-rules';
  * account may never reach that minimum, and a missed alert is worse than two alerts on a large account. So no account is looked at here.
  *
  * With these rules none of Madison's checks covers a starter today. A new check can: the table test then fails, so that it is a choice.
+ *
+ * One starter goes for another reason (`goesWithFullSet`): together, Madison's checks tell it earlier, so it is not suggested while all of
+ * them are really on (`isInFullSet`).
  */
 
 interface Leaf {
@@ -32,6 +37,14 @@ export interface CheckShape {
   level: string;
   conditions: unknown;
   filters?: unknown;
+}
+
+/** An active check of Madison on an ad account, as it is in Zernio now. A person can have changed it. */
+export interface OwnCheck extends CheckShape {
+  /** Which one it is (`checkOf`). */
+  check?: string;
+  subjects?: Readonly<Record<string, unknown>>;
+  trigger?: unknown;
 }
 
 const isLeaf = (value: unknown): value is Leaf =>
@@ -117,5 +130,57 @@ export function covers({ starter, check }: { starter: Pick<StarterRule, 'level' 
       spanOf(theirs.window) === spanOf(mine.window) &&
       alertsNoLater(theirs, mine) &&
       !guards.some((guard) => asksForMore(guard, asked)),
+  );
+}
+
+const isGiven = (value: unknown) => value !== undefined && value !== null && !(Array.isArray(value) && value.length === 0);
+
+/** The fields that a rule filters by. Zernio can name the kind of change in the field itself (`days_since_goal_change`). */
+const filterFieldsOf = (filters: unknown): string[] =>
+  Array.isArray(filters)
+    ? filters.map(({ field }: { field?: unknown }) => String(field).replace(/^days_since_\w+_change$/, 'days_since_change'))
+    : [];
+
+/** All campaigns and all the time, as Madison makes it: a person has not limited it to a part of them, or to some days or hours. */
+function isWhole({ subjects, trigger, filters }: OwnCheck, made: MadisonRuleDefinition): boolean {
+  const { startsAt, endsAt, quietHours } = (trigger ?? {}) as { startsAt?: unknown; endsAt?: unknown; quietHours?: unknown };
+  const fields = filterFieldsOf(made.body.filters);
+  return (
+    ![subjects?.campaignIds, subjects?.groups, startsAt, endsAt, quietHours].some(isGiven) &&
+    filterFieldsOf(filters).every((field) => fields.includes(field))
+  );
+}
+
+/**
+ * Whether all the checks that Madison makes for this ad account are on in Zernio (`active`, not the plan), and one of them tells what the
+ * starter would: the same metric against its usual, in the same direction, at its limit or before. One that is missing, paused, limited to
+ * a part, or that Madison cannot read is not on: then the starter is suggested.
+ */
+export function isInFullSet({
+  starter,
+  config,
+  active,
+}: {
+  starter: Pick<StarterRule, 'conditions' | 'goesWithFullSet'>;
+  config: MadisonConfig;
+  active: readonly OwnCheck[];
+}): boolean {
+  const [mine]: readonly Leaf[] = starter.conditions;
+  if (!starter.goesWithFullSet || !mine) return false;
+  const on = madisonRules(config)
+    .filter(({ checkKey }) => makesNow(checkKey))
+    .map((made) => active.find((one) => one.check === checkOf(made) && one.level === made.body.level && isWhole(one, made)));
+  if (on.includes(undefined)) return false;
+  return on.some(
+    (check) =>
+      check !== undefined &&
+      !onlyRecentlyChanged(check) &&
+      triggersOf(check.conditions).some(
+        ({ main }) =>
+          main.metric === mine.metric &&
+          main.compareTo === mine.compareTo &&
+          directionOf(main.op) === directionOf(mine.op) &&
+          Number(main.value) <= Number(mine.value),
+      ),
   );
 }

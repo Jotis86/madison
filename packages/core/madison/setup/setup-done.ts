@@ -4,6 +4,7 @@ import { getDb } from '../../db';
 import { madisonState } from '../../db/schema/madison-state';
 import { madisonAudit } from '../../db/schema/madison-tenancy';
 import { activeWorkspaceId } from '../active-workspace';
+import type { MadisonDb } from '../types';
 
 /** The row of `madison_state` that says the person pressed "Open Madison" on the set-up page. No ad account has this id, and its other columns stay empty. */
 export const SETUP_DONE = 'install:setup-done';
@@ -12,15 +13,15 @@ export const SETUP_DONE = 'install:setup-done';
  * adopted the workspace (its `workspace.adopted` audit row, cloud/adopt.ts) does not count: the adoption starts its ad accounts
  * again, so its owner goes through the set-up once more. A Done after the adoption counts.
  */
-export async function wasSetupDone(): Promise<boolean> {
-  const rows = await getDb()
+export async function wasSetupDone(db: MadisonDb = getDb(), workspaceId: string = activeWorkspaceId()): Promise<boolean> {
+  const rows = await db
     .select({ id: madisonState.customerId })
     .from(madisonState)
     .where(
       and(
-        eq(madisonState.workspaceId, activeWorkspaceId()),
+        eq(madisonState.workspaceId, workspaceId),
         eq(madisonState.customerId, SETUP_DONE),
-        notExists(adoptedAfter(madisonState.updatedAt)),
+        notExists(adoptedAfter(madisonState.updatedAt, db, workspaceId)),
       ),
     )
     .limit(1);
@@ -28,17 +29,11 @@ export async function wasSetupDone(): Promise<boolean> {
 }
 
 /** The adoption of the workspace, when it is newer than the row that the query looks at, by the time in this column of it. */
-export const adoptedAfter = (time: AnyPgColumn) =>
-  getDb()
+export const adoptedAfter = (time: AnyPgColumn, db: MadisonDb = getDb(), workspaceId: string = activeWorkspaceId()) =>
+  db
     .select({ id: madisonAudit.id })
     .from(madisonAudit)
-    .where(
-      and(
-        eq(madisonAudit.workspaceId, activeWorkspaceId()),
-        eq(madisonAudit.action, 'workspace.adopted'),
-        gt(madisonAudit.createdAt, time),
-      ),
-    );
+    .where(and(eq(madisonAudit.workspaceId, workspaceId), eq(madisonAudit.action, 'workspace.adopted'), gt(madisonAudit.createdAt, time)));
 
 /**
  * Marks the set-up as finished now: a second press moves the time of the mark, so that a Done after an adoption counts. True for the

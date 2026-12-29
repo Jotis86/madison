@@ -30,8 +30,8 @@ RUN --mount=type=cache,target=/pnpm-store pnpm install --frozen-lockfile --store
 COPY apps/web apps/web
 COPY apps/scheduler apps/scheduler
 COPY packages packages
-# The rule for the files of Madison and of the company, which the Brain page shares with the agent service.
-COPY apps/server/src/agent-paths.ts apps/server/src/
+# The rules for the files of Madison and of the company, and for the example product, which the Brain page shares with the agent service.
+COPY apps/server/src/agent-paths.ts apps/server/src/example-product.ts apps/server/src/
 # A checkout with a strict umask has files that only their owner can read. The images run as another user.
 RUN chmod -R a+rX package.json apps packages
 # The build renders each page up to its sign-in check, which needs its settings. These hold for this one command only: the

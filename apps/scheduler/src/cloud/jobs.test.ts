@@ -111,6 +111,24 @@ describe('runAgentJobWorkflow', () => {
     const closedWithFirst = { status: 'closed', close: { status: 'failed', error: busy.error } };
     const lineOf = (ports: Ports) => vi.mocked(ports.logger.info).mock.calls.filter(([text]) => text === 'Second try of a report');
 
+    it('runs a daily review once more that had begun, with the same model, and no other kind of job', async () => {
+      const begun = { status: 'failed' as const, error: busy.error, begunModel: model };
+      const review = { ...job, kind: 'daily-review' as const, params: { date: '2026-12-21' } };
+      const ports = fakePorts({ runner: answers(begun, begun) });
+      const { step, wakes } = fakeStep();
+      expect(await runAgentJobWorkflow({ job: review, step, ports })).toEqual(closedWithFirst);
+      // The second one ended in the same way: there is no third.
+      expect(vi.mocked(ports.runner.runJob).mock.calls.map((call) => call[4 as never])).toEqual([undefined, model]);
+      expect(wakes).toEqual([new Date(START.getTime() + HOUR / 2 + spreadMs(job.jobId))]);
+      expect(ports.mayRunAgain).toHaveBeenLastCalledWith(review, model);
+      // Until then the row waits for a result, so no page says that the review failed.
+      expect(ports.close).toHaveBeenCalledOnce();
+
+      const other = fakePorts({ runner: answers(begun, done) });
+      expect(await runAgentJobWorkflow({ job, step: fakeStep().step, ports: other })).toEqual(closedWithFirst);
+      expect(other.runner.runJob).toHaveBeenCalledOnce();
+    });
+
     it('runs once more after half an hour, with a new input and the same model, and stores one result', async () => {
       const inputs = [{ findings: ['old'] }, { findings: [] }];
       const ports = fakePorts({
@@ -688,6 +706,17 @@ describe('agentJobOf', () => {
         message: 'agent output does not fit the hourly-triage input: findings[0]: finding 65f0000000000000000000f9 is not in the input',
       },
     });
+  });
+
+  it('keeps an answer that reviews a finding twice, with the first review, and says it in the log', () => {
+    const findingId = '65f0000000000000000000f1';
+    const review = { findingId, important: false, verdict: 'noise', confidence: 0.9, cause: 'c', explanation: 'e', proposedFix: null };
+    const out = of({ ...TRIAGE, findings: [review, { ...review, explanation: 'other' }] }, { findings: [{ id: findingId }] });
+    expect(out).toMatchObject({ status: 'succeeded', error: null, result: { findings: [review] } });
+    expect(logger.info).toHaveBeenCalledWith(
+      `Agent job: findings[1]: dropped, finding ${findingId} is reviewed twice, and differs from the first`,
+      expect.objectContaining({ kind: 'hourly-triage' }),
+    );
   });
 
   it("checks the result's shape before the rules, which would reshape it", () => {

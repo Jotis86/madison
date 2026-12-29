@@ -300,7 +300,7 @@ test("file checks: frontmatter, named paths and a product file's sections", () =
 test('GET /catalog needs the bearer; a message keeps its text in the event and reaches Claude with the note', async () => {
   const { root, cleanup } = fixture(FILES)
   try {
-    const events: { type: string; payload: { text: string } }[] = []
+    const events: { type: string; payload: { text: string; note?: string } }[] = []
     const submitted: { text: string }[] = []
     const store = {
       getSession: () => ({ id: A, status: 'idle' }),
@@ -325,11 +325,11 @@ test('GET /catalog needs the bearer; a message keeps its text in the event and r
     assert.equal(res.status, 200)
     assert.deepEqual(await res.json(), readCatalog(root))
 
-    const send = (text: string, n: number) =>
+    const send = (text: string, n: number, more: object = {}) =>
       app.request(`/sessions/${A}/messages`, {
         method: 'POST',
         headers: { ...auth, 'content-type': 'application/json' },
-        body: JSON.stringify({ messageId: String(n).repeat(24), text, userEmail: 'a@example.com' }),
+        body: JSON.stringify({ messageId: String(n).repeat(24), text, userEmail: 'a@example.com', ...more }),
       })
     const typed = '/google-ads-headlines for @assets/brand/colors.md'
     assert.equal((await send(typed, 1)).status, 202)
@@ -343,6 +343,11 @@ test('GET /catalog needs the bearer; a message keeps its text in the event and r
     assert.match(first!, /^\[Note from the Madison chat/)
     assert.ok(first!.endsWith(typed))
     assert.equal(second, 'what is /admin/ads and who is a@b.co?', 'nothing picked, nothing added')
+
+    const note = '[Madison: the ad change "Shoes" is on the ad network.]'
+    assert.equal((await send('Go on', 3, { note })).status, 202)
+    assert.equal(submitted.at(-1)?.text, `${note}\n\nGo on`)
+    assert.deepEqual([events[2]!.payload.text, events[2]!.payload.note], ['Go on', note])
   } finally {
     cleanup()
   }

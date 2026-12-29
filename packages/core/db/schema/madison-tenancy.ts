@@ -29,7 +29,8 @@ import { WORKSPACE_ID_PATTERN } from '../workspace-setting';
 // functions `madison_memberships_of` and `madison_invite_by_token` (migration 0020), which give only that person's rows and
 // that one invite; and the invites that wait for a person, for the offer at the sign-in, through `madison_invites_of_person`
 // (migration 0022). Whether staff stopped the whole service is one yes or no of `madison_service_stopped` (migration 0024), from
-// audit rows of no workspace. `madison_workspace_settings`, `madison_usage` and `madison_audit` are ordinary workspace tables. A person has one role in a
+// audit rows of no workspace. Which workspaces have something for the daily purge: `madison_workspaces_with_due_deletes` (migration
+// 0025), which gives ids only. `madison_workspace_settings`, `madison_usage` and `madison_audit` are ordinary workspace tables. A person has one role in a
 // workspace: the role checks refuse better-auth's lists of roles (`admin,member`) and roles of its own.
 
 export const MADISON_WORKSPACE_STATUSES = ['active', 'suspended', 'deleting'] as const;

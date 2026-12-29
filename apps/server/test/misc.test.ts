@@ -184,6 +184,30 @@ test('callback drops the backlog on 404 only', async () => {
   assert.equal(store.getAckedSeq(A), 5)
 })
 
+test('callback keeps the events that wait when the app answers 403, and sends them again', async () => {
+  const refused = () => Response.json({ error: 'refused' }, { status: 403 })
+  const { store, sender, calls, sleeps } = callbackFixture([
+    refused,
+    () => {
+      assert.equal(store.getAckedSeq(A), 0)
+      return refused()
+    },
+    ack(2),
+  ])
+  for (let i = 0; i < 2; i++) store.append(A, 'x', {})
+  await sender.notify(A)
+  assert.deepEqual(
+    calls.map((c) => c.seqs),
+    [
+      [1, 2],
+      [1, 2],
+      [1, 2],
+    ],
+  )
+  assert.deepEqual(sleeps, [1000, 2000])
+  assert.equal(store.getAckedSeq(A), 2)
+})
+
 test('callback halves a batch the app refuses as too large, then goes back to full batches', async () => {
   const { store, sender, calls, sleeps } = callbackFixture([() => new Response('', { status: 413 }), ack(1), ack(3)])
   for (let i = 0; i < 3; i++) store.append(A, 'x', {})

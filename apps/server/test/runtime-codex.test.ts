@@ -175,6 +175,7 @@ test('config: Madison sets every switch; an API key goes through its own provide
     'shell_tool = false',
     'multi_agent = false',
     'default_mode_request_user_input = true',
+    '[features.code_mode]\ndirect_only_tool_namespaces = ["message_user","mcp__zernio"]',
     '[agents]\nenabled = false',
     'name = "skill-installer"\nenabled = false',
     '[mcp_servers.zernio]\nurl = "http://127.0.0.1:8787/mcp-proxy/zernio"\nbearer_token_env_var = "MADISON_PROXY_KEY"',
@@ -1785,4 +1786,60 @@ test('a line of Codex over the limit is dropped, not the process; a reply in it 
   write(`"}\n{"id":${id},"result":"still"}\n`)
   assert.equal(await other, 'still')
   assert.deepEqual(log, Array(2).fill('codex: dropped a line over 200 characters'))
+})
+
+test('the last lines of a Codex that ended are masked as whole lines before they are cut, and the rest stays readable', async () => {
+  // Made-up keys: two shapes, put together here, and one that only the program was given.
+  const google = ['AI', 'za', 'F4ke_'.repeat(7)].join('')
+  const openai = ['sk', 'proj', 'f4ke'.repeat(12)].join('-')
+  const given = 'a key of an own endpoint'.replaceAll(' ', '.')
+  const lastLines = async (pieces: string[]) => {
+    const { server, fake, logs } = setup(undefined, { apiKey: () => given })
+    await server.connection()
+    for (const piece of pieces) fake.stderr.write(piece)
+    await settle()
+    fake.kill()
+    await settle()
+    return logs
+  }
+  for (const key of [google, openai, given]) {
+    assert.deepEqual(await lastLines([`the key ${key} was refused\n`, 'stopped after 3 tries\n']), [
+      'codex app-server ended (SIGTERM): the key *** was refused\nstopped after 3 tries',
+    ])
+    // In two pieces.
+    assert.deepEqual(await lastLines([`the key ${key.slice(0, 9)}`, `${key.slice(9)} was refused\n`]), [
+      'codex app-server ended (SIGTERM): the key *** was refused',
+    ])
+    // Over the place of each cut: the first 500 characters of a piece, and the last 500 of all.
+    for (const before of [240, 245, 249]) {
+      const [line] = await lastLines([`${'x '.repeat(before)}${key} end\n`])
+      assert.match(line!, /^codex app-server ended \(SIGTERM\): (?:x )+\**(?: end?)?$/)
+    }
+    const [line] = await lastLines([`the key ${key}\n`, `${'y '.repeat(238)}y\n`])
+    assert.match(line!, /\*\n(?:y )+y$/)
+    assert.ok(!line!.includes(key.slice(-6)))
+  }
+})
+
+test('an error of Codex is masked in the log before it is cut, and the chat gets the same text as before', async () => {
+  const given = 'a key of an own endpoint'.replaceAll(' ', '.')
+  const said = `no thread with ${given} in folder 7`
+  const { server, home } = setup((method) => (method === 'thread/start' ? { __error: { code: -32603, message: said } } : {}), {
+    apiKey: () => given,
+  })
+  const logs: string[] = []
+  const proc = codexProcess(server, {
+    scope: { kind: 'chat', sessionId: 's1' },
+    cwd: home,
+    model: 'gpt-x',
+    baseInstructions: 'BASE',
+    resume: null,
+    ask: async () => null,
+    imageDir: tmp(),
+    log: (line) => logs.push(line),
+  })
+  const events = await collect(proc, (e) => e.type === 'result')
+  assert.equal((events.at(-1) as any).result.error, `The Codex agent program did not start: thread/start: ${said}`)
+  assert.deepEqual(logs, ['codex: the thread did not start: thread/start: no thread with *** in folder 7'])
+  proc.close()
 })

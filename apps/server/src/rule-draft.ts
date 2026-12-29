@@ -21,13 +21,15 @@ import {
   ruleDraftMessage,
   ruleDraftSchema,
 } from '@madison/chat-tools'
-import { modelErrorKind, modelErrorText, type ModelProviderName } from '@madison/errors'
+import { errorForLog, modelErrorKind, modelErrorText, type ModelProviderName, programLineForLog } from '@madison/errors'
 import type { CodexLoginWatch } from './codex-login.ts'
-import { shortTurn } from './refused-feature.ts'
+import { type KeyCall, type LastCalls, modelErrorForLog } from './last-calls.ts'
+import { messageText, shortTurn } from './refused-feature.ts'
 import { type CodexServer, codexOnce, isCodexUnauthorized, NO_ENDPOINT_KEY } from './runtime/codex.ts'
 import { fromStrict, strictSchema } from './runtime/codex-schema.ts'
 import { type GeminiHost, geminiHostOf, geminiOnce, GeminiOnceError, type GeminiSource } from './runtime/gemini.ts'
 import { jsonAnswer, jsonInstructions } from './runtime/job-answer.ts'
+import { maskForLog } from './runtime/program-lines.ts'
 import { forModel } from './schema.ts'
 import { type CodexSource, codexServerOf, smallTurnOptions } from './titles.ts'
 import { HttpError } from './types.ts'
@@ -78,6 +80,7 @@ export function ruleDraftWriter(
   codexSource: CodexSource = null,
   codexLogin: Pick<CodexLoginWatch, 'refused' | 'accessId' | 'accessKind'> | null = null,
   geminiSource: GeminiSource = null,
+  lastCalls: LastCalls | null = null,
 ): RuleDraftWriter {
   const people = new Set<string>()
   let cwd: string | undefined
@@ -99,15 +102,17 @@ export function ruleDraftWriter(
     // The access this draft starts on: a refusal of it says nothing of one typed while it ran.
     const codexAccess = codexLogin?.accessId() ?? null
     const byKey = codexLogin?.accessKind() === 'key'
+    const provider = codex ? 'codex' : gemini ? 'gemini' : 'claude'
+    const call = lastCalls?.start(provider)
     const abort = new AbortController()
     const timer = setTimeout(() => abort.abort(), DRAFT_TIMEOUT_MS)
     try {
-      if (codex) return await draftOnCodex(codex, { cwd, text, customerId, context, signal: abort.signal }, log)
-      if (gemini) return await draftOnGemini(gemini, { text, customerId, context, signal: abort.signal }, log)
+      if (codex) return await draftOnCodex(codex, { cwd, text, customerId, context, signal: abort.signal }, log, call)
+      if (gemini) return await draftOnGemini(gemini, { text, customerId, context, signal: abort.signal }, log, call)
       const turn = {
         prompt: ruleDraftMessage({ text, customerId, context }),
         options: (): Options => ({
-          ...smallTurnOptions(cfg, (line) => log(`rule draft: claude stderr: ${line.slice(0, 500)}`), log),
+          ...smallTurnOptions(cfg, (line) => log(`rule draft: claude stderr: ${programLineForLog('claude', line)}`), log),
           cwd,
           systemPrompt: RULE_DRAFT_PROMPT,
           // No tool of its own: the CLI adds the one that carries the answer, and only that one may run.
@@ -124,13 +129,17 @@ export function ruleDraftWriter(
       for await (const m of shortTurn(run, turn, log)) {
         if (m.type === 'assistant' && isLoginError(m.error)) {
           login?.refused()
+          call?.failed({ type: m.error, text: messageText(m) })
           throw new HttpError(409, 'login_needed', NO_CLAUDE_LINE)
         }
         if (m.type !== 'result') continue
         if (m.subtype !== 'success' || m.is_error) {
-          log(`rule draft: the run failed: ${m.subtype === 'success' ? m.result.slice(0, 300) : m.errors.join('; ') || m.subtype}`)
-          throw draftFailed('claude', m.subtype === 'success' ? m.result : m.errors.join('; '))
+          const detail = m.subtype === 'success' ? m.result : m.errors.join('; ')
+          if (!abort.signal.aborted) call?.failed({ text: detail })
+          log(`rule draft: the run failed: ${modelErrorForLog('claude', detail).slice(0, 300) || m.subtype}`)
+          throw draftFailed('claude', detail)
         }
+        call?.worked()
         return ruleDraftAnswer(m.structured_output, customerId, log)
       }
       throw new HttpError(
@@ -140,20 +149,21 @@ export function ruleDraftWriter(
       )
     } catch (err) {
       if (err instanceof HttpError) throw err
+      const { message } = err as Error
+      const logged = modelErrorForLog(provider, message)
+      if (!abort.signal.aborted) call?.failed({ type: isCodexUnauthorized(err) ? 'unauthorized' : null, text: message })
       // Trying again cannot help: the sign-in must be made again. /health shows it after the check.
       if (err instanceof GeminiOnceError && err.login) {
-        log(`rule draft: the Gemini API refused the key: ${err.message.slice(0, 300)}`)
+        log(`rule draft: the Gemini API refused the key: ${logged.slice(0, 300)}`)
         throw new HttpError(409, 'login_needed', NO_GEMINI_LINE)
       }
       if (isCodexUnauthorized(err)) {
-        log(`rule draft: Codex is not logged in: ${(err as Error).message.slice(0, 300)}`)
+        log(`rule draft: Codex is not logged in: ${logged.slice(0, 300)}`)
         codexLogin?.refused(codexAccess)
         throw new HttpError(409, 'login_needed', byKey ? NO_OPENAI_KEY_LINE : NO_CODEX_LINE)
       }
-      log(`rule draft: ${abort.signal.aborted ? 'timed out' : (err as Error).message}`)
-      throw abort.signal.aborted
-        ? new HttpError(504, 'timeout', RULE_DRAFT_LATE)
-        : draftFailed(codex ? 'codex' : gemini ? 'gemini' : 'claude', (err as Error).message)
+      log(`rule draft: ${abort.signal.aborted ? 'timed out' : logged}`)
+      throw abort.signal.aborted ? new HttpError(504, 'timeout', RULE_DRAFT_LATE) : draftFailed(provider, message)
     } finally {
       clearTimeout(timer)
       people.delete(person)
@@ -180,6 +190,7 @@ async function draftOnCodex(
     signal,
   }: Pick<RuleDraftRequest, 'text' | 'customerId' | 'context'> & { cwd: string; signal: AbortSignal },
   log: (msg: string) => void,
+  call?: KeyCall,
 ): Promise<RuleDraftAnswer> {
   const answer = await codexOnce(codex, {
     cwd,
@@ -190,11 +201,12 @@ async function draftOnCodex(
     // As DRAFT_MAX_TURNS on Claude: a draft has no tools, and a model that tries refused calls again stops here.
     maxToolCalls: DRAFT_MAX_TURNS,
   })
+  call?.worked()
   let output: unknown
   try {
     output = JSON.parse(answer)
   } catch {
-    log(`rule draft: the Codex answer is not JSON: ${answer.slice(0, 300)}`)
+    log(`rule draft: the Codex answer is not JSON: ${errorForLog(answer, 300, maskForLog)}`)
     throw new HttpError(502, 'draft_failed', RULE_DRAFT_FAILED)
   }
   return ruleDraftAnswer(fromStrict(output, RULE_DRAFT_SCHEMA), customerId, log)
@@ -205,15 +217,17 @@ async function draftOnGemini(
   gemini: GeminiHost,
   { text, customerId, context, signal }: Pick<RuleDraftRequest, 'text' | 'customerId' | 'context'> & { signal: AbortSignal },
   log: (msg: string) => void,
+  call?: KeyCall,
 ): Promise<RuleDraftAnswer> {
   const answer = await geminiOnce(gemini, {
     instructions: `${RULE_DRAFT_PROMPT}\n\n${jsonInstructions(RULE_DRAFT_SCHEMA)}`,
     text: ruleDraftMessage({ text, customerId, context }),
     signal,
   })
+  call?.worked()
   const output = jsonAnswer(answer)
   if (output === null) {
-    log(`rule draft: the Gemini answer is not JSON: ${answer.slice(0, 300)}`)
+    log(`rule draft: the Gemini answer is not JSON: ${errorForLog(answer, 300, maskForLog)}`)
     throw new HttpError(502, 'draft_failed', RULE_DRAFT_FAILED)
   }
   return ruleDraftAnswer(output, customerId, log)

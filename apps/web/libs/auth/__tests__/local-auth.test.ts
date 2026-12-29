@@ -579,6 +579,8 @@ describe('where it answers', () => {
     ['another host', { host: 'madison.example.com' }],
     ['a network address', { host: '192.168.1.5:3000' }],
     ['a tunnel', { 'x-forwarded-for': '203.0.113.9' }],
+    ['a proxy with https', { 'x-forwarded-proto': 'https' }],
+    ['a proxy that names the visitor', { 'tailscale-user-login': 'ana@example.com' }],
     ['another site (an Origin that is not the Host)', { origin: 'https://evil.example' }],
     ['another port of this computer', { origin: 'http://127.0.0.1:4000' }],
   ])('refuses %s, and checks, stores and creates nothing', async (_name, headers) => {

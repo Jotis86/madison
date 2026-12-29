@@ -33,7 +33,7 @@ pnpm --filter @madison/server typecheck
 
 Do not commit a key, a token or data of a real company. `scripts/checks/secret-scan .` looks for keys.
 
-The browser suite in `e2e/` starts the whole stack in Docker. It runs in CI (`.github/workflows/e2e.yml`) on `main`, after a change is merged, not on a pull request. Run the tests above before you send a change.
+The browser suite in `e2e/` starts the whole stack in Docker. It runs in CI (`.github/workflows/e2e.yml`) before each release, not on a pull request. Run the tests above before you send a change.
 
 ## What we take
 

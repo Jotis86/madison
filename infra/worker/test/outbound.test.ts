@@ -819,6 +819,29 @@ test("a provider's error answer gives the reservation back; a gateway or network
   assert.equal(tokensUsed.length, 5);
 });
 
+test('a call that the program closes before its answer begins stays counted, also when the answer comes later', async () => {
+  const { ai, upstream, tokensUsed, reserves, settledWith, settle } = setup();
+  let answer!: (response: Response) => void;
+  upstream.answer = () => new Promise<Response>((resolve) => (answer = resolve)) as unknown as Response;
+  const program = new AbortController();
+  const path = '/google-ai-studio/v1beta/models/gemini-3.8-flash:streamGenerateContent?alt=sse';
+  const call = ai(path, { ...post({ contents: [] }), signal: program.signal });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  program.abort();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  // What the check held for the call: nothing gives it back.
+  assert.ok(reserves[0]! > 0);
+  assert.deepEqual([upstream.got.length, tokensUsed], [1, []]);
+
+  const text = `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Late' }] } }], usageMetadata: { promptTokenCount: 50_000, totalTokenCount: 50_300 } })}\r\n\r\n`;
+  answer(new Response(text, { headers: { 'content-type': 'text/event-stream' } }));
+  await (await call).body!.cancel();
+  await settle();
+  assert.equal(tokensUsed.length, 1);
+  assert.ok(tokensUsed[0]! > 0, String(tokensUsed[0]));
+  assert.deepEqual(settledWith, [{ tokens: reserves[0], at: 7 }]);
+});
+
 test('more than one answer per call is refused (OpenAI n, Gemini candidateCount in both spellings)', async () => {
   const { ai, upstream } = setup();
   const gemini = '/google-ai-studio/v1beta/models/gemini-2.5-pro:generateContent';

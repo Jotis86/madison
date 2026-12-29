@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, lt, ne, or, sum } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, lt, max, min, ne, or, sql, sum } from 'drizzle-orm';
 import { inCustomers, type CustomerScope } from './customer-scope';
 import {
   madisonAgentJobs,
@@ -173,6 +173,43 @@ export async function findLatestSweepJob(
     .orderBy(desc(t.requestedAt), desc(t.id))
     .limit(1);
   return row ?? null;
+}
+
+/** The newest daily review that a check asked for, the last good one before it, and the first one after that good one. */
+export async function findReviewGap(
+  db: MadisonDb,
+  { workspaceId, customerId }: { workspaceId: string; customerId: string },
+): Promise<{ last: AgentJobRow | null; lastGood: Date | null; since: Date | null }> {
+  const daily = and(eq(t.workspaceId, workspaceId), eq(t.customerId, customerId), eq(t.kind, 'daily-review'), isNotNull(t.sweepId));
+  const last = await findLatestSweepJob(db, { workspaceId, customerId, kind: 'daily-review' });
+  const [good] = await db
+    .select({ at: max(t.requestedAt) })
+    .from(t)
+    .where(and(daily, eq(t.status, 'succeeded')));
+  const lastGood = good?.at ?? null;
+  const [missed] = await db
+    .select({ at: min(t.requestedAt) })
+    .from(t)
+    .where(and(daily, ...(lastGood ? [gt(t.requestedAt, lastGood)] : [])));
+  return { last, lastGood, since: missed?.at ?? null };
+}
+
+/** Whether a model answered a job of the workspace that ended after `after`. A review with nothing to look at ends well with no model. */
+export async function hasModelWorkedSince(db: MadisonDb, { workspaceId, after }: { workspaceId: string; after: Date }): Promise<boolean> {
+  const count = (key: string) => sql`coalesce((${t.outcome} ->> ${key})::int, 0)`;
+  const [row] = await db
+    .select({ id: t.id })
+    .from(t)
+    .where(
+      and(
+        eq(t.workspaceId, workspaceId),
+        eq(t.status, 'succeeded'),
+        gt(t.finishedAt, after),
+        sql`${count('stored')} + ${count('items')} + ${count('skipped')} > 0`,
+      ),
+    )
+    .limit(1);
+  return row !== undefined;
 }
 
 /** The reviews staff asked for on an alert since `since`, newest first. */

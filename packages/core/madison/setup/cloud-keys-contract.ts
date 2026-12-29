@@ -59,6 +59,8 @@ export interface CloudModel {
 export interface CloudKeyState {
   state: 'set' | 'unreadable' | 'none';
   last4: string | null;
+  /** The provider did not take the last call with this key: it refused the key, or the account has no credit left. Only for an owner. */
+  lastCall?: 'refused' | 'credit';
 }
 
 /**
@@ -69,6 +71,10 @@ export const ZERNIO_NEEDS_WRITE = '“Ads” and “Accounts and profiles” nee
 export const ZERNIO_KEEPS_ALL = 'leave “Ads” and “Accounts and profiles” on';
 /** For a person who was at Zernio's page, or goes there now. */
 export const ZERNIO_FOR_ALERTS = `For alerts, ${ZERNIO_NEEDS_WRITE}.`;
+/** What to choose on Zernio's page. Both are needed, and either can be the missing one. */
+export const TO_ALLOW = 'To allow changes, choose “Read and write” for “Ads” and “Accounts and profiles” in Zernio.';
+/** Why a login may only read, when it is a choice in Madison (`readOnlyChosen`). */
+export const OWNER_VIEWS_ONLY = 'Madison can still only view your ads, because an owner chose “View only” in Settings.';
 
 /** Where "Connect Zernio" starts, and where the person lands after Zernio's page. */
 export const ZERNIO_CONNECT_PATHS = {
@@ -81,6 +87,11 @@ export const ZERNIO_CONNECT_PATHS = {
   accounts: '/ad-accounts',
 } as const;
 export type ZernioConnectFrom = keyof typeof ZERNIO_CONNECT_PATHS;
+/** The page of the app that this address is under: a person who goes to Zernio from there comes back to it. */
+export const zernioConnectFromOf = (path: string): ZernioConnectFrom =>
+  (Object.entries(ZERNIO_CONNECT_PATHS) as [ZernioConnectFrom, string][]).find(
+    ([, page]) => page !== '/' && (path === page || path.startsWith(`${page}/`)),
+  )?.[0] ?? 'monitoring';
 /**
  * What the person pressed. `allow`: "Allow changes". `read-only`: "Change to read only", which asks Zernio only for reading. `connect`: any
  * other button; it asks for everything, but for reading only while "Read only" is chosen in Settings.

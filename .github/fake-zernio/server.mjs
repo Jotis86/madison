@@ -3,8 +3,8 @@
  * Madison's campaign status automation, and has no campaigns, changes or rules. It answers the reads of an hourly sweep
  * and of the set-up page, and takes the writes of `sync-rules`, but keeps none of them. It refuses everything else, so a new
  * read fails the check until it is added here. `POST /mcp` is a small Zernio MCP server with one tool, and `POST /v2/mcp` the one of
- * API v2, whose `call_operation` stages an ad change (`updateCampaign`): `/v2/ads/changes` lists it, and confirms or discards it. With
- * KEY set, the fake takes that key only.
+ * API v2, whose `call_operation` stages an ad change (`updateCampaign`, `createAdAccountAd`): `/v2/ads/changes` lists it, and confirms or discards
+ * it. The confirm of a new ad is a job (`/v2/jobs`), which runs until `POST /__control/end-ad-job`. With KEY set, the fake takes that key only.
  *
  * The browser suite (e2e/) changes what the fake says through `/__control/*`, which needs no key: `POST /__control/reset`, `POST
  * /__control/scenario` with a JSON object (see `SCENARIO` below), `GET /__control/log` (the requests, one line each), `GET /__control/automations` (the store of rules), and
@@ -670,10 +670,15 @@ const CAMPAIGN = {
   platformAdAccountId: 'act_1234567890',
 };
 
+/** The jobs of the confirms of new ads, by id. */
+const adJobs = new Map();
+const isBusy = (job) => job.status === 'running';
+
 /** The answer of `call_operation`: a change staged, or why not. Never a write at once: a call with no `stage` is an error here. */
 function callOperation({ operation_id: operation, arguments: input = {} }) {
   const { stage, campaignId, body = {} } = input;
-  if (operation !== 'updateCampaign' || campaignId !== CAMPAIGN.id || String(stage) !== 'true')
+  const creates = operation === 'createAdAccountAd' && typeof body.name === 'string';
+  if (!(creates || (operation === 'updateCampaign' && campaignId === CAMPAIGN.id)) || String(stage) !== 'true')
     return { isError: true, content: [{ type: 'text', text: `The fake Zernio does not run ${operation} with these arguments` }] };
   const now = Date.now();
   const change = {
@@ -681,18 +686,18 @@ function callOperation({ operation_id: operation, arguments: input = {} }) {
     object: 'ad_change',
     status: 'staged',
     operation,
-    platform: 'meta',
+    platform: creates ? 'facebook' : 'meta',
     accountId: null,
     adAccountId: CAMPAIGN.platformAdAccountId,
-    target: { type: 'campaign', id: CAMPAIGN.id, name: CAMPAIGN.name },
-    input: { params: { campaignId }, body },
+    target: creates ? { type: 'ad', id: null, name: null } : { type: 'campaign', id: CAMPAIGN.id, name: CAMPAIGN.name },
+    input: { params: creates ? {} : { campaignId }, body },
     diff: Object.entries(body).map(([field, after]) => ({
       field,
       before: field === 'status' ? 'active' : null,
       after,
       beforeAvailable: field === 'status',
     })),
-    creates: false,
+    creates,
     createdBy: 'api',
     createdAt: new Date(now).toISOString(),
     expiresAt: new Date(now + 7 * 24 * 3600_000).toISOString(),
@@ -704,6 +709,8 @@ function callOperation({ operation_id: operation, arguments: input = {} }) {
 /** `/v2/ads/changes` and the campaign that a change names. Undefined for any other path. */
 function adChangeAnswer(method, pathname, query) {
   if (method === 'GET' && pathname === `/v2/campaigns/${CAMPAIGN.id}`) return [200, CAMPAIGN];
+  const job = adJobs.get(/^\/v2\/jobs\/(job_[0-9a-f]+)$/.exec(pathname)?.[1]);
+  if (method === 'GET' && job) return [200, job];
   const [, id, confirm] = /^\/v2\/ads\/changes(?:\/([0-9a-f]{24})(\/confirm)?)?$/.exec(pathname) ?? [null];
   if (!pathname.startsWith('/v2/ads/changes')) return undefined;
   if (!id) {
@@ -717,7 +724,13 @@ function adChangeAnswer(method, pathname, query) {
   if (change.status !== 'staged') return [409, { error: { code: 'invalid_resource_state', message: `This change is ${change.status}` } }];
   if (method === 'POST' && confirm) {
     change.status = 'confirmed';
-    return [200, { ...change, job: null, result: {}, error: null }];
+    if (!change.creates) return [200, { ...change, job: null, result: {}, error: null }];
+    const started = { id: `job_${id}`, type: 'ad_create', status: 'running', errors: [], result: null };
+    // As Zernio: a second new ad in the ad account of one that is not done fails.
+    if ([...adJobs.values()].some(isBusy)) failJob(started);
+    adJobs.set(started.id, started);
+    change.job = { id: started.id };
+    return [202, { id: started.id, status: 'queued', type: 'ad_create' }];
   }
   if (method === 'DELETE' && !confirm) {
     change.status = 'discarded';
@@ -725,6 +738,19 @@ function adChangeAnswer(method, pathname, query) {
   }
   return undefined;
 }
+
+/** Another write was in progress in the ad account, and nothing was made. */
+const failJob = (job) =>
+  Object.assign(job, {
+    status: 'failed',
+    errors: [
+      {
+        code: 'rate_limited',
+        message: `Another ad write to Meta ad account ${CAMPAIGN.platformAdAccountId} is still in progress. Wait and send it again.`,
+        details: { createdObjects: [] },
+      },
+    ],
+  });
 
 const control = (method, pathname, text) => {
   if (method === 'GET' && pathname === '/__control/log') return [200, { requests }];
@@ -745,7 +771,15 @@ const control = (method, pathname, text) => {
     lateParts.clear();
     firstAsked.clear();
     adChanges.clear();
+    adJobs.clear();
     resetOAuth();
+    return [200, {}];
+  }
+  if (pathname === '/__control/end-ad-job') {
+    const job = [...adJobs.values()].find(isBusy);
+    if (!job) return [404, { error: 'No job of an ad runs' }];
+    if (JSON.parse(text || '{}').fails) failJob(job);
+    else Object.assign(job, { status: 'succeeded', result: {} });
     return [200, {}];
   }
   if (pathname === '/__control/end-logins') {

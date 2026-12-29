@@ -32,6 +32,15 @@ describe('the way on of a wait that failed', () => {
     expect(buttons()).toEqual(['Open Zernio billing']);
   });
 
+  it('has only the button that is given in place of a page', () => {
+    render(
+      <WaitProblem onRetry={vi.fn()} way={<button type="button">Allow changes</button>}>
+        It may only read.
+      </WaitProblem>,
+    );
+    expect(buttons()).toEqual(['Allow changes']);
+  });
+
   it('has only the page of Madison where the connection is made again', () => {
     render(
       <WaitProblem onRetry={vi.fn()} way={{ text: 'Open Settings', href: '/settings' }}>

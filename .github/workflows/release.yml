@@ -1,5 +1,8 @@
-# Makes a release of the web and the agent image. A tag such as v0.1.0 starts it.
+# Makes a release of the web and the agent image. It runs two times on the commit of a release: by hand on `main`, before the tag, where it
+# builds and tests everything and publishes nothing. And on the tag (v0.1.0), where it publishes the images that the first run tested.
 #
+#   tested     only on a tag: looks for that first run, proves that it is the right one, and takes its images (the rules are at the job).
+#              When there is none, or one image is not exactly the one that was tested, the jobs below build and test again
 #   images     on an amd64 and an arm64 runner: builds both images, scans every layer (scripts/release/image-scan.mjs), and starts
 #              all of Madison with exactly these images, up to a chat (.github/compose-check)
 #   known-vulnerabilities  a report on these images, and no more than a report
@@ -12,12 +15,10 @@
 # OFF BY DEFAULT: `publish` runs only for a tag, and only when the repository variable MADISON_PUBLISH_IMAGES is exactly
 # `true`. Without it, and on a start by hand, everything else runs and nothing goes to a registry. Each
 # run keeps its images for three days as files of the run, and who can read this repository can download them.
-# The switch is read once, at the start: images that were made while it was off are never published, also not by a re-run
-# of one job. Only `publish` may write, and it runs no code of a dependency. Every action has a commit, because a tag of an
-# action can move.
+# The switch is read at the start of the run of the tag, and again before the push. Only `publish` may write, and it runs no code of a
+# dependency. Every action has a commit, because a tag of an action can move.
 #
-# Nothing else starts it: no push to `main` and no pull request. So before a new tag, start it by hand on `main`, and read what the
-# scans report.
+# Nothing else starts it: no push to `main` and no pull request.
 name: release
 
 on:
@@ -107,8 +108,112 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  images:
+  # The images that a run on `main` built and tested on this same commit, so that the tag does not build them again. It takes them only when
+  # all of this is true, and else says what is not:
+  #   - it is a run of this workflow file, of the public repository, on `main`, started by a push or by hand, and it ended with success;
+  #   - its commit is the commit of the tag;
+  #   - the log of its job for each processor says once which image it tested, by digest (the step "Which images were tested");
+  #   - the image in its files has that digest, and each part of it has the digest that is its name.
+  # It may only read runs. It has no checkout and runs no code of the repository, and it gives the files to the next job as files of this run:
+  # so the job that may write reads nothing of another run.
+  tested:
     needs: version
+    if: github.repository == 'zernio-dev/madison' && github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+    outputs:
+      # Its number, or empty: then `images` builds and tests them.
+      run: ${{ steps.same.outputs.run }}
+    steps:
+      - name: Look for the run that tested this commit
+        id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          api() { curl -fsSL --retry 3 --max-time 120 -H @<(printf 'Authorization: Bearer %s\n' "$GH_TOKEN") "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/$1"; }
+          again() { echo "::warning::$1. The images are built and tested again."; exit 0; }
+          api "workflows/release.yml/runs?branch=main&head_sha=$GITHUB_SHA&per_page=100" > runs.json || again "GitHub gives no list of the runs"
+          # The newest one that is right. GitHub filters too, but each point is looked at here.
+          run=$(jq -r --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" --arg this "$GITHUB_RUN_ID" '
+            [.workflow_runs[] | select(
+              .path == ".github/workflows/release.yml" and .repository.full_name == $repo and .head_repository.full_name == $repo and
+              (.event == "push" or .event == "workflow_dispatch") and .head_branch == "main" and .head_sha == $sha and
+              .status == "completed" and .conclusion == "success" and (.id | tostring) != $this)]
+            | sort_by(.run_number) | last | .id // empty' runs.json) || again "The list of the runs cannot be read"
+          [[ "$run" =~ ^[0-9]+$ ]] || again "No green run on main tested this commit"
+          api "runs/$run/jobs?per_page=100" > jobs.json || again "GitHub gives no list of the jobs of run $run"
+          for arch in amd64 arm64; do
+            job=$(jq -r --arg name "images ($arch, " '[.jobs[] | select((.name | startswith($name)) and .conclusion == "success") | .id] | if length == 1 then .[0] else empty end' jobs.json) || again "The jobs of run $run cannot be read"
+            [[ "$job" =~ ^[0-9]+$ ]] || again "Run $run has not one green job for $arch"
+            api "jobs/$job/logs" > log.txt || again "GitHub gives no log of the job for $arch in run $run"
+            for name in web agent; do
+              said=$(tr -d '\r' < log.txt | sed -nE "s/^[^ ]+ tested madison-$name $arch (sha256:[0-9a-f]{64})\$/\1/p")
+              [[ "$said" =~ ^sha256:[0-9a-f]{64}$ ]] || again "Run $run does not say once which image of madison-$name it tested for $arch"
+              echo "$arch/$name $said" | tee -a digests.txt
+            done
+          done
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      # Its files are there for three days.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        id: files
+        if: steps.look.outputs.run != ''
+        continue-on-error: true
+        with:
+          pattern: images-*
+          path: images
+          run-id: ${{ steps.look.outputs.run }}
+          github-token: ${{ github.token }}
+      - name: The files are the images that were tested
+        id: check
+        if: steps.look.outputs.run != ''
+        env:
+          FILES: ${{ steps.files.outcome }}
+          RUN: ${{ steps.look.outputs.run }}
+        run: |
+          again() { echo "::warning::$1. The images are built and tested again."; exit 0; }
+          [ "$FILES" = success ] || again "The files of run $RUN are not there"
+          [ "$(wc -l < digests.txt)" = 4 ] || again "There are not four digests"
+          while read -r image digest; do
+            folder="images/images-$image"
+            found=$(jq -er 'if (.manifests | length) == 1 then .manifests[0].digest else error("not one image") end' "$folder/index.json") || again "The files of $image are not one image"
+            [ "$found" = "$digest" ] || again "The files have $image as $found, and run $RUN tested $digest"
+            # The manifest names each part by its digest, so with these two checks every byte is the tested one.
+            [ -f "$folder/blobs/sha256/${digest#sha256:}" ] || again "The manifest of $image is not there"
+            (cd "$folder/blobs/sha256" && sha256sum -- * | awk '$1 != $2 { exit 1 }') || again "A part of $image is not what its name says"
+          done < digests.txt
+          echo "same=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.check.outputs.same == 'true'
+        with:
+          name: tested-amd64
+          path: images/images-amd64
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.check.outputs.same == 'true'
+        with:
+          name: tested-arm64
+          path: images/images-arm64
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+      # Last, so that a job that stopped before says nothing.
+      - name: These images are published
+        id: same
+        if: steps.check.outputs.same == 'true'
+        env:
+          RUN: ${{ steps.look.outputs.run }}
+        run: |
+          echo "run=$RUN" >> "$GITHUB_OUTPUT"
+          { echo "### The images of $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$RUN"; echo; echo '```'; cat digests.txt; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  images:
+    needs: [version, tested]
+    # Only a tag of the public repository has the job `tested`. There this job runs when that job did not take the images, also when it failed.
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.tested.outputs.run == '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -223,6 +328,15 @@ jobs:
           docker compose ps --all || true
           docker compose logs || true
 
+      # The run of the tag reads these lines (the job `tested`): the image in the files that are kept is the one that was started above.
+      - name: Which images were tested
+        run: |
+          for name in web agent; do
+            digest=$(jq -er 'if (.manifests | length) == 1 then .manifests[0].digest else error("not one image") end' "$LAYOUTS/$name/index.json")
+            started="${name^^}_IMAGE"
+            [ "${!started}" = "localhost:5000/madison-$name@$digest" ] || { echo "::error::The files of madison-$name are not the image that was tested"; exit 1; }
+            echo "tested madison-$name ${{ matrix.arch }} $digest"
+          done
       - name: Keep the tested images for the next jobs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -236,6 +350,7 @@ jobs:
   # (`findings` of scripts/release/launch).
   known-vulnerabilities:
     needs: images
+    if: ${{ !cancelled() && needs.images.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
@@ -279,6 +394,7 @@ jobs:
 
   rehearsal:
     needs: [version, images]
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.images.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -318,8 +434,13 @@ jobs:
           docker buildx imagetools inspect "localhost:5000/zernio-dev/madison-agent:$VERSION"
 
   publish:
-    needs: [version, images, rehearsal, assets]
-    if: github.event_name == 'push' && github.ref_type == 'tag' && needs.version.outputs.publish == 'true' && vars.MADISON_PUBLISH_IMAGES == 'true'
+    needs: [version, tested, images, rehearsal, assets]
+    # The images come from `tested`, or from `images` and `rehearsal` of this run. Never from both, and never without one of them.
+    if: >-
+      ${{ !cancelled() && github.event_name == 'push' && github.ref_type == 'tag' && needs.version.outputs.publish == 'true' &&
+      vars.MADISON_PUBLISH_IMAGES == 'true' && needs.version.result == 'success' && needs.assets.result == 'success' &&
+      ((needs.tested.result == 'success' && needs.tested.outputs.run != '' && needs.images.result == 'skipped') ||
+      (needs.tested.outputs.run == '' && needs.images.result == 'success' && needs.rehearsal.result == 'success')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -341,7 +462,7 @@ jobs:
           driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: images-*
+          pattern: ${{ needs.tested.outputs.run != '' && 'tested' || 'images' }}-*
           path: images
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -351,9 +472,10 @@ jobs:
       - name: Push the tested images
         env:
           VERSION: ${{ needs.version.outputs.version }}
+          FROM: ${{ needs.tested.outputs.run != '' && 'tested' || 'images' }}
         run: |
-          mv images/images-amd64 images/amd64
-          mv images/images-arm64 images/arm64
+          mv "images/$FROM-amd64" images/amd64
+          mv "images/$FROM-arm64" images/arm64
           scripts/release/publish-images "ghcr.io/$GITHUB_REPOSITORY_OWNER" "$VERSION" images
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

@@ -74,24 +74,29 @@ test('without the switch the public repository only builds, whatever starts it',
       for (const REF of [MAIN, TAG, 'refs/pull/1/merge']) buildsOnly({ REPOSITORY: PUBLIC, EVENT, REF, SWITCH });
 });
 
-test('with the switch the public repository deploys a release or a run by hand on a tag v*', () => {
-  deploys({ REPOSITORY: PUBLIC, EVENT: 'release', REF: TAG, SWITCH: 'on' });
-  deploys({ REPOSITORY: PUBLIC, EVENT: 'workflow_dispatch', REF: TAG, SWITCH: 'on' });
+test('with the switch the public repository deploys the push of a tag v*, a release or a run by hand on it', () => {
+  for (const EVENT of ['push', 'release', 'workflow_dispatch']) deploys({ REPOSITORY: PUBLIC, EVENT, REF: TAG, SWITCH: 'on' });
+  // The tag starts the workflow, and on a push to main it only builds.
+  assert.match(workflow, /^ {2}push:\n(?: {4}#.*\n)* {4}branches: \[main\]\n(?: {4}#.*\n)* {4}tags: \["v\*"\]$/m);
 });
 
-test('with the switch the public repository still only builds a push, a branch, another tag and a pre-release', () => {
+test('with the switch the public repository still only builds a push of a branch, another tag and a pre-release', () => {
   buildsOnly({ REPOSITORY: PUBLIC, EVENT: 'push', REF: MAIN, SWITCH: 'on' });
-  buildsOnly({ REPOSITORY: PUBLIC, EVENT: 'push', REF: TAG, SWITCH: 'on' });
+  buildsOnly({ REPOSITORY: PUBLIC, EVENT: 'push', REF: 'refs/heads/v1.2.3', SWITCH: 'on' });
+  buildsOnly({ REPOSITORY: PUBLIC, EVENT: 'push', REF: 'refs/tags/test', SWITCH: 'on' });
+  buildsOnly({ REPOSITORY: PUBLIC, EVENT: 'pull_request', REF: TAG, SWITCH: 'on' });
   buildsOnly({ REPOSITORY: PUBLIC, EVENT: 'workflow_dispatch', REF: MAIN, SWITCH: 'on' });
   buildsOnly({ REPOSITORY: PUBLIC, EVENT: 'workflow_dispatch', REF: 'refs/tags/test', SWITCH: 'on' });
   buildsOnly({ REPOSITORY: PUBLIC, EVENT: 'release', REF: TAG, SWITCH: 'on', PRERELEASE: 'true' });
 });
 
 test('a tag whose commit is not on main stops the run, with no environment', () => {
-  const run = target({ REPOSITORY: PUBLIC, EVENT: 'release', REF: TAG, SWITCH: 'on', GITHUB_SHA: offMain });
-  assert.equal(run.status, 1);
-  assert.equal(run.output, '');
-  assert.match(run.text, /v1\.2\.3 is not on main/);
+  for (const EVENT of ['push', 'release', 'workflow_dispatch']) {
+    const run = target({ REPOSITORY: PUBLIC, EVENT, REF: TAG, SWITCH: 'on', GITHUB_SHA: offMain });
+    assert.equal(run.status, 1, EVENT);
+    assert.equal(run.output, '', EVENT);
+    assert.match(run.text, /v1\.2\.3 is not on main/, EVENT);
+  }
 });
 
 test('a fork never deploys, with its own switch and variable too', () => {

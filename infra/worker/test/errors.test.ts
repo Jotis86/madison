@@ -67,11 +67,12 @@ function logged(h: Harness, text: string): string {
   return line;
 }
 
-for (const [status, type, says] of [
-  [401, 'authentication_error', /^Anthropic refused the key that Madison uses/],
-  [400, 'invalid_request_error', /^This answer is not finished, and Madison does not know why\. Try again\./],
-  [429, 'rate_limit_error', /^Anthropic got too many calls from your key/],
-  [529, 'overloaded_error', /^Anthropic is busy now\. This is not a problem with your key or with Madison: try again/],
+for (const [status, type, says, logs] of [
+  // A refused key can be in the provider's text: the log gets one word in its place.
+  [401, 'authentication_error', /^Anthropic refused the key that Madison uses/, /\(claude\): the key was refused: invalid$/],
+  [400, 'invalid_request_error', /^This answer is not finished, and Madison does not know why\. Try again\./, /400/],
+  [429, 'rate_limit_error', /^Anthropic got too many calls from your key/, /429/],
+  [529, 'overloaded_error', /^Anthropic is busy now\. This is not a problem with your key or with Madison: try again/, /529/],
 ] as const)
   test(`a provider's ${status} full of private values reaches the chat as a plain text with an id`, async () => {
     const h = harness();
@@ -80,7 +81,7 @@ for (const [status, type, says] of [
     await h.settle();
     const text = lastNotice(h);
     assert.match(text, says);
-    assert.match(logged(h, text), new RegExp(`${status}`));
+    assert.match(logged(h, text), logs);
     assert.equal(h.socket.of('assistant.message').length, 0, "the provider's answer is not Madison's");
     assert.equal(h.socket.of('error').length, 1);
     // Beside the words: what the page can offer an owner to change.
@@ -119,7 +120,7 @@ test('a job that the provider refuses ends with a plain text, kept for the page 
   const text = answer.status === 'failed' ? answer.error : '';
   assert.deepEqual([...leaksIn(text), ...fakeSecretsIn(text)], []);
   assert.match(text, /^Anthropic refused the key .* Later checks run as planned\./);
-  logged(h, text);
+  assert.match(logged(h, text), /: the key was refused: invalid$/);
 });
 
 test("the errors of Codex and the Gemini CLI are signals for the log, never a chat's text", () => {

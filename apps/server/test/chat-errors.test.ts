@@ -8,6 +8,7 @@ import { SessionManager } from '../src/agent.ts'
 import { createApp, type Deps } from '../src/app.ts'
 import type { Config } from '../src/config.ts'
 import { claudeEvents } from '../src/runtime/claude.ts'
+import { keepOutOfLog } from '../src/runtime/program-lines.ts'
 import { Store } from '../src/store.ts'
 import { SubagentTracker } from '../src/subagents.ts'
 
@@ -131,6 +132,49 @@ test('an agent program that ends or fails, and a rewind that fails: plain words,
   const rewound = chat()
   rewound.manager.abandonRewind({ sessionId: S, rewinding: true }, `boom ${ALL}`)
   assert.match(rewound.lastError().message, /^Madison could not go back to the edited message\. The next message continues/)
+})
+
+test('a known key with no usual shape that stands at a cut of the log leaves no part of itself there', async () => {
+  // Made up.
+  const key = 'mesa.lamp.river.cloud.stone.paper.12'
+  const parts = (text: string) => [key.slice(0, 6), key.slice(-6)].filter((part) => text.includes(part))
+  keepOutOfLog(key)
+  const words = (count: number) => 'x '.repeat(Math.ceil(count / 2)).slice(0, count)
+  // The end of the error output as the SDK gives it: the last 2,048 characters.
+  const program = (output: string) => new Error(`Claude Code process exited with code 1. stderr: ${output.slice(-2_048).trim()}`)
+  const pump = async (error: Error, turnActive: boolean) => {
+    const c = chat()
+    const failing = { close() {}, [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(error) }) }
+    Object.assign(c.live, { turnActive, proc: failing })
+    await c.manager.pump(c.live)
+    return c.logs.join('\n')
+  }
+  for (let moved = 0; moved <= key.length + 4; moved += 1) {
+    const step = chat()
+    const content = `${words(300 - moved)} ${key} end`
+    step.says({ type: 'tool.results', results: [{ toolUseId: 't1', content, isError: true }], chainPoint: null })
+    const long = chat()
+    long.manager.failTurn(long.live, 'the agent process failed', new Error(`${words(2_000 - moved)} ${key} end`))
+    const rewound = chat()
+    rewound.manager.abandonRewind({ sessionId: S, rewinding: true }, `${words(2_000 - moved)} ${key} end`)
+    const output = `${key} ${words(2_047 - moved)}`
+    const logs = {
+      step: step.logs.join('\n'),
+      long: long.logs.join('\n'),
+      rewound: rewound.logs.join('\n'),
+      'the output of a turn': await pump(program(output), true),
+      'the output between turns': await pump(program(output), false),
+    }
+    for (const [name, line] of Object.entries(logs)) {
+      assert.ok(line.includes('x x x'), `${name}: ${line}`)
+      assert.deepEqual(parts(line), [], `${name}, moved ${moved}`)
+    }
+  }
+  // An error that takes no change still ends the turn, with its cause in the log.
+  assert.match(await pump(Object.freeze(program(`${key} ${words(2_020)}`)), true), /the agent process failed: Error: Claude Code process/)
+  // An output that is whole keeps its first word, also a long one.
+  for (const active of [true, false]) assert.match(await pump(program(`first ${words(1_850)}end`), active), /stderr: first x x/)
+  assert.match(await pump(program('spawn failed: no such file'), true), /stderr: spawn failed: no such file/)
 })
 
 test('a step that failed: the chat keeps a plain line, and a step that worked keeps its result', () => {

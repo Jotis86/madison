@@ -260,7 +260,16 @@ function reportTask(kind: 'daily' | 'weekly', a: JobAccount): string[] {
     '',
     ...reading,
     'them. `missingDays` (`from`, `to`) names days before that week that the ad platform did not send: when it is there, say in `fyi`',
-    'which days are missing, and compare nothing with them. Read `previous` first so you do not repeat its headline, reasons or watchlist wording when nothing',
+    'which days are missing, and compare nothing with them. `figures` is null in two cases. When `nothingRan` is true, Madison read that whole',
+    'week and no campaign ran in it: say that, with no numbers. When it is false, Madison has no numbers of that week: say that there are',
+    'no numbers yet, and never that nothing was spent or that no campaign ran.',
+    ...(meta
+      ? []
+      : [
+          '`numbersMayGrow` is true in the first hours of the ad account in Madison, when days can still be missing: then say in `fyi` that',
+          'the numbers may not be complete yet, and compare nothing with earlier weeks.',
+        ]),
+    'Read `previous` first so you do not repeat its headline, reasons or watchlist wording when nothing',
     'moved, and read `feedbackStats` and the `usefulness` on alerts to learn what staff found useful.',
   ]
 }
@@ -277,7 +286,9 @@ const DAILY_REVIEW: JobTask = {
   task: (a) => [
     ...reportTask('daily', a),
     'First read `.claude/skills/finding-triage/SKILL.md` and `.claude/skills/monitoring-review/SKILL.md` and',
-    `follow them; the checks and thresholds are in \`${words(a).checksDoc}\`. In this order:`,
+    `follow them; the checks and thresholds are in \`${words(a).checksDoc}\`. \`notJudgedYet\` names alerts that are new and have`,
+    'judged nothing yet: when it is not empty, say in `fyi` that these alerts did not check anything yet, and never that all is fine.',
+    'In this order:',
     '',
     '1. Review every finding in the data (important, verdict, confidence, cause, explanation, proposedFix, the',
     "   finding's `id` as findingId). A staff change explains a finding and goes in `cause`.",

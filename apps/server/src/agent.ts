@@ -15,15 +15,18 @@ import { AGENT_WRITE_TOOLS, isUnattendedTurn, siteRefusalOf, writeHookDecision }
 import { agentWorkspaces, brainRuns, cliLaunch, jobsDirOf, workFoldersOf } from './agent-user.ts'
 import { type BrainFolder, localBrainFiles, scriptBrainFiles } from './harness-tools.ts'
 import { type HeldCall, mcpServersFor, type ProxyHost } from './mcp-proxy.ts'
+import { keysIn, maskForLog, programLine, ProgramLines } from './runtime/program-lines.ts'
 import { callbackTargetOf, type Config } from './config.ts'
 import { STEP_FAILED, storable } from '@madison/chat-tools'
 import {
   errorForLog,
+  keyErrorForLog,
   type ModelErrorKind,
   type ModelErrorSignal,
   type ModelProviderName,
   modelErrorKind,
   modelErrorText,
+  programLineForLog,
   reportError,
 } from '@madison/errors'
 import {
@@ -50,6 +53,7 @@ import { CARD_KEEPS_PLACE_MS, type CancelReason, RequestRegistry, type Resolutio
 import { type FeatureStart, featureStart, noteRefusedFeature } from './refused-feature.ts'
 import type { ChatImages } from './chat-images.ts'
 import { codebase } from './codebase.ts'
+import { type KeyCall, type LastCalls, modelErrorForLog } from './last-calls.ts'
 import { LOGIN_NEEDED, LOGIN_NEEDED_MESSAGE, type LoginWatch } from './login.ts'
 import { liveFolder } from './overlay.ts'
 import { openToShell } from './shell-folders.ts'
@@ -103,11 +107,14 @@ const AGENT_NOT_STARTED = 'Madison could not start this answer. Send your messag
 const CONNECTOR_REFUSED =
   'Madison stopped this answer: the agent had a connector that is not in the settings, such as one of the Claude login itself (claude.ai). Turn it off there, then try again.'
 
+/** The words for a turn that ended with an error. `logged`: what the log gets in place of the error itself. */
+type TurnError = { text: string; logged?: string | null; kind?: ModelErrorKind; provider?: ModelProviderName }
+
 /** What the person reads when the model or its program failed, by the kind of the error. */
-const modelText = (live: Live, signal: ModelErrorSignal): { text: string; kind: ModelErrorKind; provider: ModelProviderName } => {
+const modelText = (live: Live, signal: ModelErrorSignal): TurnError => {
   const kind = modelErrorKind(signal)
   const provider = live.runtime ?? 'claude'
-  return { text: modelErrorText({ provider, kind, run: 'chat' }), kind, provider }
+  return { text: modelErrorText({ provider, kind, run: 'chat' }), logged: keyErrorForLog(provider, signal), kind, provider }
 }
 
 const INTERRUPT_GRACE_MS = 10_000
@@ -201,6 +208,8 @@ type Live = {
   codexAccess?: string | null
   /** The same turn: a key or a login (SessionManager.codexAccessKind). */
   codexKind?: 'key' | 'login'
+  /** The running turn, for the sign beside the key that it started with. */
+  keyCall?: KeyCall | null
   /** The main thread writes again after a held result (it answers what a subagent sent back): no quiet limit then. */
   heldAnswering: boolean
 }
@@ -423,17 +432,19 @@ export function chatSessionOptions(
 
 /** Options shared by chat sessions, jobs and the startup probe. */
 export function baseOptions(cfg: Config, log: Log): Options {
-  const stderr = (data: string) => {
-    const line = data.trim().slice(0, 500)
-    if (!line || seenStderr.has(line)) return
+  const env = childEnv()
+  const onLine = (line: string) => {
+    if (seenStderr.has(line)) return
     if (seenStderr.size < 200) seenStderr.add(line)
-    log(`claude stderr: ${line}`)
+    log(`claude stderr: ${programLineForLog('claude', line)}`)
   }
+  // The SDK gives pieces as they come. A process of the agent user gives lines that are ready for the log (agent-user.ts).
+  const lines = new ProgramLines((line) => onLine(programLine(line, keysIn(env), 500)))
   const cwd = liveFolder(cfg)
   return {
     cwd,
-    // As the agent user through sudo when AGENT_USER is set (agent-user.ts); its stderr then comes through `stderr` too.
-    ...cliLaunch(cfg, stderr, log),
+    // As the agent user through sudo when AGENT_USER is set (agent-user.ts); its stderr then comes to `onLine` too.
+    ...cliLaunch(cfg, onLine, log),
     // Project settings only: keeps ~/.claude/settings.json (hooks, user permissions) out.
     settingSources: ['project'],
     // Strict: only the servers of mcp.ts (apps/server/mcp-servers.json); no .mcp.json, no user servers, no claude.ai connectors.
@@ -446,8 +457,8 @@ export function baseOptions(cfg: Config, log: Log): Options {
     allowedTools: [...readProjectAllowlist(cwd), ...MADISON_TOOLS],
     systemPrompt: { type: 'preset', preset: 'claude_code' },
     hooks: { PreToolUse: [ZERNIO_HOOK, SHELL_HOOK] },
-    env: childEnv(),
-    stderr,
+    env,
+    stderr: (piece) => lines.push(piece),
   }
 }
 
@@ -582,6 +593,8 @@ export class SessionManager {
   codexWorked: (access: string | null) => void = () => {}
   codexAccessId: () => string | null = () => null
   codexAccessKind: () => 'key' | 'login' = () => 'login'
+  /** What the last call with each API key ended in, for Settings (main.ts sets it). The jobs tell it too. */
+  lastCalls: LastCalls | null = null
   private jobFolders = new Map<string, BrainFolder>()
   private login: LoginWatch | null
 
@@ -860,6 +873,7 @@ export class SessionManager {
     live.unanswered = message
     live.declined = new Set()
     if (live.runtime === 'codex') Object.assign(live, { codexAccess: this.codexAccessId(), codexKind: this.codexAccessKind() })
+    live.keyCall = this.lastCalls?.start(live.runtime ?? 'claude')
     live.subagents.startTurn()
     this.setStatus(live.sessionId, 'running')
     // Background subagents from the turn before still run: the new turn shows them from its start.
@@ -1083,9 +1097,12 @@ export class SessionManager {
       }
       if (!live.closed && live.turnActive) this.failTurn(live, 'the agent process ended before the turn finished', null)
     } catch (err) {
-      const message = (err as Error).message
+      const message = err instanceof Error ? err.message : String(err)
       // A failed turn is logged with its error id (failTurn).
-      if (live.closed || !live.turnActive) this.log(`session ${live.sessionId}: stream error: ${errorForLog(err)}`)
+      if (live.closed || !live.turnActive) {
+        const logged = errorForLog(err, undefined, maskForLog)
+        this.log(`session ${live.sessionId}: stream error: ${keyErrorForLog(live.runtime ?? 'claude', { text: logged }) ?? logged}`)
+      }
       if (!live.closed) {
         this.forgetMissingConversation(live.sessionId, message)
         this.abandonRewind(live, message)
@@ -1121,6 +1138,7 @@ export class SessionManager {
     if (!this.store.undoRewind(live.sessionId)) this.store.setResumeAt(live.sessionId, null)
     if (live.onceMore) return
     this.report(live.sessionId, 'a rewind failed', reason, {
+      logged: modelErrorForLog(live.runtime ?? 'claude', reason),
       text: 'Madison could not go back to the edited message. The next message continues the conversation as it was before the edit, the removed messages included.',
     })
   }
@@ -1219,6 +1237,10 @@ export class SessionManager {
         if (m.ok && claude) this.login?.worked()
         if (loginRefused && live.runtime === 'codex') this.codexRefused(live.codexAccess ?? null)
         if (m.ok && live.runtime === 'codex') this.codexWorked(live.codexAccess ?? null)
+        if (status === 'success') live.keyCall?.worked()
+        // The text of a refused login does not always say that it was refused: the type does.
+        const failure = { type: loginRefused ? 'authentication_failed' : live.modelError, text: String(m.error) }
+        if (status === 'error' && !m.ownWords) live.keyCall?.failed(failure)
         if (loginRefused && !claude)
           this.store.append(id, 'error', {
             code: NOTICE,
@@ -1229,7 +1251,7 @@ export class SessionManager {
         else if (loginRefused && this.newChatRuntime() !== 'claude' && isUnattendedTurn(this.store, id)) this.claudeChatUnattended(id)
         else if (loginRefused) this.loginNeeded(id)
         else if (status === 'error') {
-          const detail = String(m.error)
+          const detail = failure.text
           const leftOut = claude && noteRefusedFeature(detail, live.feature, this.log)
           if (leftOut && this.sendOnceMore(live)) return
           this.report(
@@ -1237,7 +1259,7 @@ export class SessionManager {
             'the turn ended with an error',
             detail,
             // The next message goes without what was refused: to send it again is all that the person has to do.
-            m.ownWords ? { text: detail } : modelText(live, leftOut ? {} : { type: live.modelError, text: detail }),
+            m.ownWords ? { text: detail } : modelText(live, leftOut ? {} : failure),
           )
           this.forgetMissingConversation(id, detail)
           this.abandonRewind(live, detail)
@@ -1423,13 +1445,14 @@ export class SessionManager {
   }
 
   /** An `error` line of the chat in plain words, with an error id. What happened goes to the log with the same id. */
-  private report(
-    sessionId: string,
-    where: string,
-    error: unknown,
-    { text, ...problem }: { text: string; kind?: ModelErrorKind; provider?: ModelProviderName },
-  ): void {
-    const { text: message } = reportError({ where: `session ${sessionId}: ${where}`, error, text, log: this.log })
+  private report(sessionId: string, where: string, error: unknown, { text, logged, ...problem }: TurnError): void {
+    const { text: message } = reportError({
+      where: `session ${sessionId}: ${where}`,
+      error: logged ?? error,
+      text,
+      log: this.log,
+      mask: maskForLog,
+    })
     this.store.append(sessionId, 'error', { code: 'internal', message, ...(problem.kind === 'other' ? {} : problem) })
   }
 
@@ -1474,7 +1497,7 @@ export class SessionManager {
     if ([...(live.declined ?? [])].some((refused) => refused === toolUseId || content.includes(refused))) return 'Not allowed.'
     return reportError({
       where: `session ${live.sessionId}: a step failed`,
-      error: errorForLog(content, 300),
+      error: errorForLog(content, 300, maskForLog),
       text: STEP_FAILED,
       log: this.log,
     }).text
@@ -1483,8 +1506,9 @@ export class SessionManager {
   /** `error` null: the process just ended. With no `text`, the kind of the error picks it. */
   private failTurn(live: Live, where: string, error: unknown, text?: string): void {
     this.registry.cancelAll(live.sessionId, 'closed')
-    const raw = error instanceof Error ? error.message : null
-    this.report(live.sessionId, where, error ?? where, text ? { text } : modelText(live, { type: live.modelError, text: raw }))
+    const failure = { type: live.modelError, text: error instanceof Error ? error.message : null }
+    if (!text && !live.interrupted) live.keyCall?.failed(failure)
+    this.report(live.sessionId, where, error ?? where, text ? { text } : modelText(live, failure))
     this.finishTurn(live, 'error')
     this.closeLive(live.sessionId)
   }

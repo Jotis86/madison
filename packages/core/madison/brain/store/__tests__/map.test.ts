@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ownFiles } from '../../own-files';
 import { brainMapOf } from '../map';
 import { R2BrainStore } from '../r2';
+import bothMaps from './both-maps.json';
 import { FakeR2 } from './fake-r2';
 
 const storeWith = (files: Record<string, string>) => {
@@ -412,5 +413,13 @@ describe("brainMapOf with Madison's own files", () => {
     expect(map.starter).toBe(true);
     expect(map.edges.length).toBeGreaterThan(20);
     expect(map.edges.filter((edge) => edge.broken)).toEqual([]);
+  });
+
+  // both-maps.json holds one brain and its missing files for this map and for the one of a self-hosted Madison
+  // (apps/server/test/overlay.test.ts).
+  it('draws the same missing files as a self-hosted Madison: the ones that a text of the company names', async () => {
+    const { edges } = await brainMapOf(storeWith(bothMaps.company), { own: await ownFiles() });
+    const missing = edges.filter((edge) => edge.broken).map(({ from, to }) => `${from} > ${to}`);
+    expect(missing.toSorted()).toEqual(bothMaps.missing);
   });
 });

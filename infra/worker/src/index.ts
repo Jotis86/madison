@@ -52,6 +52,7 @@ import {
   type ModelVerdict,
   type Provider,
   type ReportVerdict,
+  type KeyCall,
   type Reservation,
   type ShownCall,
   type ShownVerdict,
@@ -626,6 +627,10 @@ export class WorkspaceObject extends DurableObject<Env> implements WorkspaceLimi
     this.bind(workspaceId);
     return this.core.agentTime();
   }
+  async refusedCalls(workspaceId: string) {
+    this.bind(workspaceId);
+    return this.core.refusedCalls();
+  }
   async chatEvents(workspaceId: string, chatId: string, after: number) {
     this.bind(workspaceId);
     return this.core.chatEvents(chatId, after);
@@ -650,6 +655,10 @@ export class WorkspaceObject extends DurableObject<Env> implements WorkspaceLimi
   async decideAdChange(workspaceId: string, decision: Parameters<WorkspaceChatRpc['decideAdChange']>[1]) {
     this.bind(workspaceId);
     return this.core.decideAdChange(decision);
+  }
+  async adChangeResults(workspaceId: string, confirms: Parameters<WorkspaceChatRpc['adChangeResults']>[1]) {
+    this.bind(workspaceId);
+    return this.core.adChangeResults(confirms);
   }
   async brainRun(workspaceId: string, chatId: string) {
     this.bind(workspaceId);
@@ -724,8 +733,8 @@ export class WorkspaceObject extends DurableObject<Env> implements WorkspaceLimi
   async modelAllowed(token: string, reserve: number): Promise<ModelVerdict> {
     return this.core.modelAllowed(token, reserve);
   }
-  async modelUsed(tokens: number, reserved?: Reservation): Promise<void> {
-    return this.core.modelUsed(tokens, reserved);
+  async modelUsed(tokens: number, reserved?: Reservation, call?: KeyCall): Promise<void> {
+    return this.core.modelUsed(tokens, reserved, call);
   }
   async webFetch(token: string) {
     return this.core.webFetch(token);
@@ -770,6 +779,9 @@ export class WorkspaceObject extends DurableObject<Env> implements WorkspaceLimi
   async noteJobAnswer(token: string, model: string, answer: ModelAnswer): Promise<void> {
     return this.core.noteJobAnswer(token, model, answer);
   }
+  async noteJobTokens(token: string, tokens: number): Promise<void> {
+    return this.core.noteJobTokens(token, tokens);
+  }
 }
 
 /** The Zernio MCP server of the sandboxes (and its API version, for the chats' staged ad changes). */
@@ -787,13 +799,13 @@ export class OutboundHook extends WorkerEntrypoint<Env, HookProps> {
     return handleOutbound(request, props, {
       // Each key is read for this request, in the workspace's own transaction (the app's login: row-level security).
       secrets: workspaceSecrets(
-        (workspaceId, name) =>
+        (workspaceId, name, savedAt) =>
           withRequestDatabase(this.env.HYPERDRIVE.connectionString, () =>
             withWorkspace(
               workspaceId,
               (db) =>
                 // A secret lost or rotated away is logged as such (no value), not taken for a key never typed.
-                readWorkspaceKey(db, workspaceId, name, settings, (why) => logLine(`keys ${workspaceId}: ${name}: ${why}`)),
+                readWorkspaceKey(db, workspaceId, name, settings, (why) => logLine(`keys ${workspaceId}: ${name}: ${why}`), savedAt),
               settings,
             ),
           ),
@@ -813,7 +825,7 @@ export class OutboundHook extends WorkerEntrypoint<Env, HookProps> {
         useApproval: (token, toolName, input) => host.useApproval(token, toolName, input),
         hold: (token, call) => host.hold(token, call),
         modelAllowed: (token, reserve) => host.modelAllowed(token, reserve),
-        modelUsed: (tokens, reserved) => host.modelUsed(tokens, reserved),
+        modelUsed: (tokens, reserved, call) => host.modelUsed(tokens, reserved, call),
         webFetch: (token) => host.webFetch(token),
         siteRefusal: (token, hosts, from) => host.siteRefusal(token, hosts, from),
         showTool: (token, call) => host.showTool(token, call),
@@ -827,6 +839,7 @@ export class OutboundHook extends WorkerEntrypoint<Env, HookProps> {
         noteModelRefusal: (token, message) => host.noteModelRefusal(token, message),
         busyModel: (token) => host.busyModel(token),
         noteJobAnswer: (token, model, answer) => host.noteJobAnswer(token, model, answer),
+        noteJobTokens: (token, tokens) => host.noteJobTokens(token, tokens),
       },
       // The tokens of an answer (and its web searches) are counted when its body ends, after this request's response started.
       waitUntil: (promise) => this.ctx.waitUntil(promise),

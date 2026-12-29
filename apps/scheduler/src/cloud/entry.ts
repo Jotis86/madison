@@ -4,7 +4,7 @@ import { logger as jsonLogger } from '@madison/core/logger';
 import { cloudMode } from '@madison/core/madison/install-mode';
 import { isWorkspaceDeleted } from '@madison/core/db/workspace-deleted';
 import { ApiError } from '@madison/core/api/errors';
-import { withRequestWorkspace } from '@madison/core/db/client';
+import { withRequestWorkspace, withWorkspace } from '@madison/core/db/client';
 import { withRequestDatabase } from '@madison/core/db/request-database';
 import { getStaffDb, PgAuditLog, PgSpendLedger } from '@madison/core/limits/pg';
 import { readCaps } from '@madison/core/limits/policy';
@@ -18,7 +18,7 @@ import type { MadisonDb } from '@madison/core/madison/types';
 import type { WorkspaceChatRpc } from '@madison/core/madison/workspace-chat-rpc';
 import type { WorkspaceJobRpc } from '@madison/core/madison/workspace-job-rpc';
 import { sealKeys } from '@madison/core/madison/secrets/seal';
-import { setCloudSweepQueue } from '@madison/core/madison/services/sweep-queue';
+import { queueFirstDaily, setCloudSweepQueue } from '@madison/core/madison/services/sweep-queue';
 import { readModelState } from '@madison/core/madison/setup/model-state';
 import { runRulesOrder } from '@madison/core/madison/setup/rules-order';
 import { requireActiveWorkspace } from '@madison/core/madison/workspace-active';
@@ -28,9 +28,11 @@ import { madisonWorkspace, withMadisonWorkspace } from '@madison/core/madison/wo
 import type { ZernioApi } from '@madison/core/zernio-api/client';
 import { type RunLogger, type SchedulerRuntime, sourcesClient } from '../run-scheduled';
 import type { ReadBrainFile } from '../run-sweep';
+import { readAdChangeEnds } from './ad-change-ends';
 import { startAskedJobs, type AskedJobStarter } from './asked-jobs';
 import type { QueueBinding } from './bindings';
 import type { CloudSweepDeps, SweepTarget } from './consume';
+import { logDatabaseTrip, type TripRun } from './database-trip';
 import { dispatchSweeps } from './dispatch';
 import { prepareJobPrompt, readJobInput } from './job-prompt';
 import { mayRunAgain } from './second-run';
@@ -63,7 +65,10 @@ export interface SchedulerBindings {
       name: string,
     ): WorkspaceLimitRpc &
       WorkspaceJobRpc &
-      Pick<WorkspaceChatRpc, 'brainRun' | 'chatRuntime' | 'sendMessage' | 'purgeChat' | 'savedHomes' | 'deleteOldHomes'>;
+      Pick<
+        WorkspaceChatRpc,
+        'brainRun' | 'chatRuntime' | 'sendMessage' | 'purgeChat' | 'savedHomes' | 'deleteOldHomes' | 'adChangeResults'
+      >;
   };
   /** The Workflow of the agent jobs (AgentJobWorkflow, worker/index.ts): one instance per job. */
   JOBS: AskedJobStarter;
@@ -267,15 +272,22 @@ export function cloudSweepDeps(bindings: SchedulerBindings, waitUntil: (work: Pr
     waitUntil,
   };
   const inWorkspace = inWorkspaceContext(settings, secretKeys);
-  // For the one check that reads new alerts (setup/rules-order.ts).
+  // For the one check that reads new alerts (setup/rules-order.ts), and the first daily check of a new ad account.
   setCloudSweepQueue(async (orders) => {
     await bindings.SWEEPS.sendBatch(orders.map((body) => ({ body, contentType: 'json' as const })));
   });
+  const stoppable = { ...settings, MADISON_SERVICE_STOPPED: bindings.MADISON_SERVICE_STOPPED };
   return {
     runtime,
     workspaceDb: (workspaceId) => messageDb(workspaceId, settings),
-    inWorkspace,
-    makeRules: makeRulesOf({ ...settings, MADISON_SERVICE_STOPPED: bindings.MADISON_SERVICE_STOPPED }, inWorkspace),
+    // The read of the settings opened the message's connection.
+    inWorkspace: (workspaceId, run) =>
+      inWorkspace(workspaceId, async () => {
+        await logDatabaseTrip('check', workerLogger());
+        return run();
+      }),
+    makeRules: makeRulesOf(stoppable, inWorkspace),
+    startFirstDaily: (db, account) => queueFirstDaily(db, { ...account, settings: { ...stoppable, ...sealing } }),
     resolve: resolveInContext(settings),
     limiter: durableObjectLimiter(bindings),
     handOff: workflowJobHandOff({ workflow: bindings.JOBS, settings: { ...settings, ...sealing } }),
@@ -375,6 +387,13 @@ export function cloudJobPorts(bindings: SchedulerBindings, withDatabase: <T>(run
   };
 }
 
+/** The read of the workspaces that a cron begins with, and then the one measured question on its connection. */
+const listIdsOf = (settings: Record<string, string | undefined>, run: TripRun) => async (): Promise<string[]> => {
+  const ids = await poolWorkspaceReads(settings).listIds();
+  await logDatabaseTrip(run, workerLogger());
+  return ids;
+};
+
 /** The hourly cron: the messages of the sweeps that are due in the hour of `now` (`sweepMessages`, dispatch.ts). */
 export function runCron(bindings: SchedulerBindings, now: Date): Promise<{ sent: number; failed: number }> {
   const settings = settingsOf(bindings);
@@ -386,7 +405,7 @@ export function runCron(bindings: SchedulerBindings, now: Date): Promise<{ sent:
     logger.warn('Older keys of a rotation that are not 64 characters, 0-9 and a-f: they open nothing', { names: malformed.join(', ') });
   const reads = poolWorkspaceReads(settings);
   return dispatchSweeps({
-    listIds: () => reads.listIds(),
+    listIds: listIdsOf(settings, 'hour'),
     readPage: (ids) => readCloudWorkspaces(ids, logger, reads),
     queue: bindingSweepQueue(bindings.SWEEPS),
     now,
@@ -401,7 +420,7 @@ export const ROUTINES_CRON = '* * * * *';
 export function runRoutineCron(bindings: SchedulerBindings, now: Date): Promise<void> {
   const settings = settingsOf(bindings);
   return runCloudRoutines({
-    workspaceIds: () => poolWorkspaceReads(settings).listIds(),
+    workspaceIds: listIdsOf(settings, 'minute'),
     withDb: (workspaceId, run) => workspaceStatementDb(workspaceTransactions(workspaceId, settings))(run),
     // Without the secret keys: a run's message needs no Zernio key.
     inWorkspace: inWorkspaceContext(settings, {}),
@@ -474,6 +493,16 @@ export async function runHourly(bindings: SchedulerBindings, now: Date): Promise
     );
     if (deletes) await attempt(() => removeOldUploads({ listIds: allWorkspaceIds, bucket: bindings.BRAIN, logger: workerLogger() }, now));
   }
+  // Last: it can take some minutes, and a result that is read an hour later is still right.
+  await attempt(() => {
+    const settings = settingsOf(bindings);
+    return readAdChangeEnds({
+      workspaceIds: poolWorkspaceReads(settings).listIds,
+      inWorkspace: (workspaceId) => (run) => withWorkspace(workspaceId, run, settings),
+      objectOf: (workspaceId) => bindings.WORKSPACE.getByName(workspaceId),
+      logger: workerLogger(),
+    });
+  });
   if (errors.length > 0) throw errors[0];
   return sweeps;
 }

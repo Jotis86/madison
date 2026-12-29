@@ -31,7 +31,10 @@ export const PARTS = {
   ],
   // The walk through the screens (the artifact `screens`).
   screens: [
+    '08-ad-media.spec.ts',
+    '08-ad-results.spec.ts',
     '08-chat-images.spec.ts',
+    '08-chat-layout.spec.ts',
     '08-chats-on-a-phone.spec.ts',
     '08-screens.spec.ts',
     '11-brain-transfer.spec.ts',
@@ -60,6 +63,8 @@ export const PARTS = {
  * @type {Record<string, string[]>}
  */
 export const CHAT_PARTS = {
+  // The ads that a person confirms, and what comes of them (its pictures are `screens-cloud-chat-ads`).
+  ads: ['ad-walk.spec.ts'],
   chats: [
     'after-setup.spec.ts',
     'cloud-chat.spec.ts',

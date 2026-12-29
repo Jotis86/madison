@@ -12,9 +12,12 @@ import { createHash, randomBytes } from 'node:crypto'
 import { chmodSync, lstatSync, mkdirSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import type { McpServerConfig } from '@anthropic-ai/claude-agent-sdk'
+import { programLineForLog } from '@madison/errors'
+import { modelErrorForLog } from '../last-calls.ts'
 import type { ProxyScope } from '../mcp-proxy.ts'
 import { codexConfigToml, OPENAI_KEY_ENV, PROXY_KEY_ENV, type CodexLogin } from './codex-config.ts'
 import { CodexRpc, RpcError, startCodexRpc, type RpcMessage } from './codex-rpc.ts'
+import { programLine } from './program-lines.ts'
 import type { AgentEvent, AgentProcess, AssistantBlock, ChainPoint, UserTurn } from './types.ts'
 
 const CODEX_PREFIX = 'codex:'
@@ -73,10 +76,18 @@ export class CodexServer {
   /** By start number: the threads that asked for the app-server and are not registered yet. They keep it running too. */
   private opening = new Map<number, number>()
 
+  /** What the last app-server was given: its key, and the one of Madison's own MCP address. For the lines of the log. */
+  private given: (string | undefined)[] = []
+
   readonly opts: CodexServerOptions
 
   constructor(opts: CodexServerOptions) {
     this.opts = opts
+  }
+
+  /** An error of the app-server as the log may show it. */
+  forLog(text: string): string {
+    return programLine(text, this.given, 2_000)
   }
 
   private login(): CodexLogin {
@@ -183,6 +194,7 @@ export class CodexServer {
         else if (login.baseUrl) opts.log(`codex: ${NO_ENDPOINT_KEY}`)
         else throw new Error('Codex is set to an OpenAI API key, and there is none')
       }
+      this.given = [env[OPENAI_KEY_ENV], mcp.key]
       const rpc = opts.start
         ? await opts.start(env)
         : await startCodexRpc({ bin: opts.bin, env, cwd: opts.home, clientVersion: opts.version, log: opts.log })
@@ -192,7 +204,9 @@ export class CodexServer {
       })
       rpc.onServerRequest = (method, params) => this.serverRequest(method, params)
       void rpc.exited.then(({ code, signal }) => {
-        this.opts.log(`codex app-server ended (${signal ?? code})${rpc.stderr.length ? `: ${rpc.stderr.join('').slice(-500)}` : ''}`)
+        // Masked line by line, and cut after it.
+        const lines = rpc.stderr.map((line) => programLineForLog('codex', programLine(line, [env[OPENAI_KEY_ENV], mcp.key], 500)))
+        this.opts.log(`codex app-server ended (${signal ?? code})${lines.length ? `: ${lines.join('\n').slice(-500)}` : ''}`)
         mcp.release()
         this.retired.delete(generation)
         if (this.generation === generation) this.running = null
@@ -683,7 +697,7 @@ export function codexProcess(server: CodexServer, opts: CodexThreadOptions): Age
     }
   })()
   ready.catch((err: Error) => {
-    opts.log(`codex: the thread did not start: ${err.message}`)
+    opts.log(`codex: the thread did not start: ${modelErrorForLog('codex', server.forLog(err.message))}`)
     fail(`The Codex agent program did not start: ${err.message}`)
     batches.end()
   })

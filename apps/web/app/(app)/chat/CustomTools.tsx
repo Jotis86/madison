@@ -19,7 +19,7 @@ export function CustomTools({ tools }: { tools: string[] }) {
   );
   return (
     <PromptInputButton aria-label={`${label}: ${tools.join(', ')}`} tooltip={{ content }}>
-      <Wrench className="size-4" /> <span className="max-sm:sr-only">Tools</span>
+      <Wrench className="size-4" /> <span className="@max-[40rem]:sr-only">Tools</span>
     </PromptInputButton>
   );
 }

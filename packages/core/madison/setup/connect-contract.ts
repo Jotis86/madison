@@ -38,6 +38,9 @@ export const ZERNIO_PAGES = {
   /** The same after a refusal by rights: the connection works, so the set-up page has nothing to connect again. */
   rights: { text: 'Connect Zernio', href: '/settings#zernio-login' },
   settingsRights: { text: 'Open Settings', href: '/settings' },
+  /** The login may only read. In a hosted Madison the page has the button "Allow changes" itself. */
+  allow: { text: 'Allow changes', href: '/settings#zernio-login' },
+  settingsAllow: { text: 'Open Settings', href: '/settings' },
 } as const;
 export type ZernioPage = keyof typeof ZERNIO_PAGES;
 /** After a refusal by rights, beside the button to the place where the connection is made again. `press`: the button above it in the set-up. */
@@ -122,5 +125,7 @@ export const LISTS_ARE_BUSY = 'lists_are_busy';
 
 /** `details.reason` of a call that met a limit of Zernio, with `waitSeconds`: before then, no call has an answer. */
 export const ZERNIO_IS_BUSY = 'zernio_is_busy';
+/** `details.reason` of a call that Zernio refused by rights. A member gets no page with it (`rightsRefusal`), so the page alone does not tell. */
+export const BY_RIGHTS = 'by_rights';
 /** The wait when Zernio does not say how long. */
 export const BUSY_WAIT_S = 30;

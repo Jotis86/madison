@@ -64,6 +64,7 @@ function fakeObject() {
     purgeChat: vi.fn(),
     adChanges: vi.fn(),
     decideAdChange: vi.fn(),
+    adChangeResults: vi.fn(),
     stagedBrain: vi.fn(),
     stagedBrainDecided: vi.fn(),
     brainRun: vi.fn(),
@@ -332,7 +333,7 @@ describe('the chat backend', () => {
           seen: 'v1',
         }),
       );
-    expect(await decide(SESSION)).toEqual({ status: 200, body: { ok: true }, asked: true, change: null });
+    expect(await decide(SESSION)).toEqual({ status: 200, body: { ok: true }, asked: true, change: null, changeStatus: null });
     expect(fake.object.decideAdChange).toHaveBeenCalledWith('w1', {
       chatId: SESSION,
       changeId: 'a'.repeat(24),
@@ -342,6 +343,28 @@ describe('the chat backend', () => {
     });
     await expect(decide(null)).rejects.toMatchObject({ status: 400 });
     expect(fake.object.decideAdChange).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads the results of confirms from the object, and none from an object of before or of now that fails', async () => {
+    const confirms = [{ chatId: SESSION, changeId: 'a'.repeat(24), jobId: 'job_1' }];
+    const read = () => inW1(() => agentBackend().adChangeResults({ confirms }));
+    fake.object.adChangeResults.mockResolvedValue({ results: [{ changeId: 'a'.repeat(24), state: 'failed', reason: 'It failed.' }] });
+    expect(await read()).toEqual([{ changeId: 'a'.repeat(24), state: 'failed', reason: 'It failed.' }]);
+    expect(fake.object.adChangeResults).toHaveBeenCalledWith('w1', confirms);
+    fake.object.adChangeResults.mockRejectedValue(new TypeError('The RPC receiver does not implement the method "adChangeResults".'));
+    expect(await read()).toEqual([]);
+  });
+
+  it('takes the note of the app with a message, and no empty one', async () => {
+    fake.object.sendMessage.mockResolvedValue({ ok: true, value: { seq: 3 } });
+    const send = (note?: string) =>
+      inW1(() =>
+        agentBackend().sendMessage({ sessionId: SESSION, messageId: 'm1', text: 'Hi', images: [], userEmail: 'mia@example.com', note }),
+      );
+    await send('[Madison: done.]');
+    expect(fake.object.sendMessage.mock.lastCall?.[1]).toMatchObject({ text: 'Hi', note: '[Madison: done.]' });
+    await send();
+    expect(fake.object.sendMessage.mock.lastCall?.[1]).not.toHaveProperty('note');
   });
 
   it('reads no runtime when the object fails, rather than failing the dialog', async () => {
@@ -587,6 +610,7 @@ describe('a call of the object that hangs', () => {
       status: 502,
       asked: true,
       change: null,
+      changeStatus: null,
       body: { error: expect.stringMatching(/^Madison did not answer\..+\(Error ID: /) },
     });
   });
@@ -618,6 +642,7 @@ describe('a call of the object that hangs', () => {
       body: { error: expect.stringMatching(ERROR_TEXT), code: 'temporarily_unavailable' },
       asked: true,
       change: null,
+      changeStatus: null,
     });
   });
 

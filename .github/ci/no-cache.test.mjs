@@ -84,13 +84,29 @@ function wrongSteps(text) {
   return [...(said === read ? [] : [`it says \`uses\` ${said} times, and this test can read ${read}`]), ...steps.flatMap(wrongStep)];
 }
 
+/**
+ * The one step that may read files of another run: the images that a run on main tested on the commit of the tag. Its job proves which run
+ * it is and what the files are, and it may only read (tested-images.test.mjs). It is this step in this job to the letter, one time.
+ */
+const TAKES_TESTED = `      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        id: files
+        if: steps.look.outputs.run != ''
+        continue-on-error: true
+        with:
+          pattern: images-*
+          path: images
+          run-id: \${{ steps.look.outputs.run }}
+          github-token: \${{ github.token }}
+`;
+
 function wrongIn(file, text) {
   const lines = withoutComments(text);
   // A right or a secret above the jobs is one of every job.
   const every = WHOLE.test(file) || RIGHTS.test(lines.slice(0, lines.indexOf('\njobs:\n')));
-  return jobsOf(lines).flatMap(([name, job]) =>
-    every || RIGHTS.test(job) ? wrongSteps(job).map((what) => `${file}, ${name}: ${what}`) : [],
-  );
+  return jobsOf(lines).flatMap(([name, whole]) => {
+    const job = file === 'release.yml' && name === 'tested' ? whole.replace(TAKES_TESTED, '') : whole;
+    return every || RIGHTS.test(job) ? wrongSteps(job).map((what) => `${file}, ${name}: ${what}`) : [];
+  });
 }
 
 const read = (file) => readFileSync(join(WORKFLOWS, file), 'utf8');
@@ -157,6 +173,32 @@ test('a cache, a file of another run and a form that the test cannot read are re
   assert.equal(wrongIn('publish-cli.yml', job(CACHE).replace('steps:\n', '"steps":\n')).length, 1);
   assert.equal(wrongIn('publish-cli.yaml', job(CACHE)).length, 1);
   assert.deepEqual(wrongIn('publish-cli.yml', job(`      - uses: ${SETUP} # text\n        with:\n          cache: "false"\n`)), []);
+});
+
+test('one step of one job may read the files of another run, in exactly this form', () => {
+  const release = withoutComments(read('release.yml'));
+  assert.equal(release.split(TAKES_TESTED).length, 2);
+  const other = 'reads the files of another run';
+  for (const [file, text] of [
+    ['release.yml', release.replace(TAKES_TESTED, TAKES_TESTED + TAKES_TESTED)],
+    [
+      'release.yml',
+      release.replace('          pattern: images-*\n          path: images\n          run-id', '          path: images\n          run-id'),
+    ],
+    ['release.yml', release.replace('run-id: ${{ steps.look.outputs.run }}', 'run-id: 1')],
+    ['release.yml', release.replace('\n  tested:\n', '\n  other:\n')],
+    ['publish-cli.yml', release],
+  ]) {
+    const wrong = wrongIn(file, text);
+    assert.equal(wrong.length, 1, wrong.join('\n'));
+    assert.ok(wrong[0].endsWith(other), wrong[0]);
+  }
+  // The same step in the job that may write.
+  const publish = release.indexOf('\n  publish:\n');
+  const steps = release.indexOf('    steps:\n', publish) + '    steps:\n'.length;
+  assert.deepEqual(wrongIn('release.yml', release.slice(0, steps) + TAKES_TESTED + release.slice(steps)), [
+    `release.yml, publish: actions/download-artifact ${other}`,
+  ]);
 });
 
 test('a called workflow must be one that is read in full', () => {

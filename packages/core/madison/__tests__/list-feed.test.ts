@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
   listJobCosts: vi.fn(),
   findLastFailedJob: vi.fn(),
   findLatestSweepJob: vi.fn(),
+  readFailedReview: vi.fn(),
   readSweepOrders: vi.fn(),
   readFirstOrders: vi.fn(),
   findRulesSetup: vi.fn(),
@@ -47,6 +48,7 @@ vi.mock('../repositories/login-rules.repository', async (original) => ({
   ...(await original<object>()),
   readLoginSight: h.readLoginSight,
 }));
+vi.mock('../feed/failed-review', () => ({ readFailedReview: h.readFailedReview }));
 vi.mock('../repositories/agent-jobs.repository', () => ({
   listJobCosts: h.listJobCosts,
   findLastFailedJob: h.findLastFailedJob,
@@ -92,6 +94,7 @@ beforeEach(() => {
   h.listJobCosts.mockResolvedValue([{ kind: 'hourly-triage', jobs: 2, costUsd: 0.08 }]);
   h.findLastFailedJob.mockResolvedValue(null);
   h.findLatestSweepJob.mockResolvedValue(null);
+  h.readFailedReview.mockResolvedValue(null);
   h.findStop.mockResolvedValue(null);
   h.readSweepOrders.mockResolvedValue({});
   h.readFirstOrders.mockResolvedValue({});
@@ -244,13 +247,61 @@ describe('listFeed', () => {
       expect(h.readFirstOrders).not.toHaveBeenCalled();
     });
 
+    it('runs until the next hourly check had to close its row, and then not any more: its scheduler died', async () => {
+      const company = parseCompanyConfig({ raw: { ...companyConfig(), workspace: { id: 'zernio' } }, source: 'the settings of the test' });
+      const inWorkspace = <T>(run: () => Promise<T>) => runInWorkspaceContext({ workspaceId: 'zernio', company, zernioKey: null }, run);
+      const view = (platform?: 'google' | 'meta') => inWorkspace(() => read(platform));
+      const at = (minutes: number, over: object = {}) => ({
+        latest: row({ status: 'running', finishedAt: null, startedAt: new Date(NOW.getTime() - minutes * 60_000), ...over }),
+      });
+      for (const mode of ['cloud', '']) {
+        vi.stubEnv('MADISON_MODE', mode);
+        h.findFirstGoodSweeps.mockResolvedValue(new Map());
+        const runningOf = async () => {
+          const { accounts } = await inWorkspace(() => listFeed({ workspaceId: 'zernio', now: NOW }));
+          return accounts.map(({ running }) => running);
+        };
+        // A check of a large ad account can take longer than the 20 minutes after which the next check may close its row.
+        for (const minutes of [20, 21, 80]) {
+          runs({ [GOOGLE]: at(minutes) });
+          expect(await view('google')).toEqual(['running', true, false, false]);
+          expect(await view()).toEqual(['running', true, false, false]);
+          // The second ad account of a round has the start of the first one, which has ended.
+          runs({ [GOOGLE]: { latest: row({}), finished: row({}) }, [META]: at(minutes, { customerId: META }) });
+          expect(await view('meta')).toEqual(['running', true, false, false]);
+          expect(await runningOf()).toEqual([[], ['hourly']]);
+        }
+        for (const minutes of [81, 3 * 24 * 60]) {
+          runs({ [GOOGLE]: at(minutes) });
+          expect(await view('google')).toEqual(['failed', false, false, false]);
+          // One that runs on the other ad account is shown.
+          runs({ [GOOGLE]: at(minutes), [META]: at(1, { customerId: META }) });
+          expect(await view()).toEqual(['running', true, false, false]);
+          expect(await runningOf()).toEqual([[], ['hourly']]);
+        }
+        // An ad account that had results keeps them.
+        h.findFirstGoodSweeps.mockResolvedValue(new Map([[GOOGLE, new Date('2026-10-01T00:00:00Z')]]));
+        runs({ [GOOGLE]: at(81) });
+        expect(await view('google')).toEqual(['done', false, false, false]);
+      }
+    });
+
     it('starts just after the set-up of a self-hosted install, which has no queue', async () => {
       runs({});
       expect(await read()).toEqual(['none', false, false, false]);
       h.readFirstOrders.mockResolvedValue(ORDER);
       expect(await read()).toEqual(['running', true, false, false]);
       expect(h.readFirstOrders).toHaveBeenCalledWith({ fake: true }, { workspaceId: 'zernio', customerIds: [GOOGLE, META], now: NOW });
-      expect(h.readSweepOrders).not.toHaveBeenCalled();
+    });
+
+    it('is followed by the first daily one, which waits for its turn after the other ad account, also on a self-hosted install', async () => {
+      const good = { latest: row({}), finished: row({}) };
+      runs({ [GOOGLE]: good, [META]: good });
+      h.readSweepOrders.mockResolvedValue({ [`daily:${META}`]: '2026-10-08T17:00:00.000Z early', [`first-daily:${META}`]: 'ordered' });
+      expect(await read('meta')).toEqual(['done', false, true, false]);
+      expect(await read('google')).toEqual(['done', false, false, false]);
+      const { accounts } = await listFeed({ workspaceId: 'zernio', now: NOW });
+      expect(accounts.map(({ running }) => running)).toEqual([[], ['daily']]);
     });
 
     /** The feed of both ad accounts with only one switched on. */
@@ -748,12 +799,57 @@ describe('listFeed', () => {
       ]);
     });
 
+    it('says nothing of a missing report while the daily checks are off', async () => {
+      vi.stubEnv('MADISON_MODE', 'cloud');
+      const raw = companyConfig();
+      const inCloud = async (daily: string, finished: object) => {
+        const schedules = { ...raw.schedules, daily };
+        const company = parseCompanyConfig({ raw: { ...raw, schedules, workspace: { id: 'zernio' } }, source: 'the settings of the test' });
+        const run = () => accountsWith({ [META]: finished });
+        return (await runInWorkspaceContext({ workspaceId: 'zernio', company, zernioKey: null }, run))[1];
+      };
+      const read = { hourly: goodHour, daily: parked() };
+      expect(await inCloud('20 6 * * *', read)).toEqual([NO_REPORT, undefined]);
+      expect(await inCloud('off', read)).toEqual([undefined, undefined]);
+      // No alert of the daily check was looked at: only a daily check can end that, and none comes.
+      const failed = sweepRow({
+        kind: 'daily',
+        status: 'failed',
+        startedAt: TODAY,
+        summary: summary({ checks: { 'cpc-drift': 'skipped' } }),
+      });
+      const unread = { hourly: goodHour, daily: failed };
+      expect(await inCloud('20 6 * * *', unread)).toEqual([{ ...NO_REPORT, tooMuch: false }, true]);
+      expect(await inCloud('off', unread)).toEqual([undefined, undefined]);
+      // The hourly checks go on, so what one of them left open stays.
+      const parkedHour = sweepRow({ status: 'parked', summary: summary({ checks: { 'spend-pace': 'skipped' } }) });
+      expect(await inCloud('off', { hourly: parkedHour, daily: failed })).toEqual([undefined, true]);
+    });
+
     it('has the first day without a report, and none when a good check of the same day has it', async () => {
       const since = new Date('2026-10-06T05:00:00Z');
       h.findDailyGap.mockResolvedValue({ lastGood: new Date('2026-10-05T05:00:00Z'), since });
       expect((await accountsWith({ [META]: { daily: parked() } }))[1]?.[0]).toEqual({ ...NO_REPORT, since: since.toISOString() });
       h.findDailyGap.mockResolvedValue({ lastGood: new Date('2026-10-08T13:00:00Z'), since: NOW });
       expect((await accountsWith({ [META]: { daily: parked() } }))[1]?.[0]).toBeUndefined();
+    });
+
+    it('says that the last daily review failed, when nothing else keeps Madison from the numbers', async () => {
+      const failed = { kind: 'no-review', reason: 'credit' };
+      h.readFailedReview.mockResolvedValue(failed);
+      const goodDay = { hourly: goodHour, daily: sweepRow({ kind: 'daily', summary: summary({ checks: { 'cpc-drift': 'ran' } }) }) };
+      // No review, or a good one: nothing more is read.
+      expect((await accountsWith({ [GOOGLE]: goodDay }))[0]).toEqual([undefined, undefined]);
+      const review = (status: string) => ({ id: 'j', kind: 'daily-review', status, outcome: null, finishedAt: NOW, requestedAt: NOW });
+      h.findLatestSweepJob.mockResolvedValue(review('succeeded'));
+      expect((await accountsWith({ [GOOGLE]: goodDay }))[0]).toEqual([undefined, undefined]);
+      expect(h.readFailedReview).not.toHaveBeenCalled();
+      h.findLatestSweepJob.mockResolvedValue(review('failed'));
+      expect((await accountsWith({ [GOOGLE]: goodDay }))[0]).toEqual([failed, undefined]);
+      expect((await accountsWith({ [GOOGLE]: { ...goodDay, daily: part } }))[0]?.[0]).toEqual(failed);
+      expect((await accountsWith({ [META]: { hourly: goodHour, daily: parked() } }))[1]?.[0]).toEqual(NO_REPORT);
+      h.findStop.mockResolvedValue({ since: '2026-10-08T09:07:00.000Z' });
+      expect((await accountsWith({ [GOOGLE]: goodDay }))[0]?.[0]).toMatchObject({ kind: 'stopped' });
     });
 
     it('names the second try of the day as the next one', async () => {
@@ -790,6 +886,20 @@ describe('listFeed', () => {
     ])('says nothing of the alerts when only other checks ran: the ad account %s', async (_, hourly) => {
       const accounts = await accountsWith({ [GOOGLE]: { hourly }, [META]: { hourly: goodHour } });
       expect(accounts.map(([, notJudged]) => notJudged)).toEqual([true, undefined]);
+    });
+    it('has the time of the next daily check where only the daily alerts were not judged: no hourly one looks at them', async () => {
+      const unread = { checks: { 'cpc-drift': 'skipped' }, sources: { 'rule-checks': { status: 'failed', error: 'x' } } };
+      const daily = sweepRow({ kind: 'daily', startedAt: TODAY, summary: summary(unread) });
+      const failedHour = sweepRow({ status: 'parked', summary: summary({ checks: { 'spend-pace': 'skipped' } }) });
+      await accountsWith({ [GOOGLE]: { hourly: failedHour, daily }, [META]: { hourly: goodHour, daily } });
+      const { accounts, status } = await listFeed({ workspaceId: 'zernio', now: NOW });
+      expect(accounts.map(({ notJudged, judgedAt }) => [notJudged, judgedAt])).toEqual([
+        [true, undefined],
+        [true, status.kinds.daily.nextAt],
+      ]);
+      expect(status.kinds.daily.nextAt).toEqual(expect.any(String));
+      await accountsWith({ [META]: { hourly: goodHour } });
+      expect((await listFeed({ workspaceId: 'zernio', now: NOW })).accounts[1]!.judgedAt).toBeUndefined();
     });
     it('says nothing of the alerts after an hourly check that did not read the campaigns, also when Zernio ran them', async () => {
       const unread = { campaigns: { status: 'failed', error: 'x' }, 'status-events': { status: 'ok', rows: 0 } };
@@ -843,7 +953,8 @@ describe('listFeed', () => {
       const [daily, weekly] = ['daily', 'weekly'].map((kind) => sweepRow({ kind, status: 'skipped', startedAt: TODAY, summary: stopped }));
       expect((await accountsWith({ [GOOGLE]: { hourly: goodHour, daily, weekly } }))[0]).toEqual([undefined, undefined]);
       const { status, accounts } = await listFeed({ workspaceId: 'zernio', platform: 'google', now: NOW });
-      expect(accounts[0].dailyWaits).toBe(true);
+      expect(accounts[0].dailyWaits).toEqual({ nextAt: status.kinds.daily.nextAt });
+      expect(status.kinds.daily.nextAt).toEqual(expect.any(String));
       for (const kind of ['daily', 'weekly']) {
         const used = status.checks.filter((check) => check.kind === kind && check.state !== 'not-used');
         expect(used.length).toBeGreaterThan(0);
@@ -858,7 +969,8 @@ describe('listFeed', () => {
       const daily = sweepRow({ kind: 'daily', startedAt: TODAY, summary: summary({ checks: { 'cpc-drift': 'ran' } }) });
       expect((await accountsWith({ [GOOGLE]: { hourly, daily } }))[0]).toEqual([undefined, undefined]);
       const waits = async () => (await listFeed({ workspaceId: 'zernio', platform: 'google', now: NOW })).accounts[0].dailyWaits;
-      expect(await waits()).toBe(true);
+      // The daily check has judged its alerts: its next time is not what they wait for.
+      expect(await waits()).toEqual({ nextAt: null });
       await accountsWith({ [GOOGLE]: { hourly: goodHour, daily } });
       expect(await waits()).toBeUndefined();
     });
@@ -874,6 +986,54 @@ describe('listFeed', () => {
       // The numbers came again: the message goes by itself.
       const before = { ...notActive, kind: 'daily', startedAt: TODAY };
       expect((await kindOf({ hourly: goodHour, daily: before }))?.[0]).toBeUndefined();
+    });
+  });
+
+  describe('when the last check ended', () => {
+    const hourlyAt = (startedAt: string, overrides: object = {}) =>
+      sweepRow({ startedAt: new Date(startedAt), finishedAt: new Date(Date.parse(startedAt) + 60_000), ...overrides });
+    /** What the feed of 17:30 says, with the hourly check at the seventh minute of each hour. */
+    const lastCheck = async (hourly: object, { latest = hourly, daily }: { latest?: object; daily?: object } = {}) => {
+      h.findLatestSweepsPerKind.mockResolvedValue({ latest: { hourly: latest, daily }, finished: { hourly, ...(daily && { daily }) } });
+      return (await listFeed({ workspaceId: 'zernio', platform: 'google', now: NOW })).accounts[0]!.lastCheckAt;
+    };
+
+    it('is said only when the next one is more than two hours late', async () => {
+      expect(await lastCheck(hourlyAt('2026-10-08T17:07:00Z'))).toBeUndefined();
+      expect(await lastCheck(hourlyAt('2026-10-08T15:07:00Z'))).toBeUndefined();
+      // The next one was due at 15:07.
+      expect(await lastCheck(hourlyAt('2026-10-08T14:07:00Z'))).toBe('2026-10-08T14:08:00.000Z');
+      expect(await lastCheck(hourlyAt('2026-10-05T14:07:00Z'))).toBe('2026-10-05T14:08:00.000Z');
+    });
+
+    it('is the end of the last check of any kind, also when a check that began after it never ended', async () => {
+      const running = hourlyAt('2026-10-08T07:07:00Z', { status: 'running', finishedAt: null });
+      expect(await lastCheck(hourlyAt('2026-10-08T06:07:00Z'), { latest: running })).toBe('2026-10-08T06:08:00.000Z');
+      // The page never says beside it that a check runs.
+      expect((await listFeed({ workspaceId: 'zernio', platform: 'google', now: NOW })).status.kinds.hourly.running).toBe(false);
+      const daily = hourlyAt('2026-10-08T06:20:00Z', { kind: 'daily' });
+      expect(await lastCheck(hourlyAt('2026-10-08T06:07:00Z'), { daily })).toBe('2026-10-08T06:21:00.000Z');
+    });
+
+    it('is not said of a check that runs now, or of an ad account whose checks are stopped', async () => {
+      const old = hourlyAt('2026-10-05T14:07:00Z');
+      expect(await lastCheck(old, { latest: hourlyAt('2026-10-08T17:29:00Z', { status: 'running', finishedAt: null }) })).toBeUndefined();
+      h.findStop.mockResolvedValue({ since: '2026-10-05T14:07:00.000Z' });
+      expect(await lastCheck(old)).toBeUndefined();
+    });
+
+    it('is not said where no hourly check is planned: the ad account is off, or the schedule is', async () => {
+      vi.stubEnv('MADISON_MODE', 'cloud');
+      const raw = companyConfig();
+      const inCloud = (over: object) => {
+        const company = parseCompanyConfig({ raw: { ...raw, ...over, workspace: { id: 'zernio' } }, source: 'the settings of the test' });
+        return runInWorkspaceContext({ workspaceId: 'zernio', company, zernioKey: null }, () =>
+          lastCheck(hourlyAt('2026-10-05T14:07:00Z')),
+        );
+      };
+      expect(await inCloud({})).toBe('2026-10-05T14:08:00.000Z');
+      expect(await inCloud({ accounts: raw.accounts!.map((account) => ({ ...account, enabled: false })) })).toBeUndefined();
+      expect(await inCloud({ schedules: { ...raw.schedules, hourly: 'off' } })).toBeUndefined();
     });
   });
 
@@ -951,6 +1111,60 @@ describe('listFeed', () => {
       expect(await inCloud({})).toEqual(['google', 'meta']);
       expect(await inCloud({ accounts: raw.accounts!.map((account) => ({ ...account, enabled: false })) })).toEqual([]);
       expect(await inCloud({ schedules: { ...raw.schedules, daily: 'off' } })).toEqual([]);
+    });
+
+    describe('wait for the first daily check of the ad account', () => {
+      /** The daily check is of 06:20 UTC, so the cloud plans it at 06:00. The feed is read at `now`. */
+      const nextAt = async (first: string, now: string, { daily: last }: { daily?: object } = {}) => {
+        const { schedules: _own, ...raw } = companyConfig();
+        const company = parseCompanyConfig({ raw: { ...raw, workspace: { id: 'zernio' } }, source: 'the settings of the test' });
+        h.findLatestSweepsPerKind.mockResolvedValue({ latest: { daily: last }, finished: { hourly, ...(last && { daily: last }) } });
+        h.findFirstGoodSweeps.mockResolvedValue(new Map([[GOOGLE, new Date(first)]]));
+        h.findOwnRuleIds.mockResolvedValue({ r1: 'cpc-drift' });
+        const { accounts, status } = await runInWorkspaceContext({ workspaceId: 'zernio', company, zernioKey: null }, () =>
+          listFeed({ workspaceId: 'zernio', platform: 'google', now: new Date(now) }),
+        );
+        // A daily check that ended well has judged the alerts: none of them waits.
+        if ((last as { status?: string } | undefined)?.status !== 'ok')
+          expect(accounts[0]!.dailyWaits).toEqual({ nextAt: status.kinds.daily.nextAt });
+        return status.kinds.daily.nextAt;
+      };
+      const TODAYS = '2026-10-08T06:00:00.000Z';
+      const TOMORROWS = '2026-10-09T06:00:00.000Z';
+
+      it('in the cloud: its hour has begun and it waits on the queue, so it comes soon and not tomorrow', async () => {
+        vi.stubEnv('MADISON_MODE', 'cloud');
+        for (const now of ['2026-10-08T06:00:30Z', '2026-10-08T06:50:00Z', '2026-10-08T09:30:00Z'])
+          expect(await nextAt('2026-10-08T01:10:00Z', now), now).toBe(TODAYS);
+        expect(await nextAt('2026-10-08T01:10:00Z', '2026-10-08T05:59:00Z')).toBe(TODAYS);
+        // No message waits so long.
+        expect(await nextAt('2026-10-08T01:10:00Z', '2026-10-08T18:30:00Z')).toBe(TOMORROWS);
+      });
+
+      it('in the cloud: the ad account had its first good check after that hour began, so tomorrow is right', async () => {
+        vi.stubEnv('MADISON_MODE', 'cloud');
+        for (const first of ['2026-10-08T06:00:00Z', '2026-10-08T06:10:00Z', '2026-10-08T08:00:00Z'])
+          expect(await nextAt(first, '2026-10-08T09:30:00Z'), first).toBe(TOMORROWS);
+      });
+
+      it('in the cloud: one that failed today was the one of that hour', async () => {
+        vi.stubEnv('MADISON_MODE', 'cloud');
+        const failed = daily({}, { status: 'failed', summary: null, startedAt: new Date('2026-10-08T06:30:00Z') });
+        expect(await nextAt('2026-10-08T01:10:00Z', '2026-10-08T09:30:00Z', { daily: failed })).toBe(TOMORROWS);
+      });
+
+      it('in the cloud: its early daily check ran a few hours before, and the one of today still waits', async () => {
+        vi.stubEnv('MADISON_MODE', 'cloud');
+        const ran = (startedAt: string) => ({ daily: daily({}, { startedAt: new Date(startedAt) }) });
+        for (const early of ['2026-10-08T01:15:00Z', '2026-10-08T02:40:00Z'])
+          for (const now of ['2026-10-08T05:00:00Z', '2026-10-08T06:10:00Z', '2026-10-08T09:30:00Z'])
+            expect(await nextAt('2026-10-08T01:10:00Z', now, ran(early)), `${early} ${now}`).toBe(TODAYS);
+        // The one of today ran too, or no message waits so long.
+        expect(await nextAt('2026-10-08T01:10:00Z', '2026-10-08T09:30:00Z', ran('2026-10-08T06:20:00Z'))).toBe(TOMORROWS);
+        expect(await nextAt('2026-10-08T01:10:00Z', '2026-10-08T18:30:00Z', ran('2026-10-08T01:15:00Z'))).toBe(TOMORROWS);
+        // An older ad account whose check ran at that time had another schedule then: no message of this hour was sent.
+        expect(await nextAt('2026-10-06T01:10:00Z', '2026-10-08T09:30:00Z', ran('2026-10-08T01:15:00Z'))).toBe(TOMORROWS);
+      });
     });
 
     it('are no reason for a page that does not open, on a self-hosted Madison with no table of its own alerts', async () => {
@@ -1034,8 +1248,7 @@ describe('listFeed', () => {
     expect(feed.status.kinds.daily.lastJob).toEqual({
       kind: 'daily-review',
       status: 'invalid-result',
-      error:
-        "Madison's answer named something that was not in the run's data (a campaign or a finding she was not given), so nothing was stored.",
+      error: "Madison's answer did not follow the rules for this job, so nothing was stored.",
       finishedAt: NOW.toISOString(),
     });
     expect(feed.status.kinds.hourly.lastJob).toBeNull();

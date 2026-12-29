@@ -1,4 +1,4 @@
-// A report that failed because the provider was busy: the object says so when nothing was done or paid, and then runs the job once more when the
+// A report that failed because the provider was busy: the object says so, also when it had begun and used few tokens, and then runs the job once more when the
 // Workflow asks for it.
 
 import assert from 'node:assert/strict';
@@ -58,6 +58,7 @@ const setup = (choice: { model: string | null } = { model: null }) => {
   return { h, run };
 };
 const busyModelOf = (answer: object) => ('busyModel' in answer ? answer.busyModel : undefined);
+const begunModelOf = (answer: object) => ('begunModel' in answer ? answer.begunModel : undefined);
 
 test('the real case: a helper call that worked, eight busy answers and one with no answer: it may run once more', async () => {
   const { run } = setup();
@@ -104,6 +105,55 @@ test('not after a limit or a refused key, also when a later answer said busy, an
   assert.equal(busyModelOf(await setup().run([...calls(2, busy), ...calls(1, broken)])), undefined);
   // Another error in the middle is no refusal.
   assert.deepEqual(busyModelOf(await setup().run([...calls(1, broken), ...calls(2, busy)])), DEFAULT);
+});
+
+const used = (tokens: number, more: object = {}) =>
+  says(200, {
+    candidates: [{ finishReason: 'STOP' }],
+    usageMetadata: { promptTokenCount: tokens, totalTokenCount: tokens, ...more },
+  });
+
+test('a job that had begun may run once more when the provider was busy or down at its end, and it used 32,000 tokens at most', async () => {
+  const work = { said: [line({ type: 'tool_use', tool_name: 'read_file', tool_id: 't1', parameters: {} })] };
+  const begun = async (...made: Call[]) => {
+    const answer = await setup().run(made, work);
+    assert.equal(busyModelOf(answer), undefined, 'it did something, or gave tokens');
+    return begunModelOf(answer);
+  };
+  assert.deepEqual(await begun(...calls(2, used(16_000)), ...calls(3, busy)), DEFAULT);
+  assert.equal(await begun(...calls(2, used(16_000)), ...calls(1, used(1)), ...calls(3, busy)), undefined, 'one token more');
+  assert.deepEqual(await begun(...calls(1, used(5)), ...calls(1, broken)), DEFAULT, 'an error of the provider itself');
+  // A token from the cache of the provider counts a tenth, as in the limits.
+  assert.deepEqual(await begun(...calls(1, used(200_000, { cachedContentTokenCount: 200_000 })), ...calls(1, busy)), DEFAULT);
+  assert.deepEqual(await begun(...calls(3, busy)), DEFAULT, 'it did something and paid nothing');
+});
+
+test('not after a call whose tokens nobody knows, and not after a refusal', async () => {
+  const begun = async (...made: Call[]) => begunModelOf(await setup().run(made));
+  const cutOff = says(200, { candidates: [], usageMetadata: { promptTokenCount: 5 } });
+  for (const unknown of [cutOff, says(502, {}), says(504, {})])
+    assert.equal(await begun(...calls(1, used(5)), ...calls(1, unknown), ...calls(2, busy)), undefined);
+  assert.equal(await begun(...calls(1, used(5)), silent, ...calls(2, busy)), undefined, 'the program closed the call');
+  assert.equal(await begun(...calls(1, used(5)), ...calls(2, busy), silent), undefined);
+  for (const refusal of [limit, wrongKey]) {
+    assert.equal(await begun(...calls(1, used(5)), ...calls(1, refusal), ...calls(2, busy)), undefined);
+    assert.equal(await begun(...calls(1, used(5)), ...calls(2, busy), ...calls(1, refusal)), undefined);
+  }
+  assert.equal(await begun(...calls(2, used(5))), undefined, 'the last answer was a good one');
+});
+
+test('not when the job ended with an answer, or for another reason than the provider', async () => {
+  const { h, run } = setup();
+  assert.equal(begunModelOf(await run([...calls(1, used(5)), ...calls(1, busy)], { done: true })), undefined);
+  h.container.programs = [
+    async (io) => {
+      await cli(h, [...calls(1, used(5)), ...calls(1, busy)], { done: true })({ ...io, out: () => {} });
+      return 1;
+    },
+  ];
+  const answer = await h.workspace.runJob('job-2', 'Check', SCHEMA);
+  assert.equal(answer.status, 'failed');
+  assert.equal(begunModelOf(answer), undefined, 'the program ended with no word of the provider');
 });
 
 test('Claude and OpenAI say "busy" in their own way', async () => {

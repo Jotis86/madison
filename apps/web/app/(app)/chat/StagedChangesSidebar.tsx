@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { whoIs } from '@madison/core/madison/owner-identity';
-import { ScrollText } from '@/components/ui/icons';
+import { ErrorCircle, ScrollText } from '@/components/ui/icons';
 import { GitCommitHorizontal } from '@/components/shell/madison-icons';
 import { Button } from '@/components/ui/button';
 import { Callout } from '@/components/ui/callout';
@@ -11,11 +11,12 @@ import { ResizeHandle, type ResizableWidth } from '@/components/ui/resize-handle
 import { SectionHeader } from '@/components/ui/section-header';
 import { toast } from '@/components/ui/sonner';
 import { useSidebarRoomFor } from '@/components/ui/sidebar';
-import { SubNav } from '@/components/ui/sub-nav';
+import { SubNav, type SubNavItem } from '@/components/ui/sub-nav';
 import { useLasting } from '@/hooks/use-lasting';
 import { useMediaQuery } from '@/hooks/use-media-query';
 import { EmptyState } from '../paged-list';
-import { AdChangesPanel, useStagedAdChanges, type DecideChange } from './AdChangesPanel';
+import { isSending, useAdBatch, useBatchNotice, type DecideChange } from './ad-batch';
+import { AdChangesPanel, useStagedAdChanges } from './AdChangesPanel';
 import { decideAdChange } from './chat-api';
 import { PlanForm, type PlanRequest, type Respond } from './RequestCard';
 import type { StagedConflict } from '@madison/core/madison/brain/store/chat-staged';
@@ -68,10 +69,8 @@ interface Props {
 type Kind = 'knowledge' | 'ads' | 'plan' | 'reports';
 
 type AdsPart = 'pending' | 'pushed';
-const ADS_PARTS: { value: AdsPart; label: string }[] = [
-  { value: 'pending', label: 'Pending' },
-  { value: 'pushed', label: 'Pushed' },
-];
+/** On the way to a confirmed change that failed. */
+const FAILED_MARK = { icon: ErrorCircle, title: 'An ad change failed' };
 
 /** Demo changes never reach the real decide call, even when no fake is given. */
 const refuseDemo = async () => {
@@ -113,7 +112,7 @@ function KnowledgePanel({
   const disabledReason = busy ? 'Madison is still answering' : deciding ? 'Publishing' : staged.length === 0 ? 'Nothing staged' : undefined;
   return (
     <>
-      <div role="tabpanel" aria-label="Knowledge" className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-1.5">
+      <div role="tabpanel" aria-label="Knowledge" className="relative flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-1.5">
         {conflict && staged.length > 0 ? <ChangedFiles conflict={conflict} again={conflictAgain} /> : null}
         {staged.length === 0 && published.length === 0 ? (
           <EmptyState>Knowledge edits Madison makes in this conversation wait here until you publish or discard them.</EmptyState>
@@ -169,7 +168,7 @@ function KnowledgePanel({
 
 function ReportsPanel({ reports, onOpenReport }: Pick<Props, 'reports' | 'onOpenReport'>) {
   return (
-    <div role="tabpanel" aria-label="Reports" className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-1.5">
+    <div role="tabpanel" aria-label="Reports" className="relative flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-1.5">
       {reports.length === 0 ? (
         <EmptyState>Reports Madison publishes in this conversation show here, to open, copy and share.</EmptyState>
       ) : (
@@ -261,17 +260,30 @@ export function StagedChangesSidebar({
 }: Props) {
   const planId = plan?.request.requestId ?? null;
   const [picked, setPicked] = useState<{ planId: string | null; kind: Kind } | null>(null);
-  const [adBatchRunning, setAdBatchRunning] = useState(false);
-  const adChanges = useStagedAdChanges({ sessionId, busy, paused: adBatchRunning });
+  const chat = sessionId ?? 'demo';
+  const adBatch = useAdBatch(chat);
+  const adBatchRunning = adBatch !== null && !adBatch.finished;
+  const adChanges = useStagedAdChanges({ sessionId, busy, paused: isSending(adBatch) });
   const stagedAds = demoAdChanges ?? adChanges.data?.changes ?? [];
   const pushed = usePushedChanges(demoAdChanges ? null : sessionId);
+  const standing = new Map([...pushed.changes, ...pushed.open].map(({ changeId, outcome }) => [changeId, outcome]));
+  useBatchNotice({ chat, standing });
+  const hasFailed = pushed.open.some(({ outcome }) => outcome === 'failed');
   const [pickedAds, setPickedAds] = useState<AdsPart | null>(null);
   // A first read of the staged changes that fails shows under Pending, with its error. A later one leaves the person where they are.
   const onlyPushed =
-    stagedAds.length === 0 && !adBatchRunning && !adChanges.isLoadingError && (pushed.changes.length > 0 || pushed.isLoadingError);
+    stagedAds.length === 0 &&
+    pushed.open.length === 0 &&
+    !adBatchRunning &&
+    !adChanges.isLoadingError &&
+    (pushed.changes.length > 0 || pushed.isLoadingError);
   const adsPart = pickedAds ?? (onlyPushed ? 'pushed' : 'pending');
   // Ads has the changes that wait on staff most. A conversation that has only published files opens on them.
-  const noAds = adChanges.data?.changes.length === 0 && pushed.data !== undefined && pushed.changes.length === 0 && !adBatchRunning;
+  const noAds =
+    adChanges.data?.changes.length === 0 &&
+    pushed.data !== undefined &&
+    pushed.changes.length + pushed.open.length === 0 &&
+    !adBatchRunning;
   const kind = shownKind({ picked, planId, first: noAds && published.length > 0 ? 'knowledge' : 'ads' });
   // Another person or tab may have confirmed what waits no more.
   const waiting = useRef(stagedAds.length);
@@ -290,11 +302,15 @@ export function StagedChangesSidebar({
     },
   });
   useOpenOnGrowth({ count: staged.length, kind: 'knowledge', planId, open: setPicked });
-  const kinds: { value: Kind; label: string }[] = [
-    { value: 'ads', label: 'Ads' },
+  const kinds: SubNavItem<Kind>[] = [
+    { value: 'ads', label: 'Ads', ...(hasFailed ? FAILED_MARK : {}) },
     { value: 'knowledge', label: 'Knowledge' },
     ...(plan ? [{ value: 'plan' as const, label: 'Plan' }] : []),
     { value: 'reports', label: 'Reports' },
+  ];
+  const adsParts: SubNavItem<AdsPart>[] = [
+    { value: 'pending', label: 'Pending', ...(hasFailed ? FAILED_MARK : {}) },
+    { value: 'pushed', label: 'Pushed' },
   ];
   useCloseAtWidth({ open: drawerOpen, query: WIDE_ENOUGH, close: () => onDrawerOpenChange(false) });
   // With nothing to show there is no panel and no space for one. A failed read of the ad changes still shows, with its error.
@@ -303,7 +319,7 @@ export function StagedChangesSidebar({
     staged.length === 0 &&
     plan === null &&
     reports.length === 0 &&
-    pushed.changes.length === 0 &&
+    pushed.changes.length + pushed.open.length === 0 &&
     (unread || !pushed.isError) &&
     // The first confirm of a conversation empties Pending a moment before Pushed has it.
     !(drawerOpen && pushed.isFetching) &&
@@ -348,7 +364,7 @@ export function StagedChangesSidebar({
         className="shrink-0 px-1.5"
       />
       {kind === 'plan' && plan ? (
-        <div role="tabpanel" aria-label="Plan" className="min-h-0 flex-1 overflow-y-auto">
+        <div role="tabpanel" aria-label="Plan" className="relative min-h-0 flex-1 overflow-y-auto">
           <PlanForm request={plan.request} pending={plan.pending} onRespond={plan.onRespond} />
         </div>
       ) : null}
@@ -357,7 +373,7 @@ export function StagedChangesSidebar({
           aria-label="Ad changes"
           variant="pill"
           size="sm"
-          items={ADS_PARTS}
+          items={adsParts}
           value={adsPart}
           onChange={setPickedAds}
           className="shrink-0 px-1.5 pt-1.5"
@@ -375,7 +391,9 @@ export function StagedChangesSidebar({
             decide={demoAdChanges ? (demoDecide ?? refuseDemo) : (input) => decideAdChange({ ...input, sessionId })}
             canDecide={demoAdChanges ? true : (adChanges.data?.canDecide ?? true)}
             onAsk={onAsk ?? null}
-            onRunning={setAdBatchRunning}
+            sessionId={demoAdChanges ? null : sessionId}
+            confirmed={pushed.open}
+            standing={standing}
           />
         </div>
       ) : null}
@@ -453,7 +471,7 @@ export function StagedChangesBar({
   const pushed = usePushedChanges(sessionId);
   const done = pushed.isLoadingError
     ? 'The pushed changes did not load'
-    : pushedWords({ changes: pushed.changes, more: pushed.hasNextPage, files: published });
+    : pushedWords({ changes: pushed.changes, open: pushed.open, more: pushed.hasNextPage, files: published });
   const waits = Boolean(changes) || plan;
   if (!waits && !done) return null;
   const waiting = changes

@@ -117,11 +117,12 @@ test('set-up: the first view, the picker, the ad account chosen, and each step o
 test('Monitoring of a new workspace, with no problem found so far', async () => {
   await page.goto('/');
   // The first check, which the end of the set-up started, may still run. The fake Zernio has no runs of an alert, so the check of Google Ads
-  // reads none, and the page says so.
+  // reads none, and the page says so. The first daily check of Meta Ads comes right after its hourly one and reads none either: from then on
+  // no alert of the two was judged. It does not come in the three hours before the planned one.
   await expect(
     page.getByRole('heading', {
       level: 1,
-      name: /^(No open problems( on Meta Ads)?( so far)?|Madison has not checked your ads yet|Your first check did not finish)$/,
+      name: /^(No open problems( on Meta Ads)?( so far)?|Madison has not checked your ads yet|Your first check did not finish|The last check did not finish)$/,
     }),
   ).toBeVisible({ timeout: 120_000 });
   await page.waitForLoadState('networkidle');

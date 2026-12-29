@@ -1,6 +1,9 @@
+import type { FacebookCheck } from '../../db/schema/madison-sweeps';
 import type { AgentLogin, ModelLogin } from '../agent-login';
 import type { MadisonPlatform } from '../config';
 import type { SetupStory } from './story';
+
+export type { FacebookCheck };
 
 /** Zernio with the key of this install. `unknown`: no clear answer, for example with no network. */
 export type ZernioState = 'connected' | 'no_key' | 'wrong_key' | 'unknown';
@@ -27,6 +30,8 @@ export interface AdsConnection {
   adAccountName: string | null;
   /** What Zernio says needs attention. A connection can work and have some. */
   issues: string[];
+  /** Only with `reconnect`, where Madison's own check found it. */
+  facebookCheck?: FacebookCheck;
   /** With `unknown`: Zernio has not answered yet, and the next read waits for it. The page says "Checking", never a state. */
   checking?: true;
 }

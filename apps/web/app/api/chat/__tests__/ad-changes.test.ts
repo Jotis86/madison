@@ -10,11 +10,14 @@ const h = vi.hoisted(() => ({
   requireSettingsChange: vi.fn(),
   roleOf: vi.fn(),
   recordAudit: vi.fn(),
+  confirmsBefore: vi.fn(),
 }));
 vi.mock('@/libs/auth', () => ({ requireStaffApi: h.requireStaffApi }));
 vi.mock('@/libs/setup/require-setup-api', () => ({ requireSettingsChange: h.requireSettingsChange }));
 vi.mock('@madison/core/madison/members/members', () => ({ roleOf: h.roleOf }));
 vi.mock('@madison/core/madison/audit-log', () => ({ recordAudit: h.recordAudit }));
+// The real rows: pushed-changes.test.ts.
+vi.mock('@madison/core/madison/chat/settle-ad-changes', () => ({ confirmsBefore: h.confirmsBefore }));
 vi.mock('@madison/core/db/client', async (actual) => ({
   ...(await actual<object>()),
   withWorkspace: (_workspaceId: string, run: (db: object) => unknown) => run({}),
@@ -77,6 +80,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   h.requireStaffApi.mockResolvedValue(STAFF);
   h.findChatSession.mockResolvedValue({ id: SESSION_ID });
+  h.confirmsBefore.mockResolvedValue([]);
   h.zernioReads.mockReturnValue({ placeAdChanges: h.placeAdChanges });
   h.placeAdChanges.mockImplementation(async (changes: { targetId: string; targetName: string }[]) =>
     changes.map((change) => ({
@@ -221,6 +225,49 @@ describe('POST /api/ad-changes/:changeId', () => {
     expect(url).toBe(`https://madison.test/ad-changes/${CHANGE_ID}`);
     expect(init?.method).toBe('POST');
     expect(JSON.parse(String(init?.body))).toEqual({ decision: 'approve', userEmail: 'mia@example.com', seen: 'v1' });
+  });
+
+  it('sends nothing when the confirms before it cannot be read, and names them to the service when there are some', async () => {
+    h.confirmsBefore.mockRejectedValueOnce(new Error('db down'));
+    expect((await decideChange({ body: { decision: 'approve' } })).status).toBe(500);
+    expect(fetchMock).not.toHaveBeenCalled();
+    const before = [{ changeId: SESSION_ID, jobId: 'job_1', adAccountId: '1', at: 5 }];
+    h.confirmsBefore.mockResolvedValue(before);
+    fetchMock.mockResolvedValue(Response.json({ ok: true }));
+    expect((await decideChange({ body: { decision: 'approve' } })).status).toBe(200);
+    expect(JSON.parse(String(fetchMock.mock.lastCall![1]!.body))).toMatchObject({ before });
+    // An agent service from before this field refuses a decision that has it.
+    h.confirmsBefore.mockResolvedValue([]);
+    fetchMock.mockResolvedValue(Response.json({ ok: true }));
+    await decideChange({ body: { decision: 'approve' } });
+    expect(JSON.parse(String(fetchMock.mock.lastCall![1]!.body))).not.toHaveProperty('before');
+  });
+
+  it('answers a write that still runs as no error, with no line in the log, and an older page with a 504', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const running = { error: 'Zernio is still writing it.', code: 'change_in_progress', details: { jobId: 'job_1' }, confirmed: CHANGE };
+    fetchMock.mockImplementation(async () => Response.json(running, { status: 504 }));
+    const response = await decideChange({ body: { decision: 'approve', sessionId: SESSION_ID, showsProgress: true } });
+    expect(response.status).toBe(202);
+    expect(await response.json()).toEqual({ inProgress: true });
+    expect(log).not.toHaveBeenCalled();
+    expect(h.recordAudit.mock.lastCall?.[1]).toMatchObject({ detail: { outcome: 'in_progress', jobId: 'job_1' } });
+    expect((await decideChange({ body: { decision: 'approve', sessionId: SESSION_ID } })).status).toBe(504);
+    log.mockRestore();
+  });
+
+  it('answers a change that waits for the one before it with a 409, no line in the log and no row', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    for (const status of [409, 503]) {
+      const refusal = { error: 'Not confirmed. Another ad is still being created in this ad account.', code: 'ad_account_busy' };
+      fetchMock.mockImplementation(async () => Response.json(refusal, { status }));
+      const response = await decideChange({ body: { decision: 'approve', sessionId: SESSION_ID, showsProgress: true } });
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ code: 'ad_account_busy' });
+    }
+    expect(log).not.toHaveBeenCalled();
+    expect(h.recordAudit).not.toHaveBeenCalled();
+    log.mockRestore();
   });
 
   it('decides nothing for a chat that is not of the workspace, and asks the service nothing', async () => {

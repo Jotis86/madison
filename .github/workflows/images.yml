@@ -2,6 +2,7 @@
 # Linux user of its own, cannot read the Claude token in the agent image. The compose check does the same in a real chat. It pushes nothing and needs no secret.
 name: images
 
+# A push starts it, but not the one of an export: those files are tested before, in the private repository.
 on:
   push:
     branches: [main]
@@ -21,6 +22,7 @@ on:
       - "apps/web/**"
       - "apps/scheduler/**"
       - "packages/**"
+      - ".github/ci/codex-tools.mjs"
       - ".github/workflows/images.yml"
   workflow_dispatch:
 
@@ -39,6 +41,7 @@ concurrency:
 
 jobs:
   web:
+    if: ${{ github.event_name != 'push' || github.repository != 'zernio-dev/madison' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -62,6 +65,7 @@ jobs:
           if grep -q 'not checked' ok.txt; then exit 1; fi
 
   agent:
+    if: ${{ github.event_name != 'push' || github.repository != 'zernio-dev/madison' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -101,6 +105,8 @@ jobs:
       - name: No npm in the image, and the three command line programs start without it
         run: |
           docker run --rm $CLAUDE madison-agent bash -ec 'if command -v npm npx; then exit 1; fi; test ! -e /usr/local/lib/node_modules/npm; claude --version; codex --version; gemini --version'
+      - name: The image's Codex gives each OpenAI model the Zernio tools
+        run: docker run --rm -i --network none $CLAUDE madison-agent node --input-type=module - < .github/ci/codex-tools.mjs
       - name: No file of the host's that does not belong there
         run: |
           docker run --rm $CLAUDE madison-agent bash -ec 'id -u; claude --version; git --version; ls -A /app /app/.claude; touch ~/new-file'

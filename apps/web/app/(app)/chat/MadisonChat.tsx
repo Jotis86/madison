@@ -331,6 +331,7 @@ export function MadisonChat({
         seenSeq: seen.seen[conversation.id],
         open,
         marked: seen.isMarked(conversation.id),
+        adTrouble: conversation.adTrouble,
       }),
     };
   });
@@ -583,10 +584,11 @@ export function MadisonChat({
 
   return (
     <ReportsProvider value={reportsContext}>
-      {/* The app shell pads every page by one gutter; the chat's panels reach its edges, so it takes that padding back. */}
+      {/* The app shell pads every page by one gutter; the chat's panels reach its edges, so it takes that padding back. The page never
+          scrolls, only its columns do: `overflow-clip` also stops a scroll that a focus asks for. */}
       <div
         ref={layoutRef}
-        className="-m-(--size-page-gutter) flex h-[calc(100%+2*var(--size-page-gutter))] min-h-0 text-foreground max-md:flex-col"
+        className="relative -m-(--size-page-gutter) flex h-[calc(100%+2*var(--size-page-gutter))] min-h-0 overflow-clip text-foreground max-md:flex-col"
       >
         {ofSetup ? null : (
           <ConversationSidebar
@@ -653,7 +655,9 @@ export function MadisonChat({
             sessionId={sessionId}
             cloud={cloud}
           />
-          <div className="mx-auto w-full max-w-3xl space-y-2 px-(--size-page-gutter) pb-(--size-page-gutter)">
+          {/* In a low window the thread gives up its height first, then this block scrolls: the message box stays in reach. The room at its
+              top is for the ring of a focus, which a scroll area cuts off. */}
+          <div className="relative mx-auto -mt-1 min-h-0 w-full max-w-3xl space-y-2 overflow-y-auto px-(--size-page-gutter) pt-1 pb-(--size-page-gutter)">
             {sessionId && reconnectingAWhile && transcript.lastSeq > 0 ? (
               <p className="text-xs text-muted-foreground" role="status">
                 Reconnecting to Madison…

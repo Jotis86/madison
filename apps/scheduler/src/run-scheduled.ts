@@ -55,7 +55,7 @@ export const isShadow = (env: Pick<SchedulerEnv, 'MADISON_SHADOW'>): boolean => 
  * madison-agentd's address, or null: unset in the env, held back by shadow mode, or a setting no request can carry. A
  * wrong setting is logged and the sweeps go on without the agent.
  */
-function agentOf(env: SchedulerEnv, logger: RunLogger): ReturnType<typeof agentEndpoint> {
+export function agentOf(env: SchedulerEnv, logger: RunLogger): ReturnType<typeof agentEndpoint> {
   if (isShadow(env)) return null;
   try {
     return agentEndpoint(env);
@@ -273,11 +273,14 @@ export async function runScheduled({
   client,
   job,
   now,
+  leaveOut,
 }: {
   runtime: SchedulerRuntime;
   client: ZernioApi;
   job: ScheduledJob;
   now: Date;
+  /** The ad accounts whose check runs already for another reason (missed-daily.ts). */
+  leaveOut?: ReadonlySet<string>;
 }): Promise<void> {
   if (job === 'routines') {
     await runRoutines({ runtime, now });
@@ -291,5 +294,12 @@ export async function runScheduled({
     await logger.flush();
     return;
   }
-  await sweep({ runtime, client, kind: job, trigger: 'cron', now, accounts });
+  await sweep({
+    runtime,
+    client,
+    kind: job,
+    trigger: 'cron',
+    now,
+    accounts: accounts.filter(({ customerId }) => !leaveOut?.has(customerId)),
+  });
 }

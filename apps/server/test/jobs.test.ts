@@ -191,7 +191,7 @@ test('daily-review and weekly-review prompts fetch their input and name their sk
       { date: '2026-10-17' },
       ['finding-triage', 'monitoring-review'],
       6,
-      [/exactly one `brief`/, /`watchlist`/, /one condition per alert/],
+      [/exactly one `brief`/, /`watchlist`/, /one condition per alert/, /`notJudgedYet` [^.]*say in `fyi`[^.]*never that all is fine/],
     ],
     ['weekly-review', { weekEnding: '2026-10-19' }, ['weekly-review'], 10, [/kind `weekly`/, /no watchlist/]],
   ]
@@ -217,6 +217,9 @@ test('daily-review and weekly-review prompts fetch their input and name their sk
       /`feedbackStats`/,
       /`lookups`/,
       /`missingDays` .* say in `fyi`/,
+      /When `nothingRan` is true, [^.]*no campaign ran in it: say that/,
+      /When it is false, [^.]*no numbers yet, and never that nothing was spent/,
+      /`numbersMayGrow` [^.]*say in `fyi` that\nthe numbers may not be complete yet, and compare nothing with earlier weeks/,
       /`noticing`/,
       /`fyi`/,
       /`campaigns`/,

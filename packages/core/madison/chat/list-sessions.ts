@@ -8,6 +8,7 @@ import {
   listChatSessions as listSessionRows,
   listDeletedChatSessions as listDeletedRows,
 } from '../repositories/chat.repository';
+import { chatsWithAdTrouble, monthBefore } from './confirmed-changes';
 import type { ChatEvent, ChatSession, DeletedChatSession } from './contract';
 import { toChatEvent, toChatSession } from './map-rows';
 
@@ -40,15 +41,17 @@ export async function listChatSessions({
   routineId?: string;
 }): Promise<ChatSessionsPage> {
   const db = getDb();
-  const [rows, total] = await Promise.all([
+  const [rows, total, trouble] = await Promise.all([
     listSessionRows(db, { workspaceId, limit, offset: skip, routineId }),
     countChatSessions(db, { workspaceId, routineId }),
+    chatsWithAdTrouble(db, { workspaceId, since: monthBefore(new Date()) }),
   ]);
   return {
     items: rows.map(({ session, routineName, lastTurn, cardOpen }) => ({
       ...toChatSession({ row: session, routineName }),
       lastTurn: turnEnd(lastTurn),
       asks: session.status === 'waiting' || cardOpen,
+      adTrouble: trouble.get(session.id) ?? null,
     })),
     total,
   };

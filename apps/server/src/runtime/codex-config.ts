@@ -3,6 +3,7 @@
 // real `codex app-server` (Codex 0.179.0).
 
 import { CLIENT_TOOL_TIMEOUT_SEC } from '../mcp-proxy.ts'
+import { CODEX_TOOLS_NOTE, codexDirectTools } from './codex-base.ts'
 
 /** The env var that carries the proxy key to Codex; Codex sends it as the bearer token of every MCP server. */
 export const PROXY_KEY_ENV = 'MADISON_PROXY_KEY'
@@ -38,6 +39,7 @@ export function codexConfigToml(opts: {
     'web_search = "disabled"',
     // AGENTS.md files of the folders up to the git root: Madison's instructions come in baseInstructions only.
     'project_doc_max_bytes = 0',
+    `developer_instructions = ${str(CODEX_TOOLS_NOTE)}`,
     '',
     '[history]',
     'persistence = "none"',
@@ -68,6 +70,10 @@ export function codexConfigToml(opts: {
     'memories = false',
     // Codex's request_user_input tool comes to Madison as a question card.
     'default_mode_request_user_input = true',
+    '',
+    '[features.code_mode]',
+    // `message_user` has request_user_input.
+    codexDirectTools(Object.keys(opts.mcpServers), ['message_user']),
     '',
     '[agents]',
     'enabled = false',

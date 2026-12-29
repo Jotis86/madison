@@ -88,6 +88,7 @@ const CLOSED = [
   'chat/sessions/[id]/rewind',
   'chat/sessions/[id]/staged',
   'ad-changes/[changeId]',
+  'ad-changes/[changeId]/dismiss',
   'alerts/[id]/review',
   'brain/storage',
   'campaigns/[id]/note',

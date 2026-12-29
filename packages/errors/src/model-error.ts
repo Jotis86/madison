@@ -113,15 +113,20 @@ export const refusesOnlyContextManagement = (text: string): boolean => {
   return names.length === 1 && names[0] === CONTEXT_MANAGEMENT;
 };
 
-export function modelErrorKind({ status, type, text }: ModelErrorSignal): ModelErrorKind {
-  const words = `${type ?? ''} ${text ?? ''}`.slice(0, READ_CHARS);
+const wordsOf = ({ type, text }: ModelErrorSignal): string => `${type ?? ''} ${text ?? ''}`.slice(0, READ_CHARS);
+/** The status that the provider answered; 0 when nothing says it. */
+export const modelErrorStatus = (signal: ModelErrorSignal): number =>
+  signal.status ?? Number(STATUS_IN_TEXT.exec(wordsOf(signal))?.[1] ?? 0);
+
+export function modelErrorKind(signal: ModelErrorSignal): ModelErrorKind {
+  const words = wordsOf(signal);
   // Before all else: the refusal can name a part of the request, and that name can be any word.
   if (REFUSED_REQUEST.test(words)) return 'request';
   const quota = quotaKind(words);
   if (quota) return quota;
   const said = BY_WORDS.find(([, pattern]) => pattern.test(words))?.[0];
   if (said && BEFORE_STATUS.has(said)) return said;
-  const code = status ?? Number(STATUS_IN_TEXT.exec(words)?.[1] ?? 0);
+  const code = modelErrorStatus(signal);
   // A 403 alone does not say what the provider refused: the key, a right of it, the model or the account.
   if (code === 403) return said && said !== 'down' ? said : 'limit';
   // A 429 alone does not say whether the calls came too fast or the account is spent.
@@ -135,6 +140,8 @@ const COMPANY: Record<ModelProviderName, string> = { claude: 'Anthropic', codex:
 export const companyOf = (provider: ModelProviderName): string => COMPANY[provider];
 /** The plan of a login. Gemini has none here: Madison works with a key of it. */
 const PLAN: Record<ModelProviderName, string> = { claude: 'Claude', codex: 'ChatGPT', gemini: 'Google' };
+
+export const planOf = (provider: ModelProviderName): string => PLAN[provider];
 
 /** The name of its key, as Settings has it. */
 const KEY_NAME: Record<ModelProviderName, string> = { claude: 'Anthropic', codex: 'OpenAI', gemini: 'Gemini' };

@@ -1,7 +1,6 @@
 import { and, desc, eq, gt, gte, inArray, isNotNull, lt, max, min, ne, sql } from 'drizzle-orm';
 import { inCustomers, type CustomerScope } from './customer-scope';
-import { madisonSweeps } from '../../db/schema/madison-sweeps';
-import { missingDaysOf } from '../missing-days';
+import { type FacebookCheck, madisonSweeps } from '../../db/schema/madison-sweeps';
 import type { MadisonDb, MissingDays, SweepKind, SweepReport, SweepRow, SweepStatus, SweepSummary, SweepTrigger } from '../types';
 
 /**
@@ -221,6 +220,30 @@ export const findStop = (db: MadisonDb, { workspaceId, customerId }: AccountKey)
 export const findUnlisted = (db: MadisonDb, { workspaceId, customerId }: AccountKey) =>
   noteOfConnection(db, { workspaceId, customerId, note: 'unlisted' });
 
+/**
+ * What the newest hourly check that says something of the login found: the ad platform refused it, or it gave the check the campaigns or the
+ * changes, which ends what an older one stored (null). A check that failed for another reason says nothing.
+ */
+export async function findLoginEnded(
+  db: MadisonDb,
+  { workspaceId, customerId }: AccountKey,
+): Promise<{ at: Date; connection: string; facebookCheck?: FacebookCheck } | null> {
+  const [row] = await db
+    .select({ at: madisonSweeps.startedAt, ended: sql<SweepSummary['loginEnded'] | null>`${madisonSweeps.summary}->'loginEnded'` })
+    .from(madisonSweeps)
+    .where(
+      and(
+        eq(madisonSweeps.workspaceId, workspaceId),
+        eq(madisonSweeps.customerId, customerId),
+        eq(madisonSweeps.kind, 'hourly'),
+        sql`(${madisonSweeps.summary}->'loginEnded' is not null or 'ok' in (${madisonSweeps.summary}->'sources'->'campaigns'->>'status', ${madisonSweeps.summary}->'sources'->'change-events'->>'status'))`,
+      ),
+    )
+    .orderBy(desc(madisonSweeps.startedAt))
+    .limit(1);
+  return row?.ended ? { at: row.at, ...row.ended } : null;
+}
+
 /** When the last check before `before` that read the changes of the ad account started: what came after it is not stored. */
 export async function findChangesReadAt(
   db: MadisonDb,
@@ -264,13 +287,13 @@ export async function findPartDays(
   return row?.summary?.sources['campaign-economics']?.partDays ?? null;
 }
 
-/** The days that the last good daily check of the ad account could not read: the scorecards of both reports come from it. */
-export async function findMissingDays(
+/** What the last good daily check of the ad account says of its reads: the scorecards of both reports come from it. */
+export async function findLastDailyReads(
   db: MadisonDb,
   { workspaceId, customerId }: { workspaceId: string; customerId: string },
-): Promise<MissingDays | null> {
+): Promise<Pick<SweepRow, 'summary' | 'report'> | null> {
   const [row] = await db
-    .select({ summary: madisonSweeps.summary })
+    .select({ summary: madisonSweeps.summary, report: madisonSweeps.report })
     .from(madisonSweeps)
     .where(
       and(
@@ -282,7 +305,7 @@ export async function findMissingDays(
     )
     .orderBy(desc(madisonSweeps.startedAt))
     .limit(1);
-  return missingDaysOf(row ?? null);
+  return row ?? null;
 }
 
 /** Whether an hourly check of the ad account, among those still kept, said that Zernio had no hourly numbers for it. */
@@ -323,6 +346,73 @@ export async function hasJudgedDaily(
     )
     .limit(1);
   return row !== undefined;
+}
+
+/**
+ * What the start of the first daily check of an ad account asks. `firstGood`: when its first hourly check that ended well began.
+ * `endedWell`: the last hourly check that ended did so. `daily`: a daily check ran or runs.
+ */
+export async function findFirstSweeps(
+  db: MadisonDb,
+  { workspaceId, customerId }: AccountKey,
+): Promise<{ firstGood: Date | null; endedWell: boolean; daily: boolean }> {
+  const of = (kind: SweepKind) =>
+    and(eq(madisonSweeps.workspaceId, workspaceId), eq(madisonSweeps.customerId, customerId), eq(madisonSweeps.kind, kind));
+  const [good] = await db
+    .select({ startedAt: madisonSweeps.startedAt })
+    .from(madisonSweeps)
+    .where(and(of('hourly'), eq(madisonSweeps.status, 'ok')))
+    .orderBy(madisonSweeps.startedAt)
+    .limit(1);
+  if (!good) return { firstGood: null, endedWell: false, daily: false };
+  const [last] = await db
+    .select({ status: madisonSweeps.status })
+    .from(madisonSweeps)
+    .where(and(of('hourly'), ne(madisonSweeps.status, 'running')))
+    .orderBy(desc(madisonSweeps.startedAt))
+    .limit(1);
+  const [daily] = await db.select({ id: madisonSweeps.id }).from(madisonSweeps).where(of('daily')).limit(1);
+  return { firstGood: good.startedAt, endedWell: last?.status === 'ok', daily: daily !== undefined };
+}
+
+/** Whether an hourly check of the ad account ended well before `before`. */
+export async function hadGoodHourly(db: MadisonDb, { workspaceId, customerId, before }: AccountKey & { before: Date }): Promise<boolean> {
+  const [row] = await db
+    .select({ id: madisonSweeps.id })
+    .from(madisonSweeps)
+    .where(
+      and(
+        eq(madisonSweeps.workspaceId, workspaceId),
+        eq(madisonSweeps.customerId, customerId),
+        eq(madisonSweeps.kind, 'hourly'),
+        eq(madisonSweeps.status, 'ok'),
+        lt(madisonSweeps.startedAt, before),
+      ),
+    )
+    .limit(1);
+  return row !== undefined;
+}
+
+/**
+ * What the look for a missed daily check asks. `ran`: a daily check started at or after `since`, whatever became of it. `ever`: there is one of
+ * any time. `known`: a check of any kind started before `planned`.
+ */
+export async function findDailySince(
+  db: MadisonDb,
+  { workspaceId, customerId, since, planned }: AccountKey & { since: Date; planned: Date },
+): Promise<{ ran: boolean; ever: boolean; known: boolean }> {
+  const account = and(eq(madisonSweeps.workspaceId, workspaceId), eq(madisonSweeps.customerId, customerId));
+  const [daily] = await db
+    .select({ at: max(madisonSweeps.startedAt) })
+    .from(madisonSweeps)
+    .where(and(account, eq(madisonSweeps.kind, 'daily')));
+  const [before] = await db
+    .select({ id: madisonSweeps.id })
+    .from(madisonSweeps)
+    .where(and(account, lt(madisonSweeps.startedAt, planned)))
+    .limit(1);
+  const last = daily?.at ?? null;
+  return { ran: last !== null && last >= since, ever: last !== null, known: before !== undefined };
 }
 
 /** Per kind, the newest sweep (it may still be running) and the newest one that finished. */

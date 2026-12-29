@@ -61,6 +61,8 @@ describe.skipIf(!SERVER_URL && !process.env.CI)('row-level security on a real Po
 
   beforeAll(async () => {
     await onServer([
+      // The migration gives the question of the daily purge to this name, when the server has it. Made without a password or a right.
+      `DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'madison_scheduler') THEN CREATE ROLE madison_scheduler; END IF; END $$`,
       `CREATE ROLE ${owner} LOGIN PASSWORD '${password}'`,
       `CREATE DATABASE ${name} OWNER ${owner}`,
       ...roleStatements(held, `'${password}'`),
@@ -80,7 +82,7 @@ describe.skipIf(!SERVER_URL && !process.env.CI)('row-level security on a real Po
   });
   afterAll(async () => {
     vi.unstubAllEnvs();
-    // madison_tenant stays: other databases of this server may use it, and it holds nothing by itself.
+    // madison_tenant and madison_scheduler stay: other databases of this server may use them, and they hold nothing by themselves.
     await onServer([
       `DROP DATABASE IF EXISTS ${name} WITH (FORCE)`,
       ...[owner, held.name, plain.name, staff.name].map((role) => `DROP ROLE IF EXISTS ${role}`),
@@ -163,6 +165,35 @@ describe.skipIf(!SERVER_URL && !process.env.CI)('row-level security on a real Po
     ]);
     for (const user of [plain.name, staff.name])
       expect(await failure(rows(user, `select * from madison_memberships_of('ua')`)), user).toMatch(/permission denied/);
+    // The question of the daily purge is for the scheduler's login alone, and none of these is it.
+    for (const user of [held.name, plain.name, staff.name])
+      expect(await failure(rows(user, 'select * from madison_workspaces_with_due_deletes(now()::timestamp)')), user).toMatch(
+        /permission denied/,
+      );
+  });
+
+  it('answers the question of the daily purge to the login madison_scheduler: the workspaces with something due, and no other', async () => {
+    await rows(
+      owner,
+      `insert into madison_chat_sessions (id, user_email, created_at, updated_at, deleted_at, workspace_id)
+         values ('chat-a', 'p@a.example', now(), now(), now() - interval '40 days', 'a'),
+                ('chat-b', 'p@b.example', now(), now(), null, 'b'), ('chat-c', 'p@c.example', now(), now(), now(), 'c');
+       insert into madison_chat_routines (id, name, prompt, user_email, created_at, updated_at, deleted_at, workspace_id, kind, enabled, schedule, thread)
+         values ('routine-d', 'n', 'p', 'p@d.example', now(), now(), now() - interval '40 days', 'd', 'routine', false, '{}', 'new')`,
+    );
+    // The login itself, as after its own sign-in: this needs no password of a role that a server may have already.
+    const found = await withPgDb({ connectionString: urlAs(), applicationName: 'madison-test' }, async (db) => {
+      await db.execute('set session authorization madison_scheduler');
+      return (
+        await db.execute(
+          `select session_user as login, workspace_id from madison_workspaces_with_due_deletes((now() - interval '30 days')::timestamp) order by 2`,
+        )
+      ).rows;
+    });
+    expect(found).toEqual([
+      { login: 'madison_scheduler', workspace_id: 'a' },
+      { login: 'madison_scheduler', workspace_id: 'd' },
+    ]);
   });
 
   it('holds neither the owner (who is no superuser) nor a login role that is no member of madison_tenant', async () => {

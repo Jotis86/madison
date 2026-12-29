@@ -13,7 +13,7 @@ import type {
 } from '@madison/core/madison';
 import type { ModelProvider } from '@madison/core/madison/providers/providers';
 import type { SeenConflict, StagedConflict } from '@madison/core/madison/brain/store/chat-staged';
-import type { PushedChangeRow } from '@madison/core/madison/chat/pushed-changes';
+import type { ConfirmedChangeRow } from '@madison/core/madison/chat/confirmed-changes';
 import type { StagedAdChange } from './ad-change-tree';
 import { leaveWhenSignedOut } from '@/libs/auth/signed-out';
 import { failedRequest } from '@/libs/failed-request';
@@ -279,14 +279,26 @@ export const listAdChanges = (sessionId: string) =>
     limitMs: LONG_LIMIT_MS,
   });
 
-export type PushedChange = Omit<PushedChangeRow, 'at'> & { at: string; currency: string | null };
-
-/** The ad changes of one conversation that a person confirmed, newest first, a page from `offset`. */
-export const listPushedChanges = ({ sessionId, offset }: { sessionId: string; offset: number }) =>
-  getJson<{ changes: PushedChange[]; more: boolean }>(`${CHAT_API}/sessions/${sessionId}/pushed-changes?offset=${offset}`);
+export type PushedChange = Omit<ConfirmedChangeRow, 'at'> & { at: string; currency: string | null };
 
 /**
- * Approve writes the staged change to the ad network; reject discards it. A refusal throws with Zernio's own message.
+ * The ad changes of one conversation that a person confirmed, newest first: a page from `offset` of those on the ad network, and in `open` the
+ * others, which are in progress, failed, or have no known result.
+ */
+export const listPushedChanges = ({ sessionId, offset }: { sessionId: string; offset: number }) =>
+  getJson<{ changes: PushedChange[]; more: boolean; open?: PushedChange[] }>(
+    `${CHAT_API}/sessions/${sessionId}/pushed-changes?offset=${offset}`,
+  );
+
+/** Nothing was sent: the change has to wait for the one before it in its ad account. */
+export class AdAccountBusy extends ChatApiError {}
+
+/** Madison held the confirm back itself, by the code of its own refusal: nothing was sent. */
+export class ConfirmNotSent extends ChatApiError {}
+
+/**
+ * Approve writes the staged change to the ad network; reject discards it. A refusal throws with Zernio's own message. `in_progress`: Zernio
+ * took it and still writes it.
  * `sessionId`: the chat that staged it (the cloud decides only a change of that chat).
  */
 export async function decideAdChange({
@@ -300,14 +312,29 @@ export async function decideAdChange({
   sessionId?: string | null;
   /** The `version` of the change that the person saw: the server confirms only that one. */
   seen?: string;
-}): Promise<void> {
+}): Promise<'in_progress' | void> {
   const response = await timedFetch(`${AD_CHANGES_API}/${changeId}`, {
-    ...withJson('POST', { decision, ...(sessionId ? { sessionId } : {}), ...(seen ? { seen } : {}) }),
+    ...withJson('POST', { decision, ...(sessionId ? { sessionId } : {}), ...(seen ? { seen } : {}), showsProgress: true }),
     limitMs: LONG_LIMIT_MS,
     next: 'Check the ad account before you try again: the change may be done.',
   });
+  if (response.status === 202) return 'in_progress';
   if (response.ok) return;
+  const body = (await response
+    .clone()
+    .json()
+    .catch(() => null)) as { code?: unknown } | null;
   // `plainError` (staged-change-view.ts) puts a status without words in words.
   const { message } = await failedRequest(response, { fallback: `Request failed (${response.status})` });
+  const refusal = { message, status: response.status, param: null };
+  if (body?.code === 'ad_account_busy') throw new AdAccountBusy(refusal);
+  throw response.status === 503 && body?.code === 'temporarily_unavailable' ? new ConfirmNotSent(refusal) : new ChatApiError(refusal);
+}
+
+/** Takes a confirmed change that failed, or whose result nobody knows, out of the list of its chat. */
+export async function dismissAdChange({ changeId, sessionId }: { changeId: string; sessionId: string }): Promise<void> {
+  const response = await timedFetch(`${AD_CHANGES_API}/${changeId}/dismiss`, withJson('POST', { sessionId }));
+  if (response.ok) return;
+  const { message } = await failedRequest(response, { writes: true });
   throw new ChatApiError({ message, status: response.status, param: null });
 }

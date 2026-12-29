@@ -7,14 +7,26 @@ import { momentText } from '../../limits/retry-time';
 import { activeCompanyConfig, activeWorkspaceId } from '../active-workspace';
 import { MADISON_PLATFORM_LABELS, type MadisonPlatform } from '../config';
 import { nextSweepByHand } from '../repositories/ended-sweeps';
-import { firstCheckKey, giveSweepOrderBack, orderKey, readSweepOrders, sweepTurn, takeSweepOrder } from '../repositories/sweep-orders';
+import {
+  earlyOrder,
+  firstCheckKey,
+  firstDailyKey,
+  giveSweepOrderBack,
+  moveSweepOrder,
+  orderKey,
+  readSweepOrders,
+  sweepTurn,
+  takeSweepOrder,
+} from '../repositories/sweep-orders';
 import { findLatestSweepsPerKind } from '../repositories/sweeps.repository';
 import { loginNeeded } from '../setup/contract';
+import { readModelState } from '../setup/model-state';
 import { nextRunsNow } from '../setup/next-runs';
 import { readModelLogin } from '../setup/read-setup';
 import type { CheckRefusal } from './check-refusal';
+import { takeFirstDaily } from './first-daily';
 import { requireModel } from './require-model';
-import type { SweepKind } from '../types';
+import type { MadisonDb, SweepKind } from '../types';
 import { requireActiveWorkspace } from '../workspace-active';
 
 // A check that a person starts in the cloud. There is no scheduler to ask, as a self-hosted install has: the check goes on the queue
@@ -31,6 +43,8 @@ export interface SweepOrder {
   kinds: SweepKind[];
   /** Only a check that started from then on is the one of this order. Absent: one of the hour is. */
   after?: string;
+  /** The first daily check of an ad account, before its planned time: it lets the other checks go first (consume.ts). */
+  early?: true;
 }
 type SendOrders = (orders: readonly SweepOrder[]) => Promise<void>;
 
@@ -185,6 +199,56 @@ export async function queueFirstCheck({
     await send([{ v: 1, workspaceId, customerId, hour, kinds: ['hourly'], after: now.toISOString() }]);
   } catch (error) {
     await giveSweepOrderBack(db, { workspaceId, key }).catch(() => undefined);
+    throw error;
+  }
+}
+
+/** Whether staff stopped the workspace, or all of Madison. A status that cannot be read is an error. */
+const isStopped = (settings: Record<string, string | undefined>): Promise<boolean> =>
+  requireActiveWorkspace(settings).then(
+    () => false,
+    (error: unknown) => {
+      if (error instanceof ApiError && error.status === 403) return true;
+      throw error;
+    },
+  );
+
+/**
+ * Puts the first daily check of a new ad account on the queue, once, when it may start now (first-daily.ts). True: this call did it.
+ * With an error of the queue the next hourly check asks again.
+ */
+export async function queueFirstDaily(
+  db: MadisonDb,
+  {
+    workspaceId,
+    customerId,
+    hasNumbers,
+    now = new Date(),
+    settings = process.env,
+  }: {
+    workspaceId: string;
+    customerId: string;
+    hasNumbers: () => Promise<boolean>;
+    now?: Date;
+    settings?: Record<string, string | undefined>;
+  },
+): Promise<boolean> {
+  if (!send) return false;
+  const mayStart = async () => (await readModelState(db, workspaceId, { settings })) === 'ready' && !(await isStopped(settings));
+  if (!(await takeFirstDaily(db, { workspaceId, customerId, now, mayStart, hasNumbers }))) return false;
+  const key = orderKey('daily', customerId);
+  let taken = false;
+  try {
+    const turn = sweepTurn({ last: undefined, order: (await readSweepOrders(db, workspaceId))[key], now });
+    const hour = new Date(Math.floor(now.getTime() / HOUR_MS) * HOUR_MS).toISOString();
+    taken = turn.state === 'free' && (await takeSweepOrder(db, { workspaceId, key, order: earlyOrder(hour) }));
+    // A person started the daily check: that one is the first.
+    if (!taken) return false;
+    await send([{ v: 1, workspaceId, customerId, hour, kinds: ['daily'], early: true }]);
+    return true;
+  } catch (error) {
+    if (taken) await giveSweepOrderBack(db, { workspaceId, key }).catch(() => undefined);
+    await moveSweepOrder(db, { workspaceId, key: firstDailyKey(customerId), from: 'ordered', to: 'waits' }).catch(() => undefined);
     throw error;
   }
 }

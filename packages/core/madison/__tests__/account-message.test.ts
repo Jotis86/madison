@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type AccountMessage, firstMessage, messageWords } from '../feed/account-message';
+import { type AccountMessage, firstMessage, firstReview, messageWords, type NoReview } from '../feed/account-message';
 
 const NOW = new Date('2026-12-25T07:10:00Z');
 const MADRID = 'Europe/Madrid';
@@ -68,7 +68,107 @@ describe('the words of the stopped checks', () => {
   });
 });
 
+describe('the words of a failed review', () => {
+  const TOMORROW = ' The next one comes tomorrow at 06:00.';
+  const failed = (over: object) =>
+    ({
+      kind: 'no-review',
+      reason: 'other',
+      provider: 'gemini',
+      since: NOW.toISOString(),
+      nextAt: '2026-12-26T05:00:00.000Z',
+      ...over,
+    }) as NoReview;
+  const say = (over: object, more: object = {}) => {
+    const { title, text } = messageWords(failed(over), { platform: 'google', isOnly: true, now: NOW, timeZone: MADRID, ...more });
+    expect(text).toBeNull();
+    return title.replace(/^No daily report today: /, '');
+  };
+
+  it.each([
+    ['credit', 'claude', `add credit at Anthropic.${TOMORROW}`, `an owner must add credit at Anthropic.${TOMORROW}`],
+    [
+      'limit',
+      'claude',
+      `check your key and billing at Anthropic.${TOMORROW}`,
+      `an owner must check the key and billing at Anthropic.${TOMORROW}`,
+    ],
+    ['no-key', 'codex', 'add your OpenAI key.', 'an owner must add the OpenAI key.'],
+    ['key', 'claude', 'Anthropic refused your key.', 'an owner must change the Anthropic key.'],
+    ['login', 'claude', 'log in to Anthropic again.', 'an owner must log in to Anthropic again.'],
+    ['plan', 'claude', 'your Claude plan reached its limit.', 'the Claude plan reached its limit.'],
+    ['no-quota', 'gemini', 'your Google key has no quota for this model.', 'an owner must choose another model.'],
+    ['day', 'gemini', 'your Google key used all its calls for the day.', 'the Google key used all its calls for the day.'],
+    ['model', 'claude', 'your key cannot use the chosen model.', 'an owner must choose another model.'],
+    [
+      'feature',
+      'claude',
+      'your Anthropic organization does not allow a feature that Madison needs.',
+      'an owner must choose another provider.',
+    ],
+    ['place', 'claude', 'Anthropic does not offer its API here.', 'an owner must choose another provider.'],
+  ])('tell an owner what to do, and a member that an owner does it: %s', (reason, provider, owner, member) => {
+    expect(say({ reason, provider })).toBe(owner);
+    expect(say({ reason, provider }, { mayConnect: false })).toBe(member);
+  });
+
+  it.each([
+    ['overloaded', `Google was busy.${TOMORROW}`],
+    ['down', `Google did not answer.${TOMORROW}`],
+    ['busy', `Google got too many calls from your key.${TOMORROW}`],
+    ['time', `Madison ran out of time.${TOMORROW}`],
+    ['answer', `Madison's answer had a mistake.${TOMORROW}`],
+    ['other', `the review did not finish.${TOMORROW}`],
+    ['request', 'this is a fault in Madison.'],
+    ['too-long', 'there was more data than the model reads at once.'],
+  ])('say when the next one comes where nobody has to do anything: %s', (reason, words) => {
+    expect(say({ reason })).toBe(words);
+    expect(say({ reason }, { mayConnect: false })).toBe(words);
+    expect(say({ reason, nextAt: null })).not.toMatch(/next one/);
+  });
+
+  it('say that the next one comes soon while it waits for its turn', () => {
+    expect(say({ reason: 'down', nextAt: '2026-12-25T07:00:00.000Z' })).toBe('Google did not answer. The next one comes soon.');
+  });
+
+  it('name the limit of the workspace, and its end when that is after the next check', () => {
+    const limit = { reason: 'own-limit', provider: null };
+    expect(say({ ...limit, per: 'day', startsAgain: '2026-12-26T00:00:00.000Z' })).toBe(
+      `this workspace used its limit for the day.${TOMORROW}`,
+    );
+    expect(say({ ...limit, per: 'month', startsAgain: '2027-01-01T00:00:00.000Z' })).toMatch(
+      /^this workspace used its limit for the month\. Madison starts again on Fri,? 1 Jan at 01:00\.$/,
+    );
+    expect(say({ ...limit, per: null, startsAgain: null })).toBe('this workspace reached its limit.');
+  });
+
+  it('name the ad account that has none when another one has a report, and the first day without one', () => {
+    const { title } = messageWords(failed({ reason: 'credit', provider: 'claude', since: '2026-12-23T05:00:00.000Z' }), {
+      platform: 'google',
+      now: NOW,
+      timeZone: MADRID,
+    });
+    expect(title).toBe('No daily report of Google Ads since 23 Dec: add credit at Anthropic. The next one comes tomorrow at 06:00.');
+  });
+
+  it('are one message for all: first what a person can end, then the limit, then the rest, since the day that is true for each', () => {
+    const early = '2026-12-23T05:00:00.000Z';
+    const first = (...reasons: string[]) => firstReview(reasons.map((reason) => failed({ reason })))?.reason;
+    expect(first('other', 'down', 'own-limit', 'day', 'credit')).toBe('credit');
+    expect(first('other', 'down', 'own-limit')).toBe('own-limit');
+    expect(first('other', 'down')).toBe('down');
+    expect(first('down', 'request', 'own-limit')).toBe('own-limit');
+    expect(first('down', 'request')).toBe('request');
+    expect(firstReview([failed({ reason: 'credit', since: early }), failed({ reason: 'down' })])).toMatchObject({
+      reason: 'credit',
+      since: NOW.toISOString(),
+    });
+    expect(firstReview([])).toBeNull();
+  });
+});
+
 describe('the one message of an ad account', () => {
+  const noReview: AccountMessage = { kind: 'no-review', reason: 'credit', provider: 'claude', since: NOW.toISOString(), nextAt: null };
   it.each([
     ['stopped before not active', [notActive, stopped], stopped],
     ['stopped before no report', [noReport(), stopped], stopped],
@@ -77,6 +177,8 @@ describe('the one message of an ad account', () => {
     ['not active before missing days', [part, notActive], notActive],
     ['no report before missing days', [part, noReport()], noReport()],
     ['all three', [part, noReport(), notActive], notActive],
+    ['no report before a failed review', [noReview, noReport()], noReport()],
+    ['a failed review before missing days', [part, noReview], noReview],
     ['one alone', [null, part], part],
     ['none', [null, null], null],
   ])('is the first in the order: %s', (_, all, first) => {

@@ -13,6 +13,8 @@ describe('madison_tenant, for a hosted Madison with many workspaces', () => {
       // The invites that wait for a person: the web app's login alone.
       "DO $$ BEGIN IF to_regprocedure('public.madison_service_stopped()') IS NOT NULL THEN GRANT EXECUTE ON FUNCTION public.madison_service_stopped() TO madison_tenant; END IF; END $$",
       "DO $$ BEGIN IF to_regprocedure('public.madison_invites_of_person(text)') IS NOT NULL THEN GRANT EXECUTE ON FUNCTION public.madison_invites_of_person(text) TO madison_web; END IF; END $$",
+      // The workspaces with something for the daily purge: the scheduler's login alone.
+      "DO $$ BEGIN IF to_regprocedure('public.madison_workspaces_with_due_deletes(timestamp)') IS NOT NULL THEN GRANT EXECUTE ON FUNCTION public.madison_workspaces_with_due_deletes(timestamp) TO madison_scheduler; END IF; END $$",
     ]);
   });
 

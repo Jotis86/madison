@@ -38,7 +38,7 @@ import type { StagedAdChange } from './ad-change-tree';
 import { alsoInText, changeNotes, strategyNote, askText, chipOf, isDecidable, type Chip, type RowState } from './staged-change-view';
 
 export interface ChangeActions {
-  states: Map<string, RowState> | null;
+  states: ReadonlyMap<string, RowState> | null;
   /** Null while nothing can be decided, so the row hides its discard and its box. */
   onDiscard: ((change: StagedAdChange) => void) | null;
   /** A change starts with its values in view; in a long batch it starts as a few lines. */
@@ -310,7 +310,7 @@ const failedTitle = (state: RowState | undefined) =>
 
 /** Where the change stands: staged, then confirming and confirmed (or failed) once someone decides it. */
 function StateChip({ chip }: { chip: Chip }) {
-  const busy = chip.kind === 'confirming' || chip.kind === 'discarding';
+  const busy = chip.kind === 'confirming' || chip.kind === 'discarding' || chip.kind === 'in_progress';
   return (
     <span className="inline-flex shrink-0 items-center gap-1" role="status">
       {busy ? <Spinner className="size-3" /> : null}
@@ -383,7 +383,7 @@ export function ChangeLine({
   const title = titleOf(change);
   const read = readChange(change);
   const chip = chipOf({ change, state: states?.get(change.id), now });
-  const decidable = isDecidable({ change, now }) && chip.kind !== 'confirmed' && chip.kind !== 'discarded';
+  const decidable = isDecidable({ change, now }) && !['confirmed', 'discarded', 'in_progress'].includes(chip.kind);
   const canSelect = onSelect !== null && decidable;
   return (
     <li className="@container">

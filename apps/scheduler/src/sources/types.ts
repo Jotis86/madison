@@ -2,6 +2,7 @@ import type { MadisonConfig } from '@madison/core/madison/config';
 import type { RuleIds } from '@madison/core/madison/repositories/own-rules.repository';
 import type { AccountClock, SourceData, SourceKey, SweepKind } from '@madison/core/madison/types';
 import type { MetaObjects } from '@madison/core/madison/meta-activity';
+import type { LoginRun } from '../ended-login';
 import type { ZernioClient } from '../zernio-client';
 
 export interface SourceLogger {
@@ -33,6 +34,8 @@ export interface SourceContext {
   turnedOff?: Set<string>;
   /** Whether Madison's alerts are on the login (`hasAlertsOf`). The rule checks say it after they read the whole list; null: not known. */
   madisonRulesHere?: { any: boolean | null };
+  /** What the newest runs of Madison's alerts say of the login: the rule checks add those of the alerts that ask Meta. */
+  loginRuns?: LoginRun[];
   /** The ids of the people's rules that a person switched off on the Rules page: Madison reads no alert of them. */
   unfollowedRuleIds: ReadonlySet<string>;
   /** Where the ads sync places what a Meta change names; absent, only the live ad sets do. It throws when the sync cannot be read. */
@@ -50,6 +53,8 @@ export type SourceResult<T> =
       rateLimited: boolean;
       /** Zernio's answer: why it can be another one some hours later (`passingReason`), or null when only a person can repair it. Absent: not of Zernio. */
       passing?: string | null;
+      /** When the ad platform refused the login of the connection (`isLoginEnded`). */
+      loginEndedAt?: Date;
       /** What the source reads is not set up in Zernio: a later sweep fails too, until a person sets it up. */ notSetUp?: true;
     }
   | { status: 'skipped'; error: string };

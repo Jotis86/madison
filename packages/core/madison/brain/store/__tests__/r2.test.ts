@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@madison/core/api/errors';
 import { MAX_FILE_BYTES } from '../../company-files-types';
@@ -18,9 +20,12 @@ const refusal = (work: Promise<unknown>) =>
     (error: unknown) => error as ApiError,
   );
 
-async function zipOf(files: Record<string, string>): Promise<Uint8Array> {
+async function zipOf(files: Record<string, string | Uint8Array>): Promise<Uint8Array> {
   const chunks: Uint8Array[] = [];
-  for await (const chunk of writeZip(Object.entries(files).map(([path, data]) => ({ path, data: text(data) })))) chunks.push(chunk);
+  for await (const chunk of writeZip(
+    Object.entries(files).map(([path, data]) => ({ path, data: typeof data === 'string' ? text(data) : data })),
+  ))
+    chunks.push(chunk);
   const out = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.length, 0));
   let at = 0;
   for (const chunk of chunks) {
@@ -357,6 +362,77 @@ describe('export and import', () => {
     expect((await refusal(store.importZip({ zip, mode: 'merge', token: preview.token }))).status).toBe(409);
     await store.importZip({ zip, mode: 'replace', token: preview.token });
     expect(bucket.text('ws/w1/brain/knowledge/icp.md/deep.md')).toBe('x');
+  });
+
+  describe('the example product, in a Merge that brings products', () => {
+    const PRODUCTS = join(import.meta.dirname, '../../../../../../examples/company/knowledge/products');
+    const EXAMPLE = 'knowledge/products/example-product.md';
+    const INDEX = 'knowledge/products/INDEX.md';
+    const shipped = (name: string) => readFileSync(join(PRODUCTS, name), 'utf8');
+    const PRODUCT = { 'knowledge/products/bike.md': '# Bike\n' };
+    const now = (path: string) => (bucket.objects.has(`ws/w1/brain/${path}`) ? bucket.text(`ws/w1/brain/${path}`) : null);
+    const look = async (files: Record<string, string | Uint8Array>) => {
+      const zip = await zipOf(files);
+      return { zip, preview: await store.previewImport(zip) };
+    };
+    beforeEach(() => {
+      bucket.seed(`ws/w1/brain/${EXAMPLE}`, shipped('example-product.md'));
+      bucket.seed(`ws/w1/brain/${INDEX}`, shipped('INDEX.md'));
+    });
+
+    it('goes with its row, in one change; Undo brings both back', async () => {
+      const { zip, preview } = await look(PRODUCT);
+      expect([preview.added, preview.changed]).toEqual([['knowledge/products/bike.md'], []]);
+      expect(preview.example).toMatchObject({ removed: [EXAMPLE], changed: [INDEX] });
+      const result = await store.importZip({ zip, mode: 'merge', token: preview.example!.token });
+      expect(result).toMatchObject({ added: 1, changed: 1, removed: 1 });
+      expect(now(EXAMPLE)).toBeNull();
+      expect(now(INDEX)).not.toContain('example-product');
+      expect(now(INDEX)).toContain('| product ');
+      expect(now('knowledge/icp.md')).toBe('one\ntwo\nthree\n');
+      await store.undoImport(result.commit!);
+      expect(now(EXAMPLE)).toBe(shipped('example-product.md'));
+      expect(now(INDEX)).toBe(shipped('INDEX.md'));
+      expect(now('knowledge/products/bike.md')).toBeNull();
+    });
+
+    it('stays with the token of the plan, as an older page sends it', async () => {
+      const { zip, preview } = await look(PRODUCT);
+      expect(await store.importZip({ zip, mode: 'merge', token: preview.token })).toMatchObject({ added: 1, changed: 0, removed: 0 });
+      expect([now(EXAMPLE), now(INDEX)]).toEqual([shipped('example-product.md'), shipped('INDEX.md')]);
+    });
+
+    it.each([
+      ['the zip has no product', { 'knowledge/new.md': 'new' }],
+      ['the zip has the example', { ...PRODUCT, [EXAMPLE]: shipped('example-product.md') }],
+      ['the index of the zip names it', { ...PRODUCT, [INDEX]: shipped('INDEX.md') }],
+      ['the index of the zip is not UTF-8', { ...PRODUCT, [INDEX]: new Uint8Array(Buffer.from('# Productos de Espa\xf1a\n', 'latin1')) }],
+    ])('stays when %s', async (_name, files) => {
+      expect((await look(files)).preview.example).toBeUndefined();
+    });
+
+    it('stays once a person changed it; a changed row stays alone', async () => {
+      bucket.seed(`ws/w1/brain/${INDEX}`, shipped('INDEX.md').replace('A template.', 'Our template.'));
+      expect((await look(PRODUCT)).preview.example).toMatchObject({ removed: [EXAMPLE], changed: [] });
+      bucket.seed(`ws/w1/brain/${EXAMPLE}`, `${shipped('example-product.md')}\n`);
+      expect((await look(PRODUCT)).preview.example).toBeUndefined();
+    });
+
+    it('stays when a person changes it after the look, and Replace takes no token of a Merge', async () => {
+      const { zip, preview } = await look(PRODUCT);
+      expect((await refusal(store.importZip({ zip, mode: 'replace', token: preview.example!.token }))).status).toBe(409);
+      bucket.seed(`ws/w1/brain/${EXAMPLE}`, '# Our first product\n');
+      expect((await refusal(store.importZip({ zip, mode: 'merge', token: preview.example!.token }))).status).toBe(409);
+      expect([now(EXAMPLE), now('knowledge/products/bike.md')]).toEqual(['# Our first product\n', null]);
+    });
+
+    it('goes once in two imports of one look at the same time', async () => {
+      const { zip, preview } = await look(PRODUCT);
+      const one = () => store.importZip({ zip, mode: 'merge', token: preview.example!.token });
+      const both = await Promise.allSettled([one(), one()]);
+      expect(both.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected']);
+      expect(now(EXAMPLE)).toBeNull();
+    });
   });
 
   it('refuses a zip with no brain file, or one that is not a zip', async () => {

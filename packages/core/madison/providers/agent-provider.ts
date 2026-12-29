@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { MODEL_ID_PATTERN, MODEL_PROVIDERS } from './providers';
+import { MODEL_ID_PATTERN, MODEL_PROVIDERS, type ModelProvider } from './providers';
 
 /**
  * What madison-agentd says of its model provider (`GET /health`, field `provider`; docs/internals/agent-api.md). It never holds a key, a
@@ -42,6 +42,8 @@ export type AgentProvider = z.infer<typeof agentProviderSchema>;
 export const codexLoginSchema = z.enum(['chatgpt', 'api_key', 'none', 'missing', 'refused', 'unknown']);
 export type CodexLogin = z.infer<typeof codexLoginSchema>;
 
+const lastCallSign = z.enum(['refused', 'credit']).optional().catch(undefined);
+
 export const agentProviderAnswerSchema = z.object({
   provider: agentProviderSchema.optional().catch(undefined),
   codexLogin: codexLoginSchema.optional().catch(undefined),
@@ -55,6 +57,8 @@ export const agentProviderAnswerSchema = z.object({
   codexKey: z.enum(['settings', 'app']).nullable().optional().catch(undefined),
   /** Where the key of Gemini comes from, while Gemini is started: null for none. */
   geminiKey: z.enum(['settings', 'app']).nullable().optional().catch(undefined),
+  /** The providers that did not take the last call with the key in use: it was refused, or the account has no credit left. */
+  lastCall: z.object({ claude: lastCallSign, codex: lastCallSign, gemini: lastCallSign }).optional().catch(undefined),
 });
 
 /** What the agent says of the Codex sign-in for the page: the kind, and what Codex refused; and whether it has a key for Gemini. */
@@ -68,6 +72,8 @@ export type AgentCodexState = {
   codexSendsNoKey: boolean | null;
   /** The same of Gemini (`geminiKey`). */
   geminiSendsNoKey: boolean | null;
+  /** By provider: its last call with the key in use was refused, or its account has no credit left. */
+  lastCall: Partial<Record<ModelProvider, 'refused' | 'credit'>>;
 };
 
 /** The hosts of OpenAI's own sign-in page: the only links that the page shows for a device sign-in. */

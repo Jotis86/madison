@@ -1,7 +1,7 @@
 import { createServer, type Server } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { hasLoopbackHeaders, isLoopbackHost, isReachableFromNetwork, localRefusal } from '../local-request';
+import { cameThroughProxy, hasLoopbackHeaders, isLoopbackHost, isReachableFromNetwork, localRefusal } from '../local-request';
 
 describe('isLoopbackHost', () => {
   it.each(['localhost', 'localhost:3000', 'LOCALHOST:3000', '127.0.0.1', '127.0.0.1:3000', '[::1]', '[::1]:3000'])('accepts %s', (host) => {
@@ -50,6 +50,104 @@ describe('hasLoopbackHeaders', () => {
   });
 });
 
+/** Each sign of a proxy alone. The rest of the request is that of a page opened on this computer. */
+const SIGNS: [string, Record<string, string>][] = [
+  ['https', { 'x-forwarded-proto': 'https' }],
+  ['https, then http', { 'x-forwarded-proto': 'https, http' }],
+  ['two proxies with http', { 'x-forwarded-proto': 'http, http' }],
+  ['an empty protocol', { 'x-forwarded-proto': '' }],
+  ['a name of the visitor', { 'Tailscale-User-Login': 'ana@example.com' }],
+  ['any other header of that kind, also an empty one', { 'tailscale-made-up': '' }],
+  ...[
+    '100.64.0.0',
+    '100.100.1.2',
+    '100.127.255.255',
+    '::ffff:100.64.0.1',
+    '0:0:0:0:0:ffff:100.99.0.1',
+    '::ffff:6440:1',
+    '::FFFF:647f:ffff',
+    '[::ffff:100.64.0.1]:5000',
+    '100.64.0.1:5000',
+    'fd7a:115c:a1e0::1',
+    'FD7A:115C:A1E0:ab12::7',
+    '[fd7a:115c:a1e0::1]',
+    '127.0.0.1, 100.64.0.1',
+    '100.64.0.1, 127.0.0.1',
+    'fd7a:115c:a1e0::1, 172.18.0.1',
+  ].map((sender): [string, Record<string, string>] => [`the sender ${sender}`, { 'x-forwarded-for': sender }]),
+];
+/** What Next hands over for a request that no proxy passed on: it writes these headers itself. */
+const fromNext = (sender: string, host = '127.0.0.1:3000') => ({
+  host,
+  'x-forwarded-host': host,
+  'x-forwarded-port': '3000',
+  'x-forwarded-proto': 'http',
+  'x-forwarded-for': sender,
+});
+
+describe('cameThroughProxy', () => {
+  it.each(SIGNS)('sees %s, whatever address the request names', (_name, sign) => {
+    for (const host of ['127.0.0.1:3000', 'localhost:3000', 'web:3000', 'madison.example.com'])
+      expect(cameThroughProxy(new Headers({ ...fromNext('127.0.0.1', host), ...sign }))).toBe(true);
+    expect(cameThroughProxy(new Headers(sign))).toBe(true);
+  });
+
+  it.each([
+    '127.0.0.1',
+    '::1',
+    '::ffff:127.0.0.1',
+    '172.18.0.1',
+    '::ffff:172.18.0.5',
+    '192.168.65.1',
+    '10.0.2.2',
+    'fd00::1',
+    // Next to the two ranges, or with a part of one in it.
+    '10.100.64.1',
+    '::ffff:643f:1',
+    '::ffff:6480:1',
+    'fd7a:115c:a1e1::1',
+    'fd7a:115c:a1e::1',
+  ])('sees nothing in a request from %s that Next filled in', (sender) => {
+    for (const host of ['127.0.0.1:3000', 'web:3000']) expect(cameThroughProxy(new Headers(fromNext(sender, host)))).toBe(false);
+  });
+
+  it('takes 100.64 to 100.127, and no other sender that begins with 100', () => {
+    const seen = Array.from({ length: 256 }, (_, second) => second).filter((second) =>
+      ['', '::ffff:'].every((prefix) => cameThroughProxy(new Headers(fromNext(`${prefix}100.${second}.0.1`)))),
+    );
+    expect(seen).toEqual(Array.from({ length: 64 }, (_, index) => 64 + index));
+  });
+
+  it('sees nothing in a request with none of these headers', () => {
+    expect(cameThroughProxy(new Headers({ host: '127.0.0.1:3000' }))).toBe(false);
+    expect(cameThroughProxy(new Headers({ host: '127.0.0.1:3000', 'x-tailscale-user': 'a', 'x-forwarded-for': '' }))).toBe(false);
+  });
+});
+
+describe('hasLoopbackHeaders after a proxy', () => {
+  const container = [false, true];
+
+  it.each(SIGNS)('refuses %s, with and without a container', (_name, sign) => {
+    for (const inside of container)
+      for (const host of ['127.0.0.1:3000', 'localhost:3000', '[::1]:3000'])
+        expect(hasLoopbackHeaders(new Headers({ ...fromNext('127.0.0.1', host), ...sign }), inside)).toBe(false);
+  });
+
+  it('takes a private sender in a container by http, and not by https', () => {
+    const from = (proto: string) => new Headers({ ...fromNext('192.168.1.20', 'localhost:3000'), 'x-forwarded-proto': proto });
+    expect(hasLoopbackHeaders(from('http'), true)).toBe(true);
+    expect(hasLoopbackHeaders(from('https'), true)).toBe(false);
+  });
+
+  it('accepts what Next fills in for a page opened on this computer', () => {
+    const page = (sender: string) => new Headers({ ...fromNext(sender), origin: 'http://127.0.0.1:3000' });
+    for (const sender of ['127.0.0.1', '::1', '::ffff:127.0.0.1'])
+      for (const inside of container) expect(hasLoopbackHeaders(page(sender), inside)).toBe(true);
+    for (const sender of ['172.18.0.1', '::ffff:172.18.0.1', '192.168.65.1', '10.0.2.2', 'fd00::1'])
+      expect(hasLoopbackHeaders(page(sender), true)).toBe(true);
+  });
+});
+
 describe('isReachableFromNetwork', () => {
   let server: Server | undefined;
   afterEach(() => new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve())));
@@ -60,19 +158,20 @@ describe('isReachableFromNetwork', () => {
       );
     });
 
-  // 127.0.0.2 stands for a network address: a server on 127.0.0.1 does not answer there, one on every address does (Linux).
+  // 127.0.0.2 and up stand for a network address: a server on 127.0.0.1 does not answer there, one on every address does (Linux). Each test
+  // has its own: a closed port is remembered with its address, and the computer can give the next test the same free port.
   it('is false when the port answers on 127.0.0.1 only', async () => {
     expect(await isReachableFromNetwork(await listen('127.0.0.1'), ['127.0.0.2'])).toBe(false);
   });
 
   it('is true when the port answers on every address', async () => {
-    expect(await isReachableFromNetwork(await listen('0.0.0.0'), ['127.0.0.2'])).toBe(true);
+    expect(await isReachableFromNetwork(await listen('0.0.0.0'), ['127.0.0.3'])).toBe(true);
   });
 
   it('is asked again when the addresses change', async () => {
     const port = await listen('0.0.0.0');
     expect(await isReachableFromNetwork(port, [])).toBe(false);
-    expect(await isReachableFromNetwork(port, ['127.0.0.2'])).toBe(true);
+    expect(await isReachableFromNetwork(port, ['127.0.0.4'])).toBe(true);
   });
 
   it('is true when the answer is unclear, and asks again at the next request', async () => {
@@ -127,6 +226,8 @@ describe('localRefusal in a container', () => {
     ['another host name', { host: 'madison.example.com' }],
     ['a network address', { host: '192.168.1.5:3000' }],
     ['another site', { origin: 'https://evil.example' }],
+    ['a private sender by https', { 'x-forwarded-for': '172.18.0.1', 'x-forwarded-proto': 'https' }],
+    ['a sender of a private network', { 'x-forwarded-for': 'fd7a:115c:a1e0::1' }],
   ])('still refuses %s', async (_name, headers) => {
     expect(await refusal('loopback', headers)).toBe('not_local');
   });

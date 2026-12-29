@@ -8,6 +8,19 @@ describe('jobFailureWords', () => {
       'invalid_result: agent output does not fit the daily-review input: notes[0]: campaign 20000000001 is not in the input',
       "Madison's answer named something that was not in the run's data (a campaign or a finding she was not given), so nothing was stored.",
     ],
+    ...[
+      'daily-review input: feedItems: a daily review has exactly one brief, got 0',
+      'daily-review input: feedItems[1]: kind must be brief or alert, got digest',
+      'hourly-triage input: feedItems[0]: an alert needs at least one findingId',
+      'hourly-triage input: feedItems[0]: finding f1 is not reviewed in this result',
+      'hourly-triage input: feedItems[0]: finding f1 is not reviewed as important',
+      'hourly-triage input: feedItems[0]: finding f3 is on campaign c2, not c1',
+      // A row of an older Madison, which refused this.
+      'daily-review input: report.watchlist[2]: campaign 20000000001 is listed twice',
+    ].map((problem) => [
+      `invalid_result: agent output does not fit the ${problem}`,
+      "Madison's answer did not follow the rules for this job, so nothing was stored.",
+    ]),
     ['The result does not fit: result.report Required', "Madison's answer did not have the shape the app expects, so nothing was stored."],
     ['internal: job timed out', 'Madison ran out of time before she finished.'],
     ['madison-agentd refused the job (HTTP 503)', 'The agent did not take the job, so it never ran. Later checks run as planned.'],

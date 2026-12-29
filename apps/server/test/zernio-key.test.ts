@@ -5,8 +5,10 @@ import { createApp, currentAdChanges } from '../src/app.ts'
 import { expectedServers, SessionManager } from '../src/agent.ts'
 import type { Config } from '../src/config.ts'
 import { childEnv } from '../src/guard.ts'
+import { logText } from '../src/log-line.ts'
 import { loadMcpServers } from '../src/mcp.ts'
 import { McpProxy } from '../src/mcp-proxy.ts'
+import { CodexKeys } from '../src/runtime/codex-keys.ts'
 import { StoredZernioKey, storedZernioKey, useZernioKey } from '../src/zernio-key.ts'
 
 const KEY = 'sk_typed_in_the_page'
@@ -361,4 +363,34 @@ test('the staged changes are read with one client, which keeps what it read, unt
   cfg.zernioApi = 'v1'
   await changes.listStaged()
   assert.deepEqual(made, ['one', 'two', 'two'])
+})
+
+test('the log masks a typed key from the moment that it comes, and the one before it too', async () => {
+  // Made up, with no shape that says key.
+  const [first, second, ofEndpoint] = ['the first', 'the second', 'an endpoint'].map((which) => `${which} made up key`.replaceAll(' ', '.'))
+  const line = `one ${first} two ${second} three ${ofEndpoint} four`
+  assert.equal(logText(line), line)
+  let answer: Record<string, string> = { key: first! }
+  const { fetchImpl } = webApp(() => Response.json(answer))
+  const said: string[] = []
+  // `use` is the first that gets the key: the log knows it by then.
+  const stored = new StoredZernioKey({ target, use: (key) => said.push(logText(`key ${key}`)), log: () => {}, fetchImpl })
+  await stored.ask()
+  assert.equal(logText(line), `one *** two ${second} three ${ofEndpoint} four`)
+  answer = { key: second! }
+  await stored.ask()
+  stored.stop()
+  assert.equal(logText(line), `one *** two *** three ${ofEndpoint} four`)
+  assert.deepEqual(said, ['key ***', 'key ***'])
+
+  const endpoint = webApp(() => Response.json({ key: ofEndpoint, url: 'https://models.example.com/v1' }))
+  const keys = new CodexKeys(
+    target,
+    () => {},
+    () => {},
+    endpoint.fetchImpl,
+  )
+  await keys.ask()
+  keys.stop()
+  assert.equal(logText(line), 'one *** two *** three *** four')
 })

@@ -23,7 +23,7 @@ import { seal, sealKeys, SealError, type SealKeys, unseal } from './seal';
 
 type Env = Record<string, string | undefined>;
 
-const KEY_ROWS: Record<ProviderKeyName, string> = {
+export const PROVIDER_KEY_ROWS: Record<ProviderKeyName, string> = {
   openai: 'openai-api-key',
   gemini: 'gemini-api-key',
   endpoint: 'model-endpoint-key',
@@ -101,7 +101,7 @@ const endpointKeyOf = (text: string): { url: string; key: string } | null => {
 
 /** The stored key with its source; an endpoint key of another address than the chosen one is none. */
 async function readKey(db: () => MadisonDb, name: ProviderKeyName, env: Env) {
-  const sealed = await readSealed(db, KEY_ROWS[name], env);
+  const sealed = await readSealed(db, PROVIDER_KEY_ROWS[name], env);
   if (name !== 'endpoint' || sealed.text === null) return sealed;
   const stored = endpointKeyOf(sealed.text);
   const { choice } = await readModelChoice(db, env);
@@ -127,7 +127,7 @@ export const readStoredProviderKey = async (db: () => MadisonDb, name: ProviderK
  * choice that it held from before (it asks every few minutes) never gets a key of another host. Null when there is none.
  */
 export async function readStoredEndpointKey(db: () => MadisonDb, env: Env = process.env): Promise<{ key: string; url: string } | null> {
-  const { text } = await readSealed(db, KEY_ROWS.endpoint, env);
+  const { text } = await readSealed(db, PROVIDER_KEY_ROWS.endpoint, env);
   const stored = text === null ? null : endpointKeyOf(text);
   if (!stored) return null;
   const { choice } = await readModelChoice(db, env);
@@ -144,11 +144,11 @@ export async function storeProviderKey(
 ): Promise<void> {
   if (name === 'endpoint' && !endpointUrl) throw new Error('An endpoint key is stored with its address');
   const text = name === 'endpoint' ? JSON.stringify({ url: endpointUrl, key }) : key;
-  await writeSealed(db, KEY_ROWS[name], text, key.slice(-4), env);
+  await writeSealed(db, PROVIDER_KEY_ROWS[name], text, key.slice(-4), env);
 }
 
 export async function removeProviderKey(db: MadisonDb, name: ProviderKeyName): Promise<void> {
-  await deleteSecret(db, rowOf(KEY_ROWS[name]));
+  await deleteSecret(db, rowOf(PROVIDER_KEY_ROWS[name]));
 }
 
 /** A stored choice that is not of this form (an older or a changed row) is no choice: Claude, as with none. */

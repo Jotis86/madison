@@ -5,6 +5,7 @@ import { useRef, useState } from 'react';
 import {
   type CloudKeys,
   type CloudZernioLogin,
+  TO_ALLOW,
   ZERNIO_FOR_ALERTS,
   type ZernioConnectWish,
 } from '@madison/core/madison/setup/cloud-keys-contract';
@@ -22,7 +23,7 @@ import { needsFix, usesZernioKey } from './connection-states';
 import { useOpenFocus } from './CloudKeyRow';
 import { Problem } from './Problem';
 import { RulesStayOn } from './RulesStayOn';
-import { NOT_CONNECTED, NOT_TAKEN, ONLY_WHEN, TO_ALLOW, useZernioConnection } from './ZernioLoginField';
+import { NOT_CONNECTED, NOT_TAKEN, ONLY_WHEN, useZernioConnection } from './ZernioLoginField';
 
 /** What an owner needs to know to do the next step, in place of the help that every member reads. */
 function helpFor(login: CloudZernioLogin, { label, help }: StateText, { canChange, byKey }: { canChange: boolean; byKey: boolean }) {

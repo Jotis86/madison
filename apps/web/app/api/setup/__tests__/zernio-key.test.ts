@@ -70,8 +70,8 @@ const request = (method: string, { body = { key: KEY }, origin = SITE }: { body?
     headers: { host: '127.0.0.1:3000', origin },
     body: method === 'GET' ? undefined : JSON.stringify(body),
   });
-const forAgent = (token = TOKEN) =>
-  FOR_AGENT(new Request('http://web:3000/api/internal/madison/zernio-key', { headers: { authorization: `Bearer ${token}` } }));
+const forAgent = (token = TOKEN, headers: Record<string, string> = {}) =>
+  FOR_AGENT(new Request('http://web:3000/api/internal/madison/zernio-key', { headers: { authorization: `Bearer ${token}`, ...headers } }));
 const refusal =
   (status: number, code = 'x') =>
   async () =>
@@ -123,6 +123,25 @@ afterEach(() => {
 });
 
 describe('the Zernio key that a person types', () => {
+  it('goes to the agent service in the next container and on the same computer, and to nobody through a proxy', async () => {
+    await PUT(request('PUT'));
+    // What Next writes on a request that no proxy passed on.
+    const filled = (host: string, sender: string) => ({
+      host,
+      'x-forwarded-host': host,
+      'x-forwarded-port': '3000',
+      'x-forwarded-proto': 'http',
+      'x-forwarded-for': sender,
+    });
+    for (const headers of [filled('web:3000', '::ffff:172.18.0.5'), filled('127.0.0.1:3000', '127.0.0.1')]) {
+      const answer = await forAgent(TOKEN, headers);
+      expect([answer.status, await answer.json()]).toEqual([200, { key: KEY }]);
+      const refused = await forAgent(TOKEN, { ...headers, 'x-forwarded-proto': 'https' });
+      expect(refused.status).toBe(403);
+      expect(await refused.text()).not.toContain(KEY);
+    }
+  });
+
   it('is tried at Zernio, stored sealed, used at once, and told to the agent service', async () => {
     const response = await PUT(request('PUT'));
     expect(response.status).toBe(200);

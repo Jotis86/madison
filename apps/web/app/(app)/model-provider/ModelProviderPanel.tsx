@@ -278,12 +278,13 @@ export function useModelPanel({ inRow = false }: { inRow?: boolean } = {}): Mode
     if (!next.agent)
       setHeard((last) => {
         if (!last) return last;
-        if (what === 'gemini') return { ...last, geminiSendsNoKey: null };
+        if (what === 'gemini') return { ...last, geminiSendsNoKey: null, lastCall: { ...last.lastCall, gemini: undefined } };
         const inUse = what === 'address' || (what === 'endpoint') === codexLoginOf(last).onEndpoint;
         return {
           ...last,
           codexSendsNoKey: null,
           codexKeyRefused: last.codexKeyRefused && !inUse,
+          lastCall: inUse ? { ...last.lastCall, codex: undefined } : last.lastCall,
           codexEndpoint: what === 'address' ? null : last.codexEndpoint,
         };
       });

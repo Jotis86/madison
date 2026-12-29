@@ -8,6 +8,7 @@ import { storedRuleSchema } from '@madison/core/madison/services/sync-rules';
 import { hasAlertsOf } from '@madison/core/madison/setup/login-rules';
 import { markOf } from '@madison/core/madison/services/update-own-alerts';
 import type { RuleCheckState, RuleMatch } from '@madison/core/madison/types';
+import { loginRunOf } from '../ended-login';
 import type { Source, SourceContext } from './types';
 
 const rulesSchema = z.object({
@@ -63,6 +64,7 @@ const runsSchema = z.object({
       ranAt: z.string(),
       outcome: z.enum(['triggered', 'cooldown', 'daily_limit', 'no_match', 'failed', 'paused']),
       objectsEvaluated: z.number().int().optional(),
+      error: z.string().nullish().catch(undefined),
       evaluation: z
         .object({
           today: z.string(),
@@ -151,10 +153,13 @@ async function readRuleState({
   context,
   rule,
   alerts,
+  asksMeta,
 }: {
   context: SourceContext;
   rule: MadisonRule;
   alerts: Alert[];
+  /** A run of the rule asks Meta itself. */
+  asksMeta: boolean;
 }): Promise<RuleCheckState> {
   if (judgesSearchObjects(rule.checkKey)) return readSearchRuleState({ context, rule });
   const isEvent = isEventCheck(rule.checkKey);
@@ -164,6 +169,8 @@ async function readRuleState({
     limit: isEvent ? Math.ceil(context.config.eventRuleRunLookbackMs / HOUR_MS) : 1,
   });
   const lastRun = runs[0] ?? null;
+  const loginRun = asksMeta && lastRun ? loginRunOf(lastRun) : null;
+  if (loginRun) context.loginRuns?.push(loginRun);
   const matched = new Map((lastRun?.evaluation?.matched ?? []).map((object) => [object.id, object]));
   return {
     ...rule,
@@ -214,6 +221,13 @@ function isWritten(rule: { id: string }, marks: Record<string, string[]>): boole
   return data !== undefined && Object.hasOwn(marks, rule.id) && marks[rule.id]!.includes(markOf(data));
 }
 
+/** Zernio reads the history of the changes from the ad platform for such a rule. All the rest that a rule judges are numbers that Zernio keeps. */
+const filtersOnChanges = ({ filters }: { filters?: unknown }): boolean =>
+  z
+    .array(z.looseObject({ field: z.unknown() }))
+    .safeParse(filters)
+    .data?.some(({ field }) => field === 'days_since_change') ?? false;
+
 const oldestFirst = (a: { createdAt: string; id: string }, b: { createdAt: string; id: string }) =>
   a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
 
@@ -221,7 +235,7 @@ const oldestFirst = (a: { createdAt: string; id: string }, b: { createdAt: strin
  * Madison's own enabled rules, known by id, that stand for a check of the sweep's kind. Two syncs at once can leave the same rule twice until the next sync
  * disables the newer copy: the oldest is the one the sync keeps, so it is the one read.
  */
-async function readMadisonRules(context: SourceContext): Promise<MadisonRule[]> {
+async function readMadisonRules(context: SourceContext): Promise<Array<{ rule: MadisonRule; asksMeta: boolean }>> {
   const { config } = context;
   const ownIds = await context.readOwnRuleIds('rules');
   const rules = await readEveryRule(
@@ -237,7 +251,7 @@ async function readMadisonRules(context: SourceContext): Promise<MadisonRule[]> 
   if (context.madisonRulesHere && Object.keys(ownIds).length > 0)
     context.madisonRulesHere.any = hasAlertsOf(config, { rules, own: ownIds });
   for (const { id, enabled } of rules) if (!enabled && Object.hasOwn(ownIds, id)) context.turnedOff?.add(ownIds[id]!);
-  const byCheck = new Map<string, MadisonRule>();
+  const byCheck = new Map<string, { rule: MadisonRule; asksMeta: boolean }>();
   const written = new Map(madisonRules(config).map((definition) => [checkOf(definition), definition.body]));
   let marks: Record<string, string[]> | undefined;
   for (const rule of rules.filter(({ id, enabled }) => enabled && Object.hasOwn(ownIds, id)).sort(oldestFirst)) {
@@ -250,7 +264,10 @@ async function readMadisonRules(context: SourceContext): Promise<MadisonRule[]> 
     const asMade =
       body !== undefined &&
       (sameJson(judged(rule), judged(body)) || isWritten(rule, (marks ??= (await context.readWrittenMarks?.()) ?? {})));
-    byCheck.set(key, { ruleId: rule.id, ...check, madeAt: rule.createdAt, asMade, ...(runsAt && { runsAt }) });
+    byCheck.set(key, {
+      rule: { ruleId: rule.id, ...check, madeAt: rule.createdAt, asMade, ...(runsAt && { runsAt }) },
+      asksMeta: config.platform === 'meta' && filtersOnChanges(rule),
+    });
   }
   return [...byCheck.values()];
 }
@@ -260,9 +277,11 @@ export const fetchRuleChecks: Source<'rule-checks'> = {
   key: 'rule-checks',
   async fetch(context): Promise<RuleCheckState[]> {
     const rules = await readMadisonRules(context);
-    const alerts = rules.some(({ checkKey }) => !judgesSearchObjects(checkKey)) ? await readOpenAlerts(context) : [];
+    const alerts = rules.some(({ rule: { checkKey } }) => !judgesSearchObjects(checkKey)) ? await readOpenAlerts(context) : [];
     return Promise.all(
-      rules.map((rule) => readRuleState({ context, rule, alerts: alerts.filter(({ ruleId }) => ruleId === rule.ruleId) })),
+      rules.map(({ rule, asksMeta }) =>
+        readRuleState({ context, rule, asksMeta, alerts: alerts.filter(({ ruleId }) => ruleId === rule.ruleId) }),
+      ),
     );
   },
 };

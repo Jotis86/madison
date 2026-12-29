@@ -1,9 +1,13 @@
 import type { ChatState } from './chat-state';
 
+export type AdTrouble = 'failed' | 'unknown' | null;
+
 /** What a conversation row asks of the viewer: its state, and whether Madison wrote since the viewer last looked. */
 export interface Attention {
   state: ChatState;
   unread: boolean;
+  /** A confirmed ad change of the chat failed, or its result is unknown. */
+  adTrouble?: AdTrouble;
 }
 
 /** The viewer's last seen seq per conversation; a conversation missing here has never been opened in this browser. */
@@ -16,15 +20,17 @@ export function attentionOf({
   seenSeq,
   open,
   marked = false,
+  adTrouble = null,
 }: {
   state: ChatState;
   lastSeq: number;
   seenSeq: number | undefined;
   open: boolean;
   marked?: boolean;
+  adTrouble?: AdTrouble;
 }): Attention {
   const turnOpen = state === 'working' || state === 'waiting';
-  return { state, unread: !turnOpen && !open && (marked || lastSeq > (seenSeq ?? 0)) };
+  return { state, unread: !turnOpen && !open && (marked || lastSeq > (seenSeq ?? 0)), adTrouble };
 }
 
 const FOLDER_ORDER = ['waiting', 'working', 'failed'] as const;
@@ -32,5 +38,9 @@ const FOLDER_ORDER = ['waiting', 'working', 'failed'] as const;
 /** What a closed folder shows of its chats: the one that needs a person first. A stopped chat asks for nothing. */
 export function strongestAttention(conversations: Attention[]): Attention {
   const state = FOLDER_ORDER.find((one) => conversations.some((conversation) => conversation.state === one)) ?? null;
-  return { state, unread: conversations.some((conversation) => conversation.unread) };
+  return {
+    state,
+    unread: conversations.some((conversation) => conversation.unread),
+    adTrouble: (['failed', 'unknown'] as const).find((one) => conversations.some(({ adTrouble }) => adTrouble === one)) ?? null,
+  };
 }

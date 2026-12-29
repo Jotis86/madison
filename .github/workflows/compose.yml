@@ -6,45 +6,17 @@
 name: compose
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "compose.yaml"
-      - "compose.build.yaml"
-      - ".env.example"
-      - "docs/user/self-hosting.md"
-      - "Dockerfile"
-      - ".dockerignore"
-      - "infra/docker/**"
-      - "defaults/**"
-      - ".claude/settings.json"
-      - "apps/server/**"
-      - "apps/web/**"
-      - "apps/scheduler/**"
-      - "packages/**"
-      - "examples/company/**"
-      - "scripts/setup"
-      - "scripts/backup*"
-      - "scripts/release/public-tree"
-      - "scripts/release/private-paths.txt"
-      - ".github/setup-check/**"
-      - "scripts/restore"
-      - "package.json"
-      - "pnpm-lock.yaml"
-      - "pnpm-workspace.yaml"
-      - ".github/fake-zernio/**"
-      - ".github/fake-model/**"
-      - ".github/compose-check/**"
-      - ".github/actions/free-disk/**"
-      - ".github/workflows/compose.yml"
+  # No push starts it. In the private repository the night run does (night.yml), and `scripts/release/launch trial` on the files of a release.
+  # So in the public repository it runs only by hand, when a release has other files than the tested ones.
+  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  # Every push to main has its own run, and none is stopped: each commit keeps its result.
-  group: ${{ github.workflow }}-${{ github.run_id }}
+  # None is stopped: each commit keeps its result. Not `github.workflow`: in a call that is the name of the caller.
+  group: compose-${{ github.run_id }}
   cancel-in-progress: false
 
 jobs:

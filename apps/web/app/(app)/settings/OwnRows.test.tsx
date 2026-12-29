@@ -18,6 +18,8 @@ vi.mock('next/navigation', () => ({
 
 const NONE = { source: 'none', last4: null, canStore: true } as const;
 const CLAUDE = { state: 'ok', setup: 'docker', kind: 'login', setting: null, loginSource: null } as const;
+/** Claude on the Anthropic API key that was typed in the page. */
+const ON_KEY = { ...CLAUDE, kind: 'api_key', loginSource: 'app' } as const;
 type Provider = 'claude' | 'codex' | 'gemini';
 
 const setupOf = (over: object = {}): SetupAnswer => ({
@@ -76,6 +78,7 @@ const modelOf = (
   codexEndpoint: null,
   codexSendsNoKey: null,
   geminiSendsNoKey: null,
+  lastCall: {},
   codexSignIn: null,
   setup: 'docker',
   ...over,
@@ -206,28 +209,8 @@ describe('the model in Settings of a self-hosted Madison', () => {
       'a refused key of codex login',
       { codexLogin: 'refused', codexLoginRefused: 'api_key' },
       'Codex login',
-      'Key refused',
+      'Last call refused',
       /refused the API key/,
-    ],
-    [
-      'a refused key of the endpoint',
-      {
-        endpointUrl: 'https://gw.example.com/v1',
-        keys: { endpoint: STORED },
-        codexEndpoint: true,
-        codexSendsNoKey: false,
-        codexKeyRefused: true,
-      },
-      'Endpoint key',
-      'Key refused',
-      /The endpoint refused/,
-    ],
-    [
-      'a refused key of .env for the endpoint',
-      { env: { openai: true, endpoint: true }, codexEndpoint: true, codexSendsNoKey: false, codexKeyRefused: true },
-      'Endpoint key',
-      'Key refused',
-      /The endpoint refused OPENAI_API_KEY in \.env/,
     ],
     [
       'an endpoint of .env with no key',
@@ -246,6 +229,57 @@ describe('the model in Settings of a self-hosted Madison', () => {
     expect(place.queryByRole('group', { name: 'Endpoint key' })?.querySelector('[aria-label="Saved"]') ?? null).toBeNull();
     expect(document.body.textContent).not.toContain('panel above');
   });
+
+  it.each([
+    ['of OpenAI', 'codex', REFUSED, 'OpenAI API key', null],
+    [
+      'of OpenAI in .env',
+      'codex',
+      { env: { openai: true }, codexKeyRefused: true, codexSendsNoKey: false },
+      'OpenAI API key',
+      'OPENAI_API_KEY in .env',
+    ],
+    [
+      'of the endpoint',
+      'codex',
+      {
+        endpointUrl: 'https://gw.example.com/v1',
+        keys: { endpoint: STORED },
+        codexEndpoint: true,
+        codexSendsNoKey: false,
+        codexKeyRefused: true,
+      },
+      'Endpoint key',
+      null,
+    ],
+    [
+      'of the endpoint in .env',
+      'codex',
+      { env: { openai: true, endpoint: true }, codexEndpoint: true, codexSendsNoKey: false, codexKeyRefused: true },
+      'Endpoint key',
+      'OPENAI_API_KEY in .env',
+    ],
+    ['of Gemini', 'gemini', { keys: { gemini: STORED }, lastCall: { gemini: 'refused' } }, 'Gemini API key', null],
+  ] as const)(
+    'has only the sign for a refused key, and a key of .env also has its place: %s',
+    async (_name, provider, status: Status, title, place) => {
+      show(setupOf(provider === 'codex' ? codex(NEEDS_KEY) : gemini()), modelOf(provider, status));
+      const login = screen.getByRole('group', { name: `${provider === 'codex' ? 'OpenAI' : 'Gemini'} login` });
+      const sign = await within(login).findByText('Last call refused');
+      expect(
+        within(login)
+          .queryAllByText(/OPENAI_API_KEY/)
+          .map((text) => text.textContent),
+      ).toEqual(place ? [place] : []);
+      expect(document.body.textContent).not.toMatch(/refused the API key|refused OPENAI_API_KEY|replace it|key that works/i);
+      // A key that is saved here is changed here. One of .env is not.
+      expect(within(login).queryByRole('button', { name: 'Change' }) !== null).toBe(place === null);
+      // A screen reader hears whose key it is and the sign together. The mark in the sign is only for the eye.
+      const said = login.getAttribute('aria-describedby')!.split(' ');
+      expect(said.map((id) => document.getElementById(id)!.textContent)).toEqual([title, 'Last call refused']);
+      expect(sign.querySelector('svg')!.getAttribute('aria-hidden')).toBe('true');
+    },
+  );
 
   it.each([
     ['nothing is saved', 'codex', {}, 'OpenAI login', 'Not known'],
@@ -285,7 +319,7 @@ describe('the model in Settings of a self-hosted Madison', () => {
   });
 
   it.each([
-    ['a refused key', REFUSED, 'Key refused'],
+    ['a refused key', REFUSED, 'Last call refused'],
     ['an ended ChatGPT login', { codexLogin: 'refused', codexLoginRefused: 'chatgpt' }, 'Login needed'],
     [
       'an endpoint that gets no key',
@@ -320,7 +354,7 @@ describe('the model in Settings of a self-hosted Madison', () => {
 
   it('forgets a refusal only for the key that was changed, while the agent gives no answer', async () => {
     const { client } = show(setupOf(codex(NEEDS_KEY)), modelOf('codex', REFUSED));
-    expect(await row('OpenAI login').findByText('Key refused')).toBeTruthy();
+    expect(await row('OpenAI login').findByText('Last call refused')).toBeTruthy();
     const silent = { ...modelOf('codex', { keys: { openai: STORED } }), ...SILENT };
     answer(silent);
     await act(async () => void client.setQueryData(MODEL_KEY, silent));
@@ -329,7 +363,7 @@ describe('the model in Settings of a self-hosted Madison', () => {
     await userEvent.type(row('Model provider').getByRole('combobox'), 'gpt-5.5');
     await userEvent.click(row('Model provider').getByRole('button', { name: /^Save/ }));
     await waitFor(() => expect(screen.getByText(/^Saved: model/)).toBeTruthy());
-    expect(row('OpenAI login').getByText('Key refused')).toBeTruthy();
+    expect(row('OpenAI login').getByText('Last call refused')).toBeTruthy();
     // Another key: nobody refused that one.
     await userEvent.click(row('OpenAI login').getByRole('button', { name: 'Change' }));
     await userEvent.type(
@@ -338,7 +372,7 @@ describe('the model in Settings of a self-hosted Madison', () => {
     );
     await userEvent.click(row('OpenAI login').getByRole('button', { name: 'Save' }));
     expect(await row('OpenAI login').findByText('Key saved')).toBeTruthy();
-    expect(row('OpenAI login').queryByText('Key refused')).toBeNull();
+    expect(row('OpenAI login').queryByText('Last call refused')).toBeNull();
   });
 
   it('claims nothing of a start that nobody knows of, after a switch with no answer of the agent', async () => {
@@ -356,7 +390,7 @@ describe('the model in Settings of a self-hosted Madison', () => {
       setupOf(codex(NEEDS_KEY)),
       modelOf('gemini', { running: 'codex', env: { openai: true }, codexKeyRefused: true, codexSendsNoKey: false }),
     );
-    expect(await row('OpenAI login').findByText(/refused OPENAI_API_KEY in \.env/)).toBeTruthy();
+    expect(await row('OpenAI login').findByText('OPENAI_API_KEY in .env')).toBeTruthy();
   });
 
   it('says that the key of a provider that still runs is refused, with no word of a field that is not there', async () => {
@@ -364,7 +398,7 @@ describe('the model in Settings of a self-hosted Madison', () => {
       setupOf(codex({ ...NEEDS_KEY, how: 'app_key', refused: 'key' })),
       modelOf('gemini', { running: 'codex', keys: { openai: STORED }, codexKeyRefused: true, codexSendsNoKey: false }),
     );
-    expect(await row('OpenAI login').findByText('Key refused')).toBeTruthy();
+    expect(await row('OpenAI login').findByText('Last call refused')).toBeTruthy();
     expect(row('OpenAI login').queryByText(/below/)).toBeNull();
     expect(document.querySelector('#provider-key-gemini')).toBeTruthy();
   });
@@ -519,10 +553,60 @@ describe('the model in Settings of a self-hosted Madison', () => {
   ])('has no check mark beside a refused key, and says it once: %s', async (_name, model, over, name, anthropicKey) => {
     show(setupOf(over), { ...model, codexKeyRefused: name === 'OpenAI login' }, anthropicKey);
     expect(await row(name).findByRole('button', { name: 'Change' })).toBeTruthy();
-    expect(screen.getAllByText('Key refused')).toHaveLength(1);
-    expect(row(name).getByText('Key refused')).toBeTruthy();
+    expect(screen.getAllByText('Last call refused')).toHaveLength(1);
+    expect(row(name).getByText('Last call refused')).toBeTruthy();
     expect(screen.queryByRole('img', { name: 'Saved' })).toBeNull();
     expect(row(name).getAllByText(/^(OpenAI|Anthropic) API key$/)).toHaveLength(1);
+  });
+
+  it.each([
+    [
+      'OpenAI login',
+      'refused',
+      codex(),
+      modelOf('codex', { keys: { openai: STORED }, codexSendsNoKey: false, lastCall: { codex: 'refused' } }),
+      NONE,
+    ],
+    ['OpenAI login', 'credit', codex(), modelOf('codex', { ...REFUSED, lastCall: { codex: 'credit' } }), NONE],
+    [
+      'Gemini login',
+      'refused',
+      gemini(),
+      modelOf('gemini', { keys: { gemini: STORED }, geminiSendsNoKey: false, lastCall: { gemini: 'refused' } }),
+      NONE,
+    ],
+    [
+      'Gemini login',
+      'credit',
+      gemini(),
+      modelOf('gemini', { keys: { gemini: STORED }, geminiSendsNoKey: false, lastCall: { gemini: 'credit' } }),
+      NONE,
+    ],
+    ['Claude login', 'refused', { claude: ON_KEY }, modelOf('claude', { lastCall: { claude: 'refused' } }), STORED],
+    ['Claude login', 'credit', { claude: ON_KEY }, modelOf('claude', { lastCall: { claude: 'credit' } }), STORED],
+  ] as const)('says beside the key what its last call ended in, with "Change": %s, %s', async (name, sign, over, model, anthropicKey) => {
+    show(setupOf(over), model, anthropicKey);
+    expect(await row(name).findByText(sign === 'credit' ? 'No credit left' : 'Last call refused')).toBeTruthy();
+    expect(await row(name).findByRole('button', { name: 'Change' })).toBeTruthy();
+    expect(screen.queryByText(/^(Key saved|Key refused)$/)).toBeNull();
+    expect(screen.getAllByText(/^(Last call refused|No credit left)$/)).toHaveLength(1);
+  });
+
+  it('takes the sign away when a new Anthropic key is saved', async () => {
+    show(setupOf({ claude: ON_KEY }), modelOf('claude', { lastCall: { claude: 'credit' } }), STORED);
+    expect(await row('Claude login').findByText('No credit left')).toBeTruthy();
+    answer(modelOf('claude'));
+    await userEvent.click(await row('Claude login').findByRole('button', { name: 'Change' }));
+    await userEvent.type(document.querySelector('input[name="key"]')!, `sk-ant-api03-${'made-up-'.repeat(12)}`);
+    await userEvent.click(row('Claude login').getByRole('button', { name: /^Save/ }));
+    expect(await row('Claude login').findByText('Key saved')).toBeTruthy();
+    expect(screen.queryByText('No credit left')).toBeNull();
+  });
+
+  it('says nothing of a last call beside a Claude login of a subscription', async () => {
+    show(setupOf(), modelOf('claude', { lastCall: { claude: 'refused' } }));
+    expect(await row('Claude login').findByText('Logged in')).toBeTruthy();
+    expect(screen.queryByText('Last call refused')).toBeNull();
   });
 
   it('says so when the agent does not answer', () => {

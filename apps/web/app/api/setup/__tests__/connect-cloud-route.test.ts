@@ -77,7 +77,7 @@ describe('POST /api/setup/connect in the cloud', () => {
     expect(cookie).toMatch(/Secure/i);
     expect(cookie).toMatch(/SameSite=strict/i);
     expect(cookie).toContain('Path=/api/setup/connect');
-    expect(cookie).toContain('Max-Age=3600');
+    expect(cookie).toContain('Max-Age=10800');
   });
 
   it('a member starts none, and Zernio is not asked', async () => {
@@ -173,13 +173,25 @@ describe('GET /api/setup/connect in the cloud', () => {
     expect(h.readAdsLogin).not.toHaveBeenCalled();
   });
 
-  it('a cookie that is over knows nothing', async () => {
-    const old = sealCloudConnect(
+  it('knows a login that was started up to 3 hours ago, and nothing of an older one', async () => {
+    const MINUTE = 60_000;
+    const startedAgo = (ms: number) =>
+      sealCloudConnect(SECRET, { workspaceId: 'ws-1', userId: 'u1', state: STATE, platform: 'google', connectionId: ID }, Date.now() - ms);
+    expect((await GET(read(STATE, startedAgo(180 * MINUTE)))).status).toBe(404);
+    expect(h.readAdsLogin).not.toHaveBeenCalled();
+    expect((await GET(read(STATE, startedAgo(179 * MINUTE)))).status).toBe(200);
+    expect(h.readAdsLogin).toHaveBeenCalledWith('google', ID, {});
+  });
+
+  it('an old cookie with a later end written in it knows nothing', async () => {
+    const [payload, mac] = sealCloudConnect(
       SECRET,
       { workspaceId: 'ws-1', userId: 'u1', state: STATE, platform: 'google', connectionId: ID },
-      Date.now() - 2 * 3600_000,
-    );
-    expect((await GET(read(STATE, old))).status).toBe(404);
+      Date.now() - 4 * 3600_000,
+    ).split('.');
+    const login = JSON.parse(Buffer.from(payload!, 'base64url').toString('utf8')) as object;
+    const longer = Buffer.from(JSON.stringify({ ...login, until: Date.now() + 3600_000 })).toString('base64url');
+    expect((await GET(read(STATE, `${longer}.${mac}`))).status).toBe(404);
     expect(h.readAdsLogin).not.toHaveBeenCalled();
   });
 

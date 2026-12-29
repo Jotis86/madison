@@ -63,6 +63,16 @@ describe('the errors that Madison stores', () => {
     expect(lines).toEqual([]);
   });
 
+  it('gives the log a word in place of the text about a refused key, and leaves the error of another service as it is', () => {
+    const lines: string[] = [];
+    const store = (error: string) => storedJobError({ where: 'job', error, log: (line) => lines.push(line) });
+    store('internal: agent run failed: Incorrect API key provided: made-up-start***TAIL. {"code":"invalid_api_key"}');
+    store('madison-agentd refused the job (HTTP 401)');
+    expect(lines[0]).toMatch(/: the key was refused: invalid$/);
+    expect(lines[0]).not.toMatch(/made-up-start|TAIL/);
+    expect(lines[1]).toMatch(/refused the job \(HTTP 401\)/);
+  });
+
   it("keeps a cap's own words, and Madison's own words for a routine that waits", () => {
     expect(jobErrorText('a cap of the workspace: This workspace is suspended.')).toBe('This workspace is suspended.');
     for (const wait of Object.values(ROUTINE_WAITS)) expect(routineErrorText(wait)).toBe(wait);

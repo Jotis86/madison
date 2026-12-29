@@ -17,6 +17,7 @@ import {
   readAgentProvider,
   resolveAgentRequest,
   rewindAgentSession,
+  readAgentAdChangeResults,
   sendAgentMessage,
 } from '../services/agent-client';
 
@@ -96,6 +97,8 @@ describe('madison agent client', () => {
       fetchMock.mockResolvedValueOnce(Response.json({ geminiKey }));
       expect((await readAgentProvider()).geminiSendsNoKey).toBe(none);
     }
+    fetchMock.mockResolvedValueOnce(Response.json({ lastCall: { claude: 'credit', codex: 'refused', gemini: 'a text of the provider' } }));
+    expect((await readAgentProvider()).lastCall).toEqual({ claude: 'credit', codex: 'refused' });
     // An agent from before the fields, or values it does not know: nothing is claimed.
     fetchMock.mockResolvedValueOnce(Response.json({ codexLogin: 'chatgpt', codexLoginRefused: 'api_key', codexEndpoint: 'yes' }));
     expect(await readAgentProvider()).toMatchObject({
@@ -104,6 +107,7 @@ describe('madison agent client', () => {
       codexKeyRefused: false,
       codexEndpoint: null,
       codexSendsNoKey: null,
+      lastCall: {},
     });
   });
   it('answers 503 without calling out when the URL or the token is not configured', async () => {
@@ -269,8 +273,61 @@ describe('madison agent client', () => {
         body: refused,
         asked: true,
         change: null,
+        changeStatus: null,
       });
     });
+  });
+  it('names the confirms before one, and sends it again without them only when the service itself does not know the field', async () => {
+    const before = [{ changeId: 'c0', jobId: 'job_1', adAccountId: 'act_1', at: 1 }];
+    const send = () => decideAgentAdChange({ changeId: 'c1', decision: 'approve', userEmail: 'mia@example.com', before });
+    const bodies = () => fetchMock.mock.calls.map(([, init]) => JSON.parse(String((init as RequestInit).body)) as object);
+    fetchMock.mockImplementationOnce(async () =>
+      Response.json({ error: { code: 'invalid_request', message: 'body must NOT have additional properties' } }, { status: 400 }),
+    );
+    fetchMock.mockImplementationOnce(async () => Response.json({ ok: true }));
+    expect((await send()).status).toBe(200);
+    expect(bodies()).toEqual([
+      { decision: 'approve', userEmail: 'mia@example.com', before },
+      { decision: 'approve', userEmail: 'mia@example.com' },
+    ]);
+    // A 400 of Zernio came after the confirm was sent.
+    fetchMock.mockClear();
+    fetchMock.mockImplementationOnce(async () => Response.json({ error: 'No such value.', code: 'invalid_field_value' }, { status: 400 }));
+    expect((await send()).status).toBe(400);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+  it('sends a note with a message, and without it to an agent service that does not know the field', async () => {
+    const send = () =>
+      sendAgentMessage({
+        sessionId: SESSION_ID,
+        messageId: SESSION_ID,
+        text: 'hi',
+        images: [],
+        note: '[Madison: done.]',
+        userEmail: 'mia@example.com',
+      });
+    const sent = () => fetchMock.mock.calls.map(([, init]) => (JSON.parse(String(init?.body)) as { note?: string }).note);
+    fetchMock.mockImplementation(async () => Response.json({ seq: 3 }, { status: 202 }));
+    expect(await send()).toEqual({ seq: 3 });
+    fetchMock.mockImplementationOnce(async () =>
+      Response.json({ error: { code: 'invalid_request', message: 'unknown field note' } }, { status: 400 }),
+    );
+    expect(await send()).toEqual({ seq: 3 });
+    expect(sent()).toEqual(['[Madison: done.]', '[Madison: done.]', undefined]);
+    // Every other refusal stays one.
+    fetchMock.mockImplementationOnce(async () => Response.json({ error: { code: 'busy', message: 'x' } }, { status: 503 }));
+    expect(await rejection(send())).toMatchObject({ status: 503 });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+  it('reads the results of confirms, and none from an agent service from before them', async () => {
+    const confirms = [{ changeId: 'c1', jobId: 'job_1' }];
+    fetchMock.mockImplementationOnce(async () => Response.json({ results: [{ changeId: 'c1', state: 'done' }] }));
+    expect(await readAgentAdChangeResults(confirms)).toEqual([{ changeId: 'c1', state: 'done' }]);
+    expect(JSON.parse(String(fetchMock.mock.lastCall?.[1]?.body))).toEqual({ confirms });
+    fetchMock.mockImplementationOnce(async () => new Response('404 Not Found', { status: 404 }));
+    expect(await readAgentAdChangeResults(confirms)).toEqual([]);
+    fetchMock.mockImplementationOnce(async () => new Response('<html>Log in</html>', { status: 200 }));
+    expect(await readAgentAdChangeResults(confirms)).toEqual([]);
   });
   it('tells a confirm that may have reached Zernio from one that did not', async () => {
     const decide = (decision: 'approve' | 'reject' = 'approve') =>

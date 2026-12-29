@@ -10,6 +10,7 @@ import { reportError } from '@madison/errors';
 import { storedCheckError } from '@madison/core/madison/stored-errors';
 import type { ZernioApi } from '@madison/core/zernio-api';
 import { allAccounts, enabledAccounts, isShadow, sweep, type RunLogger, type SchedulerRuntime } from './run-scheduled';
+import type { DailyTurns } from './missed-daily';
 import type { AccountSweepOutcome } from './run-sweeps';
 
 /** A shorter secret is too easy to guess: the route would run Zernio reads and agent jobs for anyone who finds it. */
@@ -32,6 +33,10 @@ export interface SweepRoute {
   client: SweepClient;
   /** Runs before each sweep, as before each run of the timer. Must not throw. */
   beforeSweep?: () => void;
+  /** Runs after the hourly checks. The caller of the route does not wait for it. Must not throw. */
+  afterHourly?: (client: ZernioApi) => Promise<void>;
+  /** Daily checks by hand are a round too. */
+  turns?: DailyTurns;
   logger: Pick<RunLogger, 'info' | 'warn' | 'error'>;
 }
 
@@ -73,11 +78,21 @@ async function readBody(request: IncomingMessage): Promise<unknown> {
 const NO_KEY = 'Madison cannot use Zernio now, so no check can run. The owner can check Zernio in Settings.';
 
 async function manualSweep(route: SweepRoute, request: IncomingMessage): Promise<Answer> {
-  const { runtime } = route;
-  const log = (line: string) => route.logger.error(line);
   const parsed = sweepBodySchema.safeParse(await readBody(request));
   if (!parsed.success) return failure(400, 'Body must be { kind: hourly | daily | weekly, customerId? }');
   const { kind, customerId } = parsed.data;
+  const run = (leaveOut?: ReadonlySet<string>) => sweepNow({ route, kind, customerId, leaveOut });
+  return kind === 'daily' && route.turns ? route.turns.round(run) : run();
+}
+
+async function sweepNow({
+  route,
+  kind,
+  customerId,
+  leaveOut,
+}: z.infer<typeof sweepBodySchema> & { route: SweepRoute; leaveOut?: ReadonlySet<string> }): Promise<Answer> {
+  const { runtime } = route;
+  const log = (line: string) => route.logger.error(line);
   route.beforeSweep?.();
   // A named account is swept even when its crons are off; "every account" means the enabled ones, as on the crons.
   const accounts = customerId ? allAccounts().filter((account) => account.customerId === customerId) : enabledAccounts();
@@ -89,9 +104,18 @@ async function manualSweep(route: SweepRoute, request: IncomingMessage): Promise
     const zernio = await route.client();
     if ('missing' in zernio)
       return failure(503, reportError({ where: 'run a check by hand', error: zernio.missing, text: NO_KEY, log }).text);
-    const work = sweep({ runtime, client: zernio.client, kind, trigger: 'manual', now: new Date(), accounts });
+    // Of one that is left out the check runs already, or ran a moment ago: as a check that the database says is running.
+    const [left, ours] = [
+      accounts.filter((one) => leaveOut?.has(one.customerId)),
+      accounts.filter((one) => !leaveOut?.has(one.customerId)),
+    ];
+    const work = sweep({ runtime, client: zernio.client, kind, trigger: 'manual', now: new Date(), accounts: ours }).then((ran) => [
+      ...ran,
+      ...left.map(({ customerId, platform }) => ({ customerId, platform, sweepId: null, status: 'skipped' as const, counts: null })),
+    ]);
     // The caller may leave (the web app gives up after 4.5 minutes). A stop of the process still waits for the sweep.
-    runtime.waitUntil(work.catch(() => undefined));
+    const after = () => (kind === 'hourly' ? route.afterHourly?.(zernio.client) : undefined);
+    runtime.waitUntil(work.then(after, () => undefined));
     outcomes = await work;
   } catch (error) {
     return failure(500, storedCheckError({ where: `the ${kind} check by hand failed`, error, log }));

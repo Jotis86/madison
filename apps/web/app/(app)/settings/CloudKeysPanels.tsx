@@ -18,7 +18,7 @@ import { SETUP_KEY } from '../setup/use-setup';
 import { CloudKeyRow } from './CloudKeyRow';
 import { CLOUD_KEYS_KEY, useCloudKeys } from './cloud-keys-api';
 import { CloudModelChoice } from './CloudModelChoice';
-import { cloudZernioText, KEY_TEXT, usesZernioKey } from './connection-states';
+import { cloudZernioText, modelKeyState, usesZernioKey } from './connection-states';
 import { Problem } from './Problem';
 import { SettingsPanel } from './SettingsPanel';
 import { useKeysFollowSetup, useZernioAnswer } from './use-zernio-answer';
@@ -30,7 +30,8 @@ const NOT_USED: StateText = { label: 'Not used', variant: 'neutral', help: null 
 
 /** The state of a model key: the one in use, or one that is only there. A provider that nothing runs on needs no key. */
 function modelKeyText({ keys, model }: CloudKeys, name: ModelKeyName): StateText {
-  const text = KEY_TEXT[keys[name].state];
+  const text = modelKeyState(keys[name]);
+  if (keys[name].lastCall) return text;
   if (name === CLOUD_PROVIDER_KEYS[model.provider]) return keys[name].state === 'set' ? IN_USE : text;
   return keys[name].state === 'none' ? { ...text, variant: 'neutral' } : text;
 }

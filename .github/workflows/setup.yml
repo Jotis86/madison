@@ -1,6 +1,7 @@
 # Tests scripts/setup and scripts/install.sh (`curl | sh`), also on a Mac: its bash, its sh, its tar and its commands are older or different there.
 name: setup
 
+# A push starts it, but not the one of an export: those files are tested before, in the private repository.
 on:
   push:
     branches: [main]
@@ -35,6 +36,7 @@ concurrency:
 
 jobs:
   setup:
+    if: ${{ github.event_name != 'push' || github.repository != 'zernio-dev/madison' }}
     strategy:
       fail-fast: false
       matrix:

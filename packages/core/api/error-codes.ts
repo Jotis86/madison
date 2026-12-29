@@ -452,6 +452,10 @@ export const ErrorCodes = {
    *  set of recommendations) reached the network and some items failed. The change
    *  ends as failed; `details` carries the per-item answer. HTTP 409. */
   CHANGE_PARTLY_APPLIED: 'change_partly_applied',
+  /** A confirm of an ad change started a long write that still runs: its result is read later. HTTP 504. */
+  CHANGE_IN_PROGRESS: 'change_in_progress',
+  /** An ad change was not confirmed, because the one before it in the same ad account still runs. Nothing was sent. HTTP 409 or 503. */
+  AD_ACCOUNT_BUSY: 'ad_account_busy',
   /** A valid payment method is required before this purchase/provisioning
    *  action. HTTP 402 (explicit override). */
   PAYMENT_METHOD_REQUIRED: 'payment_method_required',
@@ -931,6 +935,8 @@ export const ErrorCodeType: Record<ErrorCode, ErrorType> = {
   [ErrorCodes.CHANGE_NOT_STAGED]: 'invalid_request_error',
   [ErrorCodes.CHANGE_OUTCOME_UNKNOWN]: 'invalid_request_error',
   [ErrorCodes.CHANGE_PARTLY_APPLIED]: 'invalid_request_error',
+  [ErrorCodes.CHANGE_IN_PROGRESS]: 'api_error',
+  [ErrorCodes.AD_ACCOUNT_BUSY]: 'invalid_request_error',
   [ErrorCodes.TOO_MANY_PAYMENT_METHODS]: 'invalid_request_error',
   [ErrorCodes.LAST_PAYMENT_METHOD_BLOCKED_BILLABLE_USAGE]: 'invalid_request_error',
   [ErrorCodes.LAST_PAYMENT_METHOD_BLOCKED_OPEN_INVOICE]: 'invalid_request_error',

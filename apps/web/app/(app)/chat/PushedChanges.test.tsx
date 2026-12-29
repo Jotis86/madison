@@ -19,6 +19,7 @@ const row = (more: Partial<PushedChange> = {}): PushedChange => ({
   at: '2026-12-22T09:30:00.000Z',
   by: 'mia@example.com',
   outcome: 'pushed',
+  reason: null,
   currency: 'EUR',
   valuesLeftOut: 0,
   change: {
@@ -31,19 +32,19 @@ const row = (more: Partial<PushedChange> = {}): PushedChange => ({
 });
 
 /** What the two routes answer: the staged changes, and the pages of the pushed ones. */
-const server = { staged: [] as unknown[], pages: [[]] as PushedChange[][], failing: false, canDecide: true };
+const server = { staged: [] as unknown[], pages: [[]] as PushedChange[][], open: [] as PushedChange[], failing: false, canDecide: true };
 const answer = async (url: string): Promise<Response> => {
   if (!String(url).includes('/pushed-changes')) return Response.json({ changes: server.staged, canDecide: server.canDecide });
   if (server.failing) return Response.json({ error: 'Madison is busy.' }, { status: 503 });
   const offset = Number(new URL(String(url), 'https://x').searchParams.get('offset'));
   let [index, seen] = [0, 0];
   while (seen < offset) seen += server.pages[index++]!.length;
-  return Response.json({ changes: server.pages[index], more: index < server.pages.length - 1 });
+  return Response.json({ changes: server.pages[index], more: index < server.pages.length - 1, open: server.open });
 };
 const fetchMock = vi.fn(answer);
 
 beforeEach(() => {
-  Object.assign(server, { staged: [], pages: [[]], failing: false, canDecide: true });
+  Object.assign(server, { staged: [], pages: [[]], open: [], failing: false, canDecide: true });
   fetchMock.mockImplementation(answer);
   vi.stubGlobal('fetch', fetchMock);
 });
@@ -99,18 +100,10 @@ describe('the pushed ad changes in the panel', () => {
     expect(list.textContent).not.toContain('Check the ad account');
   });
 
-  it('says of an unclear one that the result is not known, and names one without values by its id', async () => {
-    server.pages = [[row({ id: 'r1', outcome: 'unknown' }), row({ id: 'r2', changeId: 'c2', change: null, by: 'local-owner' })]];
-    server.pages[0]!.push(row({ id: 'r3', changeId: 'c3', change: null, outcome: 'unknown' }));
+  it('names one without values by its id', async () => {
+    server.pages = [[row({ id: 'r2', changeId: 'c2', change: null, by: 'local-owner' })]];
     draw();
-    const list = await pushedList();
-    const [unknown, old, lost] = [...list.children].map((item) => item.textContent);
-    expect(unknown).toContain('Result unknown');
-    expect(unknown).not.toContain('Check the ad account');
-    expect(old).toMatch(/^Ad changeID c2.*you$/);
-    expect(lost).toMatch(/^Ad changeResult unknownCheck the ad accountID c3/);
-    fireEvent.click(within(list).getByRole('button'));
-    expect(list.textContent).toContain('Check the ad account');
+    expect((await pushedList()).textContent).toMatch(/^Ad changeID c2.*you$/);
   });
 
   it('shows the name of a new object once', async () => {
@@ -125,6 +118,16 @@ describe('the pushed ad changes in the panel', () => {
     fireEvent.click(within(list).getByRole('button'));
     expect(list.textContent!.split('Spring launch')).toHaveLength(2);
     expect(list.textContent).toContain('Cold audience');
+  });
+
+  it('keeps the name of a new ad set that is the same as the one of its ad', async () => {
+    const change = { ...row().change!, creates: true, targetId: null, targetName: 'Spring launch' };
+    const diff = ['adSet.name', 'name'].map((field) => ({ field, before: null, after: 'Spring launch', beforeAvailable: false }));
+    server.pages = [[row({ change: { ...change, diff } })]];
+    draw();
+    const list = await pushedList();
+    fireEvent.click(within(list).getByRole('button'));
+    expect(within(list).getByLabelText('Values').textContent).toBe('Ad set, nameSpring launch');
   });
 
   it('reads the list again when a change waits no more, as after a confirm in another tab', async () => {
@@ -175,7 +178,7 @@ describe('the pushed ad changes in the panel', () => {
       sent += 1;
       return new Promise<Response>(() => {});
     });
-    draw();
+    draw({ sessionId: 'runs' });
     fireEvent.click(await screen.findByRole('button', { name: 'Confirm 2 changes' }));
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Confirm 2 changes' }));
     await screen.findByText(/1 of 2/);
@@ -239,6 +242,69 @@ describe('the pushed ad changes in the panel', () => {
   });
 });
 
+describe('the confirmed ad changes that are not on the ad network', () => {
+  const lists = () => screen.findAllByRole('list', { name: 'Confirmed ad changes' });
+  const running = row({ id: 'r1', changeId: 'c1', outcome: 'in_progress' });
+  const failed = row({ id: 'r2', changeId: 'c2', outcome: 'failed', reason: 'It failed. Nothing was created.' });
+  const unknown = row({ id: 'r3', changeId: 'c3', change: null, outcome: 'unknown' });
+
+  it('stand under Pending with their sign and reason, outside of what can be selected, the unknown ones last', async () => {
+    server.staged = [DEMO_AD_CHANGES.budget];
+    server.open = [running, unknown, failed];
+    server.pages = [[row({ id: 'r9', changeId: 'c9' })]];
+    draw();
+    const [first, last] = await lists();
+    expect([...first!.children].map((item) => item.textContent)).toEqual([
+      expect.stringMatching(/In progress/),
+      expect.stringMatching(/Failed.*It failed\. Nothing was created\.Dismiss$/),
+    ]);
+    expect(last!.textContent).toMatch(/^Ad changeResult unknownID c3.*Check the ad account\.Dismiss$/);
+    expect(within(first!.children[0] as HTMLElement).queryByRole('button', { name: /^Dismiss/ })).toBeNull();
+    const staged = screen.getByRole('button', { name: 'Confirm 1 change' });
+    expect(first!.compareDocumentPosition(last!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText('1 of 1 change selected')).toBeTruthy();
+    expect(staged).toBeTruthy();
+    for (const name of ['Ads', 'Pending'])
+      expect(screen.getByRole(name === 'Ads' ? 'tab' : 'button', { name }).getAttribute('title')).toBe('An ad change failed');
+    fireEvent.click(screen.getByRole('button', { name: 'Pushed' }));
+    expect((await pushedList()).children).toHaveLength(1);
+  });
+
+  it('go away by Dismiss, which a member has not', async () => {
+    server.open = [failed];
+    draw();
+    const sent: string[] = [];
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (!String(url).endsWith('/dismiss')) return answer(url);
+      sent.push(`${url} ${String(init?.body)}`);
+      server.open = [];
+      return Response.json({ ok: true });
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Dismiss Search - Brand' }));
+    await waitFor(() => expect(screen.queryByText(/It failed/)).toBeNull());
+    expect(sent).toEqual(['/api/ad-changes/c2/dismiss {"sessionId":"s1"}']);
+    cleanup();
+    Object.assign(server, { open: [failed], canDecide: false });
+    draw();
+    await lists();
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^Dismiss/ })).toBeNull());
+  });
+
+  it('move to Pushed by themselves when Zernio is done', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      server.open = [running];
+      draw();
+      await lists();
+      Object.assign(server, { open: [], pages: [[row()]] });
+      await vi.advanceTimersByTimeAsync(5_100);
+      expect((await pushedList()).textContent).toContain('Search - Brand');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 it('the Knowledge tab lists the published files, the newest first', () => {
   const file = (seq: number, path: string, sha: string | null) => ({
     seq,
@@ -256,19 +322,22 @@ it('the Knowledge tab lists the published files, the newest first', () => {
 
 describe('the bar below the wide layout', () => {
   it('says what was pushed when nothing waits, and opens the panel', async () => {
-    server.pages = [[row(), row({ id: 'r2', outcome: 'unknown' })]];
+    server.pages = [[row()]];
+    server.open = [row({ id: 'r2', outcome: 'unknown' })];
     const onReview = vi.fn();
     bar({ published: 2, onReview });
-    expect(await screen.findByText('1 change pushed, 1 unknown')).toBeTruthy();
+    expect(await screen.findByText('1 change pushed, 1 with an unknown result')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'View' }));
     expect(onReview).toHaveBeenCalled();
   });
-  it('never counts an unknown one as pushed, and names the files when there is no ad change', () => {
-    const unknown = row({ outcome: 'unknown' });
-    expect(pushedWords({ changes: [unknown], more: false, files: 2 })).toBe('1 result unknown');
-    expect(pushedWords({ changes: [row(), unknown], more: true, files: 0 })).toBe('1+ changes pushed, 1 unknown');
-    expect(pushedWords({ changes: [], more: false, files: 2 })).toBe('2 files published');
-    expect(pushedWords({ changes: [], more: false, files: 0 })).toBeNull();
+  it('never counts one as pushed that is not done, and names the files when there is no ad change', () => {
+    const words = (open: PushedChange['outcome'][], changes: PushedChange[] = [], more = false, files = 0) =>
+      pushedWords({ changes, open: open.map((outcome) => row({ outcome })), more, files });
+    expect(words(['unknown'], [], false, 2)).toBe('1 change with an unknown result');
+    expect(words(['in_progress', 'failed', 'in_progress'], [row()], true)).toBe('1 change failed, 2 in progress, 1+ pushed');
+    expect(words([], [row()], true)).toBe('1+ changes pushed');
+    expect(words([], [], false, 2)).toBe('2 files published');
+    expect(words([])).toBeNull();
   });
   it('says that the pushed ones did not load, and opens the panel, which can read them again', async () => {
     fetchMock.mockImplementation(async (url: string) =>

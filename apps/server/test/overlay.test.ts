@@ -710,6 +710,62 @@ test('the live folder follows both roots, with files the agent user can read; th
   }
 })
 
+test("the brain map draws a missing file that the company's own text names, and none that only Madison's own texts name", () => {
+  const { overlay, cleanup } = setup({
+    defaults: {
+      ...DEFAULTS,
+      'CLAUDE.md': '# Default\n\n@knowledge/guidelines.md\n@knowledge/later.md\n',
+      'knowledge/guidelines.md': 'See `knowledge/icp.md`, `knowledge/company.md` and `knowledge/both.md`.\n',
+      'skills/charts/SKILL.md': `${skill('charts', 'Default charts')}Read \`knowledge/facts.md\` and \`knowledge/both.md\`.`,
+      'skills/plans/SKILL.md': `${skill('plans', 'Default plans')}Read @products/bikes.`,
+    },
+    files: {
+      'madison.yaml': 'workspace: {}\n',
+      'knowledge/company.md': 'We sell `knowledge/products/gone.md`. See `knowledge/both.md` and `knowledge/guidelines.md`.\n',
+      // Beside Madison's own file, in the folder of its skill.
+      'skills/charts/notes.md': 'Our colours: `assets/colours.png`.\n',
+    },
+  })
+  try {
+    overlay.refresh()
+    const { edges } = brainReader(overlay.liveDir, overlay)()
+    const missing = edges.filter((edge) => edge.broken).map(({ from, to }) => `${from} > ${to}`)
+    assert.deepEqual(missing.sort(), [
+      '.claude/skills/charts/SKILL.md > assets/colours.png',
+      'knowledge/company.md > knowledge/both.md',
+      'knowledge/company.md > knowledge/products/gone.md',
+    ])
+    // The files that are there stay linked, both ways.
+    for (const [from, to] of [
+      ['CLAUDE.md', 'knowledge/guidelines.md'],
+      ['knowledge/guidelines.md', 'knowledge/company.md'],
+      ['knowledge/company.md', 'knowledge/guidelines.md'],
+    ])
+      assert.ok(
+        edges.some((edge) => edge.from === from && edge.to === to && !edge.broken),
+        `${from} > ${to}`,
+      )
+  } finally {
+    cleanup()
+  }
+})
+
+// both-maps.json holds one brain and its missing files for this map and for the one of a hosted Madison (map.test.ts beside it).
+test("the brain map draws the same missing files as a hosted Madison, for one company with Madison's real files", () => {
+  const brain = join(import.meta.dirname, '../../../packages/core/madison/brain')
+  const read = (path: string) => JSON.parse(readFileSync(join(brain, path), 'utf8'))
+  const { company, missing } = read('store/__tests__/both-maps.json') as { company: Record<string, string>; missing: string[] }
+  const { overlay, cleanup } = setup({ defaults: read('own-files.json'), files: { 'madison.yaml': 'workspace: {}\n', ...company } })
+  try {
+    overlay.refresh()
+    const { edges } = brainReader(overlay.liveDir, overlay)()
+    const drawn = edges.filter((edge) => edge.broken).map(({ from, to }) => `${from.replace('.claude/skills/', 'skills/')} > ${to}`)
+    assert.deepEqual(drawn.sort(), missing)
+  } finally {
+    cleanup()
+  }
+})
+
 test('the live folder shows a new file of the company before its first commit, and none that git ignores or that is closed to others', () => {
   const { company, overlay, cleanup } = setup()
   const shown = () => Object.keys(tree(overlay.liveDir)).filter((path) => !(path in MERGED))

@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { CHAT_TOOLS, UNATTENDED_MARK } from '@madison/chat-tools';
+import { wireChangeOf } from '../../../apps/server/src/ad-changes-v2.ts';
 import type { ZernioSource } from '../../../packages/core/madison/workspace-chat-rpc.ts';
 import type { ChatImagesLike, SandboxHold } from '../src/ports.ts';
 import { RUN_BURST, RUN_PER_SECOND } from '../src/request-rate.ts';
@@ -1353,6 +1354,7 @@ test('no staged ad change is decided in a suspended workspace, nor when its stat
       adChanges: () => ({
         listStaged: async () => (calls.push('list'), { status: 200, body: { changes: [{ id }] } }),
         campaignsOf: async () => null,
+        results: async () => [],
         decide: async () => (calls.push('decide'), { status: 200, body: { ok: true } }),
       }),
     },
@@ -1557,9 +1559,13 @@ test("staged ad changes: the hook keeps them for the run's chat; only that chat 
           return { status: 200, body: { changes: (only ?? []).map((id) => ({ id })) } };
         },
         campaignsOf: async () => null,
-        decide: async (changeId, decision, seen) => {
+        results: async (confirms) => {
+          calls.push(`results ${apiKey} ${confirms.map(({ changeId, jobId }) => `${changeId} ${jobId}`).join(',')}`);
+          return confirms.map(({ changeId }) => ({ changeId, state: 'in_progress' as const }));
+        },
+        decide: async (changeId, decision, seen, before = []) => {
           if (failing) throw new Error('timeout');
-          calls.push(`${decision} ${apiKey} ${changeId} ${seen}`);
+          calls.push(`${decision} ${apiKey} ${changeId} ${seen}${before.map((one) => ` after ${one.changeId}`).join('')}`);
           return { status: 200, body: { ok: true }, ...(decision === 'approve' ? { change: { id: changeId } } : {}) };
         },
       }),
@@ -1596,15 +1602,29 @@ test("staged ad changes: the hook keeps them for the run's chat; only that chat 
   assert.deepEqual(await decide({ decision: 'reject' }), { status: 200, body: { ok: true }, asked: true });
   assert.deepEqual(calls.slice(1), [`approve zr-key ${first} v1`, `reject zr-key ${first} null`]);
 
+  // How confirms stand: only of changes that this chat staged. The app's list of open ones goes with a confirm.
+  assert.deepEqual(
+    await h.workspace.adChangeResults([
+      { chatId: 'chat-1', changeId: first, jobId: 'job_1' },
+      { chatId: 'chat-2', changeId: first },
+      { chatId: 'chat-1', changeId: second },
+      { chatId: 'chat-1', changeId: 'not-an-id' },
+    ]),
+    { results: [{ changeId: first, state: 'in_progress' }] },
+  );
+  await decide({ seen: 'v1', before: [{ changeId: second, adAccountId: '1', at: 1 }] });
+  assert.deepEqual(calls.slice(3), [`results zr-key ${first} job_1`, `approve zr-key ${first} v1 after ${second}`]);
+
   // No Zernio key: a 503 that says so, and no call.
   keys[0] = null;
+  assert.deepEqual(await h.workspace.adChangeResults([{ chatId: 'chat-1', changeId: first }]), { results: [] });
   assert.equal((await h.workspace.adChanges('chat-1')).status, 503);
   assert.deepEqual(await decide({}), {
     status: 503,
     body: { error: 'Zernio is not connected for this workspace. Connect it in Settings.' },
     asked: false,
   });
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 5);
   // Zernio that does not answer: a 502, and a decision counts as asked (it may have reached the ad network).
   keys[0] = 'zr-key';
   failing = true;
@@ -1620,6 +1640,72 @@ test("staged ad changes: the hook keeps them for the run's chat; only that chat 
   await h.workspace.purgeChat('chat-1');
   keys[0] = 'zr-key';
   assert.deepEqual(await h.workspace.adChanges('chat-1'), { status: 200, body: { changes: [] } });
+});
+
+test('a change that is confirmed again after an outage has no wait of before, also after the object slept', async (t) => {
+  const id = 'a'.repeat(24);
+  let isOut = true;
+  let status = 'staged';
+  const change = () => ({
+    id,
+    operation: 'updateAd',
+    status,
+    adAccountId: 'act_1',
+    accountId: 'login',
+    platform: 'tiktok',
+    target: { type: 'ad', id: 'ad1', name: 'Shoes' },
+    creates: false,
+    job: null,
+    result: null,
+    error: null,
+    leftBehind: [],
+    createdAt: '2026-01-01T10:00:00.000Z',
+    input: { params: {}, query: {}, body: { name: 'Boots' } },
+    diff: null,
+  });
+  let reads = 0;
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    reads += 1;
+    if (isOut) throw new TypeError('fetch failed');
+    if (!String(input).endsWith(`/ads/changes/${id}`) && init?.method !== 'POST') return new Response('{}', { status: 404 });
+    if (init?.method === 'POST') status = 'confirmed';
+    return Response.json(change());
+  });
+  const deps = { sql: fakeSql(), zernioAccess: async () => ({ secret: 'zr-key', source: SOURCE }), sameZernio: sameSource };
+  const h = harness({ deps });
+  let finish!: (code: number) => void;
+  h.container.programs = [async () => new Promise<number>((resolve) => (finish = resolve))];
+  await h.send('chat-1', 'Rename the ad');
+  await new Promise((r) => setTimeout(r, 10));
+  const token = runAddresses(h.container.execs.find((e) => e.argv[0] === 'claude')!).zernio.split('/')[4]!;
+  await h.workspace.noteStagedChange(token, id);
+  finish(0);
+  await h.settle();
+
+  const asked = [{ chatId: 'chat-1', changeId: id }];
+  assert.deepEqual(await h.workspace.adChangeResults(asked), { results: [{ changeId: id, state: 'later' }] });
+  const before = reads;
+  assert.deepEqual(await harness({ deps }).workspace.adChangeResults(asked), { results: [{ changeId: id, state: 'later' }] });
+  assert.equal(reads, before, 'the object that slept keeps the wait');
+  // Waits that this version cannot read count as none.
+  const [kept] = deps.sql.exec("SELECT value FROM meta WHERE key = 'ad_change_result_waits'").toArray();
+  deps.sql.exec("UPDATE meta SET value = '{' WHERE key = 'ad_change_result_waits'");
+  assert.deepEqual(await harness({ deps }).workspace.adChangeResults(asked), { results: [{ changeId: id, state: 'later' }] });
+  assert.ok(reads > before);
+  deps.sql.exec("UPDATE meta SET value = ? WHERE key = 'ad_change_result_waits'", kept!.value as string);
+  isOut = false;
+  const { version } = await wireChangeOf(change(), { readIds: async () => null, readBidding: async () => null });
+  const reply = await h.workspace.decideAdChange({
+    chatId: 'chat-1',
+    changeId: id,
+    decision: 'approve',
+    owner: true,
+    seen: version as string,
+  });
+  assert.equal(reply.status, 200, JSON.stringify(reply.body));
+  const woken = harness({ deps });
+  for (const { workspace } of [h, woken])
+    assert.deepEqual(await workspace.adChangeResults(asked), { results: [{ changeId: id, state: 'done' }] });
 });
 
 /** Chats that staged ad changes, and a Zernio that the test drives. `campaigns`: what it answers for a change. */
@@ -1648,6 +1734,7 @@ async function stagedChats(
           asked.push(id);
           return campaigns(id);
         },
+        results: async (confirms) => confirms.map(({ changeId: of }) => ({ changeId: of, state: 'done' as const })),
         // As Zernio answers a discard.
         decide: async (id, decision) => {
           decided.push(`${decision} ${id}`);
@@ -1705,7 +1792,10 @@ test('staged ad changes: one with no workspace on file is confirmed only with th
   const decide = () => h.workspace.decideAdChange({ chatId: 'chat-1', changeId: id, decision: 'approve', owner: true });
   zernio.now = { ...SOURCE, since: new Date(h.clock.now + 1).toISOString() };
   assert.equal((await decide()).status, 409);
+  const results = async () => (await h.workspace.adChangeResults([{ chatId: 'chat-1', changeId: id }])).results.length;
+  assert.equal(await results(), 0, 'another login does not know the change, so it is not asked');
   zernio.now = SOURCE;
+  assert.equal(await results(), 1);
   assert.equal((await decide()).status, 204);
   assert.deepEqual(decided, [`approve ${id}`]);
 });

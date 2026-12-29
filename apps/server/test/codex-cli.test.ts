@@ -137,7 +137,7 @@ for (const model of ['gpt-5.5', 'a-model-that-codex-does-not-know'])
     }
     const offered = (requests[0]!.tools ?? []).map((tool) => tool.name ?? tool.type)
     // The whole list: a tool that a later Codex adds is looked at here first.
-    assert.deepEqual(offered.toSorted(), model === 'gpt-5.5' ? ['apply_patch', 'tool_search'] : ['message_user'])
+    assert.deepEqual(offered.toSorted(), model === 'gpt-5.5' ? ['apply_patch', 'message_user'] : ['message_user'])
     const answers = requests.at(-1)!.input.flatMap(({ output }) => (typeof output === 'string' ? [output] : []))
     for (const answer of answers.slice(0, 3)) assert.match(answer, /unsupported call/)
     // Codex offers its patch tool on the models that it knows. The read-only sandbox refuses each patch.
@@ -150,3 +150,110 @@ for (const model of ['gpt-5.5', 'a-model-that-codex-does-not-know'])
     repository.status()
     assert.ok(repository.started(), 'the filter of this test works')
   })
+
+// Codex's own default (null) and its newer models get a tool only through a second program, if Madison does not say otherwise.
+for (const model of [null, 'gpt-6-sol', 'gpt-5.5', 'gpt-5.2'])
+  test(
+    `the real Codex on ${model ?? 'its own default model'}: the model is given the tools of each server, and a call arrives`,
+    { skip: !BIN },
+    async (t) => {
+      const root = mkdtempSync(join(tmpdir(), 'codex-tools-'))
+      const chat = join(root, 'chat')
+      mkdirSync(chat)
+      const requests: { tools?: unknown[]; input: Record<string, unknown>[] }[] = []
+      const called: string[] = []
+      const api = createServer((req, res) => {
+        let raw = ''
+        req.on('data', (chunk) => (raw += chunk))
+        req.on('end', () => {
+          const server = /^\/mcp\/([\w-]+)/.exec(req.url ?? '')?.[1]
+          if (server) {
+            const message = raw ? JSON.parse(raw) : {}
+            if (message.id === undefined) return void res.writeHead(req.method === 'POST' ? 202 : 405).end()
+            if (message.method === 'tools/call') called.push(`${server} ${message.params.name}`)
+            const result =
+              message.method === 'initialize'
+                ? {
+                    protocolVersion: message.params.protocolVersion,
+                    capabilities: { tools: {} },
+                    serverInfo: { name: server, version: '1' },
+                  }
+                : message.method === 'tools/call'
+                  ? { content: [{ type: 'text', text: 'Two ad accounts.' }] }
+                  : {
+                      tools: [
+                        {
+                          name: `list_${server.replace('-', '_')}`,
+                          description: 'A list',
+                          inputSchema: { type: 'object', properties: {} },
+                        },
+                      ],
+                    }
+            return void res
+              .writeHead(200, { 'content-type': 'application/json' })
+              .end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }))
+          }
+          if (!req.url?.endsWith('/responses')) return void res.writeHead(404).end('{}')
+          requests.push(JSON.parse(raw))
+          const item =
+            requests.length === 1
+              ? { type: 'function_call', id: 'f1', call_id: 'c1', namespace: 'mcp__zernio', name: 'list_zernio', arguments: '{}' }
+              : { type: 'message', role: 'assistant', id: 'm1', content: [{ type: 'output_text', text: 'Done.' }] }
+          const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2 }
+          res.writeHead(200, { 'content-type': 'text/event-stream' })
+          for (const event of [
+            { type: 'response.created', response: { id: 'r1' } },
+            { type: 'response.output_item.done', output_index: 0, item },
+            { type: 'response.completed', response: { id: 'r1', output: [], usage } },
+          ])
+            res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+          res.end()
+        })
+      })
+      await new Promise<void>((resolve) => api.listen(0, '127.0.0.1', resolve))
+      const base = `http://127.0.0.1:${(api.address() as AddressInfo).port}`
+      const servers = {
+        zernio: { type: 'http' as const, url: `${base}/mcp/zernio` },
+        'own-server': { type: 'http' as const, url: `${base}/mcp/own-server` },
+      }
+      const server = new CodexServer({
+        bin: BIN!,
+        home: join(root, 'codex'),
+        model,
+        login: { kind: 'apiKey', baseUrl: `${base}/v1` },
+        apiKey: () => 'sk-test',
+        proxy: {
+          processServers: () => ({ key: 'k'.repeat(64), servers, release: () => {} }),
+          bindThread: () => {},
+          unbindThread: () => {},
+        },
+        servers: () => servers,
+        log: () => {},
+        version: 'test',
+      })
+      t.after(async () => {
+        await server.stop()
+        api.closeAllConnections()
+        api.close()
+      })
+      const proc = codexProcess(server, {
+        scope: { kind: 'chat', sessionId: 'c'.repeat(24) },
+        cwd: chat,
+        model,
+        baseInstructions: 'You are Madison.',
+        resume: null,
+        ask: async () => null,
+        imageDir: join(root, 'images'),
+        log: () => {},
+      })
+      proc.send({ text: 'How are my ads doing?', images: [] })
+      for await (const events of proc) if (events.some((event) => event.type === 'result')) break
+      const given = JSON.stringify([requests[0]!.tools ?? [], requests[0]!.input.filter(({ type }) => type === 'additional_tools')])
+      for (const name of ['list_zernio', 'list_own_server', 'request_user_input'])
+        assert.ok(given.includes(`"name":"${name}"`), `${name} in ${given}`)
+      for (const name of ['exec_command', 'shell_command', 'view_image']) assert.ok(!given.includes(`"name":"${name}"`), name)
+      assert.ok(JSON.stringify(requests[0]!.input).includes('does not work here: never use it'), 'the note about exec')
+      assert.deepEqual(called, ['zernio list_zernio'])
+      assert.ok(JSON.stringify(requests[1]!.input).includes('Two ad accounts.'), 'the answer of the tool reaches the model')
+    },
+  )

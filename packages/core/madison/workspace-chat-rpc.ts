@@ -1,3 +1,5 @@
+import type { LastCallWord, ModelProviderName } from '@madison/errors';
+
 /** Today's agent time of a workspace: what its chats and jobs used of the day's hours, all added up. */
 export type AgentTime = {
   usedSeconds: number;
@@ -5,6 +7,14 @@ export type AgentTime = {
   /** When a new day's time starts: 00:00 UTC, as ISO. */
   resetsAt: string;
 };
+
+/**
+ * The last call with a model key that the provider did not take. `savedAt`: when that key was saved (ms), so that a page never shows it
+ * beside another key. `at`: when the call was made.
+ */
+export type RefusedCall = { savedAt: number; word: LastCallWord; at: number };
+/** By provider; one whose last call was good, or that never had one, is not there. */
+export type RefusedCalls = Partial<Record<ModelProviderName, RefusedCall>>;
 
 /** The last events of a chat, oldest first. */
 export type ChatLastEvents = Array<{ type: string; payload: Record<string, unknown> }>;
@@ -21,7 +31,8 @@ export type ChatLastEvents = Array<{ type: string; payload: Record<string, unkno
 export interface WorkspaceChatRpc {
   sendMessage: (
     workspaceId: string,
-    message: { chatId: string; messageId: string; text: string; images?: Uint8Array[]; userEmail: string },
+    /** `note`: what the app tells the agent with this message. The person does not see it. */
+    message: { chatId: string; messageId: string; text: string; images?: Uint8Array[]; note?: string; userEmail: string },
   ) => Promise<ChatAnswer<{ seq: number }>>;
   /** An image that a person attached to a message (404: not kept). */
   chatImage: (
@@ -63,6 +74,8 @@ export interface WorkspaceChatRpc {
   purgeChat: (workspaceId: string, chatId: string) => Promise<ChatAnswer>;
   /** Today's agent time of the workspace, for Settings. */
   agentTime: (workspaceId: string) => Promise<ChatAnswer<AgentTime>>;
+  /** For Settings: the providers that did not take the last call. */
+  refusedCalls: (workspaceId: string) => Promise<RefusedCalls>;
   /** How much the saved sessions of the workspace's chats take, for the scheduler's daily log line. */
   savedHomes: (workspaceId: string) => Promise<SavedHomes>;
   /** Deletes the saved sessions in the folder of older versions, if the object's switch is on (infra/worker/src/old-homes.ts). */
@@ -76,12 +89,25 @@ export interface WorkspaceChatRpc {
   /**
    * Staff's decision on one of them; only an owner (`owner`, which the app checked) decides, and only a change of this
    * chat. `seen`: the `version` of the change that the owner saw, for an approve. `asked`: Zernio was asked (so the decision may have reached the ad network), whatever came back.
-   * `change`: the change as it was read right before a confirm that was sent.
+   * `change`: the change as it was read right before a confirm that was sent. `changeStatus`: Zernio's status of it after a refusal.
+   * `before`: the confirms that the app has as not ended, with the ad account of each: this one waits for those of its own account.
    */
   decideAdChange: (
     workspaceId: string,
-    decision: { chatId: string; changeId: string; decision: 'approve' | 'reject'; owner: boolean; seen?: string | null },
-  ) => Promise<ZernioReply & { asked: boolean; change?: unknown }>;
+    decision: {
+      chatId: string;
+      changeId: string;
+      decision: 'approve' | 'reject';
+      owner: boolean;
+      seen?: string | null;
+      before?: { changeId: string; jobId?: string | null; adAccountId: string; at: number }[];
+    },
+  ) => Promise<ZernioReply & { asked: boolean; change?: unknown; changeStatus?: string }>;
+  /** How confirms of this workspace stand that had not ended. One that is not asked for now is `later`. Not in an object from before it. */
+  adChangeResults: (
+    workspaceId: string,
+    confirms: { chatId: string; changeId: string; jobId?: string | null }[],
+  ) => Promise<{ results: unknown[] }>;
   /** The set-up's Brain step: whether the chat's turn runs or waits on a card, and the brain files it staged. */
   brainRun: (
     workspaceId: string,

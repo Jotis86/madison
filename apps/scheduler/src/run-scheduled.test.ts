@@ -32,6 +32,23 @@ describe('runScheduled with no ad account', () => {
   });
 });
 
+describe('runScheduled with ad accounts to leave out', () => {
+  it('checks every other one', async () => {
+    const { runScheduled, enabledAccounts } = await import('./run-scheduled');
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), flush: async () => undefined };
+    const withDb = vi.fn(() => Promise.reject(new Error('made up')));
+    const runtime = { env: { MADISON_SHADOW: 'on' }, createLogger: () => logger, withDb, waitUntil: vi.fn() };
+    const [one, ...others] = enabledAccounts().map(({ customerId }) => customerId);
+    const checked = async (leaveOut?: ReadonlySet<string>) => {
+      logger.error.mockClear();
+      await runScheduled({ runtime: runtime as never, client: {} as never, job: 'daily', now: new Date('2026-12-15T10:00:00Z'), leaveOut });
+      return logger.error.mock.calls.map(([, context]) => context.customerId);
+    };
+    expect(await checked()).toEqual([one, ...others]);
+    expect(await checked(new Set([one!]))).toEqual(others);
+  });
+});
+
 /** The classifier's key reaches the sweep. */
 describe('sweep and the classifier key', () => {
   async function keyOfSweep(env: Record<string, string>) {

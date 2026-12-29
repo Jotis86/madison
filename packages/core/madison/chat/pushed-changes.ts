@@ -1,26 +1,21 @@
-import { and, desc, eq, sql } from 'drizzle-orm';
-import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
-
 import { isCredentialName } from '@madison/errors/redact';
 
 import { redactLogFields } from '../../api/redact-log-fields';
-import { madisonAuthUsers } from '../../db/schema/madison-auth';
-import { madisonAudit } from '../../db/schema/madison-tenancy';
 import type { AuditDetail } from '../audit-log';
-import { type MadisonStagedAdChange, parseConfirmedAdChange } from '../services/agent-client';
+import type { MadisonStagedAdChange } from '../services/agent-client';
 
 /**
- * The ad changes of a chat that a person confirmed, from the rows `ad_change.decided` of the audit log. A row says what came of the confirm
- * (`outcome`), and names the change and its old and new values as the server read them right before the confirm. It has no word of the chat.
+ * What a row `ad_change.decided` of the audit log keeps of a confirm: what came of it (`outcome`), and the change with its old and new values as
+ * the server read them right before. It has no word of the chat. The lists come from these rows (chat/confirmed-changes.ts).
  */
 
 /**
- * What came of a confirm. `unknown`: Zernio still writes it, gave no clear answer, or wrote a part of it, so the ad account has the
- * result. `failed`: nothing of it is there.
+ * What came of a confirm by its own answer. `in_progress`: the job of a long write runs, and its end is read later. `unknown`: Zernio gave no
+ * clear answer, or wrote a part of it. `failed`: it was refused, or its job failed; the reason says what is there.
  */
-type ConfirmOutcome = 'pushed' | 'unknown' | 'failed';
+type ConfirmOutcome = 'pushed' | 'in_progress' | 'unknown' | 'failed';
 
-const fieldsOf = (value: unknown) => (typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {});
+export const fieldsOf = (value: unknown) => (typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {});
 
 /** The ids that a failed create names in its details: the objects it made, unless `removed`. */
 const MADE_IDS = ['campaignId', 'adGroupId', 'assetGroupId', 'adId', 'budgetResourceName'];
@@ -47,15 +42,59 @@ export function confirmOutcomeOf({
 }): ConfirmOutcome {
   if (status >= 200 && status < 300) return 'pushed';
   const { code, details, error } = fieldsOf(body);
-  // Zernio lost track of the write, or some items of its list are written: the status is that of a refusal.
-  if (code === 'change_outcome_unknown' || code === 'change_partly_applied' || status === 408) return 'unknown';
+  // Zernio lost track of the write: the status is that of a refusal.
+  if (code === 'change_outcome_unknown' || status === 408) return 'unknown';
+  // Some items of its list are written, and the words name the others.
+  if (code === 'change_partly_applied') return 'failed';
+  const hasJob = fieldsOf(details).jobId !== undefined;
+  // An older agent service names the job without the code.
+  if (code === 'change_in_progress' || (status === 504 && hasJob)) return 'in_progress';
+  // The job of a long write ended with an error. The words say what it left.
+  if (status === 502 && hasJob) return 'failed';
   if (leftAPart({ details, creates: change?.creates ?? false })) return 'unknown';
   if (status < 500 || code === 'platform_api_error') return 'failed';
-  // The job of a long write ended with an error.
-  if (status === 502 && fieldsOf(details).jobId !== undefined) return 'failed';
   // Refused before the confirm: another one runs, or the values of now could not be read. A page of a proxy has no such words.
   if (status === 503 && change === null && error) return 'failed';
   return 'unknown';
+}
+
+/**
+ * Whether a refused confirm needs one more look: nobody read Zernio's status of the change after it, so it can be staged as before, or have ended.
+ * It stands as `unknown` until the next look. The words of a job and of a list that is partly written say it themselves.
+ */
+export const isUnsettled = ({
+  status,
+  body,
+  change,
+  changeStatus,
+}: {
+  status: number;
+  body: unknown;
+  change: object | null;
+  changeStatus: string | null;
+}) => change !== null && changeStatus === null && fieldsOf(body).code !== 'change_partly_applied' && !(status === 502 && jobIdOf(body));
+
+/** Zernio's status of a change that a refused confirm left as it was: it still waits for a person, or another confirm has it. */
+const NOT_TAKEN: readonly unknown[] = ['staged', 'pending_approval', 'confirming', 'confirmed'];
+
+/**
+ * Whether the list of the chat shows this failure: the confirm was sent, and the change ended with it. A change that is still staged stands in
+ * the list by itself. One with no known status is `isUnsettled`.
+ */
+export const endedAsFailed = ({
+  body,
+  change,
+  changeStatus,
+}: {
+  body: unknown;
+  change: object | null;
+  changeStatus: string | null;
+}): boolean => change !== null && (fieldsOf(body).code === 'change_partly_applied' || !NOT_TAKEN.includes(changeStatus));
+
+/** The job that a confirm started, from its answer. */
+export function jobIdOf(body: unknown): string | null {
+  const { jobId } = fieldsOf(fieldsOf(body).details);
+  return typeof jobId === 'string' ? jobId : null;
 }
 
 /**
@@ -80,6 +119,7 @@ function plainValue(value: unknown): unknown {
   return Object.fromEntries(Object.entries(value).map(([key, inner]) => [plainText(key, MAX_NAME), plainValue(inner)]));
 }
 
+export const reasonText = (text: string): string => plainText(text, 1_000);
 const nameOrNull = (text: string | null): string | null => (text === null ? null : plainText(text, MAX_NAME));
 
 /**
@@ -92,9 +132,16 @@ function masked(name: string, value: unknown): unknown {
   return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, masked(key, inner)]));
 }
 
+/** The name of the object that a change is about. A new one has it only in its own values, as its request gives it. */
+export function nameOfTarget({ targetName, creates, diff }: Pick<MadisonStagedAdChange, 'targetName' | 'creates' | 'diff'>): string | null {
+  if (targetName !== null || !creates) return targetName;
+  const named = masked('name', diff.find(({ field }) => field === 'name')?.after);
+  return typeof named === 'string' && named.trim() ? named.trim() : null;
+}
+
 /** The name, the ids and the values of a change for its row, with credentials masked. `valuesLeftOut`: how many did not fit. */
 export function confirmedChangeDetail(change: MadisonStagedAdChange): AuditDetail {
-  const { type, platform, adAccountId, targetId, targetName, creates, createdAt, request } = change;
+  const { type, platform, adAccountId, targetId, creates, createdAt, request } = change;
   const diff: unknown[] = [];
   let size = 0;
   for (const entry of change.diff.slice(0, MAX_VALUES)) {
@@ -125,7 +172,7 @@ export function confirmedChangeDetail(change: MadisonStagedAdChange): AuditDetai
       platform: plainText(platform, MAX_NAME),
       adAccountId: plainText(adAccountId, MAX_NAME),
       targetId: nameOrNull(targetId),
-      targetName: nameOrNull(targetName),
+      targetName: nameOrNull(nameOfTarget(change)),
       creates,
       createdAt: plainText(createdAt, MAX_NAME),
       ...(request
@@ -141,85 +188,4 @@ export function confirmedChangeDetail(change: MadisonStagedAdChange): AuditDetai
       valuesLeftOut: change.diff.length - diff.length,
     },
   };
-}
-
-export interface PushedChangeRow {
-  id: string;
-  changeId: string;
-  at: Date;
-  /** The address of the person, or the internal id of the owner of an install (`whoIs`); null when the account is gone. */
-  by: string | null;
-  outcome: 'pushed' | 'unknown';
-  /** Null on a row from before the values were kept. */
-  change: MadisonStagedAdChange | null;
-  valuesLeftOut: number;
-}
-
-/**
- * The confirmed changes of one chat, newest first, with one more than `limit` when there are more. A change is there once: its success, when
- * it has one. A row from before the outcome was kept has only the status, and a 502 of then can be a failure or no answer.
- */
-export async function listPushedChanges(
-  db: Pick<NodePgDatabase, 'select' | 'selectDistinctOn'>,
-  { workspaceId, sessionId, limit, offset }: { workspaceId: string; sessionId: string; limit: number; offset: number },
-): Promise<PushedChangeRow[]> {
-  const { detail } = madisonAudit;
-  // The rows of the other actions have other details, and Postgres may read this before the action.
-  const status = sql`case when ${detail} ->> 'status' ~ '^[0-9]{3}$' then (${detail} ->> 'status')::int else 0 end`;
-  // The status says it only for a row with no outcome: a discard, or one from before.
-  const outcome = sql<string>`coalesce(${detail} ->> 'outcome', case when (${status}) between 200 and 299 then 'pushed'
-    when (${status}) in (500, 502, 504) then 'unknown' else 'failed' end)`;
-  const isDone = sql`(${outcome}) = 'pushed'`;
-  const changeId = sql<string>`${detail} ->> 'changeId'`;
-  // A decision that Zernio took says more than one with no clear answer: a discard that worked shows that the change was not confirmed.
-  const decided = db
-    .selectDistinctOn([changeId], {
-      id: madisonAudit.id,
-      changeId: changeId.as('change_id'),
-      decision: sql<string>`${detail} ->> 'decision'`.as('decision'),
-      outcome: outcome.as('outcome'),
-      change: sql<unknown>`${detail} -> 'change'`.as('change'),
-      actorUserId: madisonAudit.actorUserId,
-      createdAt: madisonAudit.createdAt,
-    })
-    .from(madisonAudit)
-    .where(
-      and(
-        eq(madisonAudit.workspaceId, workspaceId),
-        eq(madisonAudit.action, 'ad_change.decided'),
-        sql`${detail} ->> 'chatId' = ${sessionId}`,
-        sql`${outcome} <> 'failed'`,
-        // A discard with no clear answer says nothing about a confirm before it.
-        sql`(${detail} ->> 'decision' = 'approve' or ${isDone})`,
-      ),
-    )
-    .orderBy(changeId, desc(isDone), desc(madisonAudit.createdAt), desc(madisonAudit.id))
-    .as('decided');
-  const rows = await db
-    .select({
-      id: decided.id,
-      changeId: decided.changeId,
-      outcome: decided.outcome,
-      change: decided.change,
-      at: decided.createdAt,
-      by: madisonAuthUsers.email,
-    })
-    .from(decided)
-    .leftJoin(madisonAuthUsers, eq(madisonAuthUsers.id, decided.actorUserId))
-    .where(eq(decided.decision, 'approve'))
-    .orderBy(desc(decided.createdAt), desc(decided.id))
-    .limit(limit + 1)
-    .offset(offset);
-  return rows.map(({ id, changeId: ofChange, outcome: result, change, at, by }) => {
-    const { valuesLeftOut } = fieldsOf(change);
-    return {
-      id,
-      changeId: ofChange,
-      at,
-      by,
-      outcome: result === 'pushed' ? 'pushed' : 'unknown',
-      change: change ? parseConfirmedAdChange({ ...fieldsOf(change), id: ofChange }) : null,
-      valuesLeftOut: typeof valuesLeftOut === 'number' ? valuesLeftOut : 0,
-    };
-  });
 }

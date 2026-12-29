@@ -22,7 +22,8 @@ export type UnreadableKey = 'no MADISON_SECRET_KEY' | 'MADISON_SECRET_KEY is not
  * The key `name` of the workspace `workspaceId`. `db` is that workspace's database (`withWorkspace(workspaceId, ...)`, the
  * app's login), so row-level security holds the read to it. `settings` holds MADISON_SECRET_KEY (and the older keys of a
  * rotation). Null when there is none, and when it does not open (another MADISON_SECRET_KEY, another workspace's row, a
- * changed text): never an error that could carry the key. `unreadable` hears why a key that should open gave null.
+ * changed text): never an error that could carry the key. `unreadable` hears why a key that should open gave null. `savedAt` hears when the
+ * key that is given was saved (ms): the same moment tells a page that it is still the same key.
  */
 export async function readWorkspaceKey(
   db: MadisonDb,
@@ -30,6 +31,7 @@ export async function readWorkspaceKey(
   name: WorkspaceKeyName,
   settings: Settings,
   unreadable: (why: UnreadableKey) => void = () => {},
+  savedAt: (at: number) => void = () => {},
 ): Promise<string | null> {
   if (!(WORKSPACE_KEY_NAMES as readonly string[]).includes(name)) throw new Error('not a workspace key name');
   let keys: SealKeys | null;
@@ -47,7 +49,9 @@ export async function readWorkspaceKey(
   const row = await findSecret(db, { workspaceId, name });
   if (!row) return null;
   try {
-    return unseal(row.sealed, { keys, purpose: `${workspaceId}/${name}` });
+    const key = unseal(row.sealed, { keys, purpose: `${workspaceId}/${name}` });
+    savedAt(row.savedAt.getTime());
+    return key;
   } catch (error) {
     if (!(error instanceof SealError)) throw error;
     unreadable('the row does not open');

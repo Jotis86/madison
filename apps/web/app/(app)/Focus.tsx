@@ -8,7 +8,8 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useViewerTimeZone } from '@/hooks/use-viewer-time-zone';
-import { MessageLogo, messageAction, useAccountMessages } from './account-messages';
+import type { MadisonPlatform } from '@madison/core/madison/config';
+import { MessageLogo, messageAction, useAccountMessages, useEndedLogins } from './account-messages';
 import { focusRows, severityRows } from './focus-rows';
 import { FocusList } from './FocusList';
 import { ErrorBanner, usePagedList } from './paged-list';
@@ -16,7 +17,7 @@ import { usePlatform, useWatchedAccounts } from './platform';
 import { ProblemDrawer } from './ProblemDrawer';
 import { SeverityLegend } from './SeverityLegend';
 import { severityTiers, sumCounts, type Severity } from './severities';
-import { emptyOf, notCheckedText, useUnwatched } from './unwatched';
+import { emptyOf, isChecking, judgedText, lateText, notChecked, notCheckedText, useUnwatched, waitsText } from './unwatched';
 import { useOpenProblems } from './use-open-problems';
 import { useOpenedProblem } from './use-opened-problem';
 
@@ -65,6 +66,7 @@ function headline({
   unwatched,
   told,
   stopped,
+  ended,
   timeZone,
 }: {
   data: FeedResponse;
@@ -76,6 +78,8 @@ function headline({
   told: boolean;
   /** One of them says that the checks of each ad account in view are stopped. */
   stopped: boolean;
+  /** The ad accounts whose login ended: the bar over the page says why no check of them ends well. */
+  ended: readonly MadisonPlatform[];
   timeZone: string;
 }): { title: string | null; text: string | null; run?: boolean } {
   const total = sumCounts(live);
@@ -84,21 +88,28 @@ function headline({
   const isOff = data.accounts.length > 0 && data.accounts.every((account) => account.firstCheck === 'off');
   const nextAt = isOff ? null : kinds.hourly.nextAt;
   const off = accounts === 1 ? 'This ad account is switched off in Madison.' : 'These ad accounts are switched off in Madison.';
-  const next = nextAt ? `The next check is at ${formatClock({ iso: nextAt, timeZone })}.` : null;
+  const now = new Date(data.generatedAt);
+  // A check that is late is no promise of a next one.
+  const late = lateText({ accounts: data.accounts, now, timeZone });
+  const next = late ?? (nextAt ? `The next check is at ${formatClock({ iso: nextAt, timeZone })}.` : null);
+  const again = late ?? (nextAt ? `Madison tries again at ${formatClock({ iso: nextAt, timeZone })}.` : null);
   if (total > 0) {
     return {
       title: `You have ${total} open ${total === 1 ? 'problem' : 'problems'}`,
       // With a critical one, the middle of the ring says what to fix now.
-      text: urgent > 0 ? next : 'No critical one needs a fix right now.',
+      text: urgent > 0 ? next : (late ?? 'No critical one needs a fix right now.'),
     };
   }
   if (stopped) return { title: null, text: null };
   if (accounts === 0) return { title: 'No ad account yet', text: 'Madison starts its checks when an ad account is connected.' };
   if (firstCheck === 'running') return { title: hadResults ? 'The check is running' : 'Your first check is running', text: null };
+  const unread = notChecked(data.accounts);
+  const saysEnded = unread.length > 0 && unread.every(({ platform }) => ended.includes(platform));
   if (firstCheck === 'failed') {
+    if (saysEnded) return { title: null, text: null };
     return {
       title: hadResults ? 'The last check did not finish' : 'Your first check did not finish',
-      text: isOff ? off : nextAt ? `Madison tries again at ${formatClock({ iso: nextAt, timeZone })}.` : 'Run a check to try again.',
+      text: isOff ? off : (again ?? 'Run a check to try again.'),
       run: !isOff && nextAt === null,
     };
   }
@@ -113,15 +124,14 @@ function headline({
   const { checked, only, soFar, waits } = emptyOf(data);
   // The last round looked at no alert, so nothing says that there is no problem.
   if (!checked && !only) {
-    if (told) return { title: null, text: null };
-    return {
-      title: 'The last check did not finish',
-      text: nextAt ? `Madison tries again at ${formatClock({ iso: nextAt, timeZone })}.` : null,
-    };
+    if (told || saysEnded) return { title: null, text: null };
+    if (unread.some(isChecking)) return { title: 'The check is running', text: null };
+    return { title: 'The last check did not finish', text: late ?? judgedText({ accounts: unread, now, timeZone }) ?? again };
   }
   const title = `No open problems${only ? ` on ${only}` : ''}${soFar ? ' so far' : ''}`;
-  if (only) return { title, text: notCheckedText({ accounts: data.accounts, next }) };
-  return { title, text: waits ? 'Not every check has run yet.' : (next ?? (soFar ? null : 'Your ads look fine.')) };
+  if (only) return { title, text: notCheckedText({ accounts: data.accounts, ended, next, now, timeZone }) ?? late };
+  if (waits) return { title, text: late ?? waitsText({ waits, next, now, timeZone }) };
+  return { title, text: next ?? (soFar ? null : 'Your ads look fine.') };
 }
 
 /** The top of Monitoring: what is wrong, how serious it is, and what to do first. */
@@ -156,6 +166,7 @@ export function Focus({
   const platform = usePlatform();
   const { firstCheck } = data.status;
   const unwatched = useUnwatched(data.status, { cloud });
+  const ended = useEndedLogins();
   const messages = useAccountMessages(data).filter(({ message }) => message.kind !== 'missing-days');
   const problems = useOpenProblems();
   const reports = usePagedList<StreamPage>({ list: 'stream', filters: LAST_REPORTS, limit: REPORTS_READ });
@@ -177,7 +188,22 @@ export function Focus({
   // Before a check has looked at any of these ads, 0 is no answer: the headline says it alone. A problem of an earlier time still counts.
   const counted = accounts > 0 && (empty.checked || empty.only !== null || sumCounts(live ?? []) > 0);
   const stopped = messages.length > 0 && data.accounts.every(({ message }) => message?.kind === 'stopped');
-  const said = live && rows ? headline({ data, live, urgent, accounts, unwatched, told: messages.length > 0, stopped, timeZone }) : null;
+  const said =
+    live && rows
+      ? headline({
+          data,
+          live,
+          urgent,
+          accounts,
+          unwatched,
+          told: messages.some(({ message }) => message.kind !== 'no-review'),
+          stopped,
+          ended,
+          timeZone,
+        })
+      : null;
+  // Under the bar of a login that ended there can be nothing more to say: then the list has the whole width.
+  const hasCard = Boolean(said && (said.title || said.text || messages.length > 0 || counted || unwatched?.state === 'missing'));
   const h1 = 'text-2xl font-medium leading-tight tracking-tight text-foreground xl:text-lg xl:leading-6';
   const rowsOf = (severity: Severity) => severityRows({ problems: problems.data?.items ?? [], severity });
   // Only the most serious problems are loaded here: a severity can have more than its rows.
@@ -200,19 +226,19 @@ export function Focus({
         {tabs}
         {controls}
       </div>
-      <div className={said || reading ? FOCUS_GRID : undefined}>
-        {said && live ? (
+      <div className={hasCard || (reading && !said) ? FOCUS_GRID : undefined}>
+        {hasCard && said && live ? (
           <Card className="rounded-lg look-v2:border-border">
             <section aria-label="Overview" className={OVERVIEW}>
               <div className={`space-y-1 ${HEADLINE}`}>
                 {messages.map((shown, index) => {
-                  const { platform: of, title, text } = shown;
+                  const { platform: of, title, text, isOfAll } = shown;
                   // Without a headline of its own, the page's title is the first message.
                   const Title = said.title || index > 0 ? 'p' : 'h1';
                   return (
                     <div key={of} className={said.title || index < messages.length - 1 ? 'space-y-1 pb-3' : 'space-y-1'}>
                       <Title className={said.title ? 'text-sm font-medium text-foreground' : h1}>
-                        {accounts > 1 ? (
+                        {accounts > 1 && !isOfAll ? (
                           <span className="mr-1.5 inline-flex align-middle">
                             <MessageLogo platform={of} />
                           </span>
@@ -250,7 +276,7 @@ export function Focus({
               ) : null}
             </section>
           </Card>
-        ) : reading ? (
+        ) : reading && !said ? (
           <OverviewSkeleton />
         ) : null}
         {rows || reading ? (

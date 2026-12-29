@@ -562,6 +562,167 @@ test('Undo takes an import back with one more commit; Replace comes back whole',
     await assert.rejects(transfer.undoImport(undone.commit), refusedWith(/not an import/))
   }))
 
+/** The files of the products as Madison ships them, in the folder and in git. */
+const SHIPPED = join(import.meta.dirname, '../../../examples/company/knowledge/products')
+const EXAMPLE = 'knowledge/products/example-product.md'
+const INDEX = 'knowledge/products/INDEX.md'
+const shipped = (name: string) => readFileSync(join(SHIPPED, name), 'utf8')
+function withProducts(dir: string, files: Record<string, string> = {}) {
+  mkdirSync(join(dir, 'knowledge/products'), { recursive: true })
+  const all = { [EXAMPLE]: shipped('example-product.md'), [INDEX]: shipped('INDEX.md'), ...files }
+  for (const [path, text] of Object.entries(all)) writeFileSync(join(dir, path), text)
+  git(dir, 'add', '.')
+  git(dir, 'commit', '-q', '-m', 'Products')
+}
+
+test('Merge of a zip with a product takes the unchanged example away with its row, in the same commit; Undo brings both back', () =>
+  inCompany(async (dir) => {
+    withProducts(dir)
+    const transfer = transferOf(dir)
+    const zip = await zipOf({ 'knowledge/products/bike.md': '# Bike\n' })
+    const plan = await transfer.preview(zip)
+    assert.deepEqual([plan.added, plan.changed], [['knowledge/products/bike.md'], []])
+    assert.deepEqual([plan.example?.removed, plan.example?.changed], [[EXAMPLE], [INDEX]])
+    const head = git(dir, 'rev-parse', 'HEAD')
+    const result = await transfer.apply(zip, 'merge', plan.example!.token)
+    assert.deepEqual([result.added, result.changed, result.removed], [1, 1, 1])
+    assert.equal(existsSync(join(dir, EXAMPLE)), false)
+    const left = readFileSync(join(dir, INDEX), 'utf8')
+    assert.equal(left.includes('example-product'), false)
+    assert.equal(
+      left,
+      shipped('INDEX.md')
+        .split('\n')
+        .filter((line) => !line.includes('example-product.md'))
+        .join('\n'),
+    )
+    assert.equal(git(dir, 'rev-parse', 'HEAD^'), head)
+    assert.deepEqual(git(dir, 'diff', '--name-only', head, 'HEAD').split('\n'), [INDEX, 'knowledge/products/bike.md', EXAMPLE])
+    assert.equal(git(dir, 'status', '--porcelain', '--untracked-files=no'), '')
+    await transfer.undoImport(result.commit!)
+    assert.equal(git(dir, 'diff', '--name-only', head, 'HEAD'), '')
+    assert.equal(readFileSync(join(dir, EXAMPLE), 'utf8'), shipped('example-product.md'))
+  }))
+
+test('a Merge with the token of the plan, as an older page and the command line send it, leaves the example', () =>
+  inCompany(async (dir) => {
+    withProducts(dir)
+    const { result } = await imported(transferOf(dir), await zipOf({ 'knowledge/products/bike.md': '# Bike\n' }), 'merge')
+    assert.deepEqual([result.added, result.changed, result.removed], [1, 0, 0])
+    assert.equal(readFileSync(join(dir, EXAMPLE), 'utf8'), shipped('example-product.md'))
+    assert.equal(readFileSync(join(dir, INDEX), 'utf8'), shipped('INDEX.md'))
+  }))
+
+test('the example stays when it is not only a template any more, or when the zip has no other product', () =>
+  inCompany(async (dir) => {
+    withProducts(dir)
+    const transfer = transferOf(dir)
+    const product = { 'knowledge/products/bike.md': '# Bike\n' }
+    const exampleOf = async (files: Record<string, string | Buffer>) => (await transfer.preview(await zipOf(files))).example
+    for (const [name, files] of [
+      ['no product', { 'knowledge/new.md': 'new\n' }],
+      ['only the index of the products', { [INDEX]: '# Products\n' }],
+      ['a file in a folder of the products', { 'knowledge/products/old/bike.md': '# Bike\n' }],
+      ['the zip has the example', { ...product, [EXAMPLE]: shipped('example-product.md') }],
+      ['the index of the zip names it', { ...product, [INDEX]: shipped('INDEX.md') }],
+      [
+        'the index of the zip is not UTF-8, so nobody knows what it names',
+        { ...product, [INDEX]: Buffer.from('# Productos de Espa\xf1a\n', 'latin1') },
+      ],
+    ] as const)
+      assert.equal(await exampleOf(files), undefined, name)
+    // The index of the zip takes the place of the one here, so there is no row to take out.
+    assert.deepEqual((await exampleOf({ ...product, [INDEX]: '# Products\n' }))?.changed, [])
+    // A row that a person wrote stays, and the example goes.
+    withProducts(dir, { [INDEX]: shipped('INDEX.md').replace('A template.', 'Our template.') })
+    assert.deepEqual([(await exampleOf(product))?.removed, (await exampleOf(product))?.changed], [[EXAMPLE], []])
+    // One character of a person is enough.
+    withProducts(dir, { [EXAMPLE]: `${shipped('example-product.md')}\n` })
+    assert.equal(await exampleOf(product), undefined)
+    // The product is there already, and nothing of the zip is new.
+    withProducts(dir, product)
+    assert.equal(await exampleOf(product), undefined)
+  }))
+
+test('an example that a person changes after the look stays, and so do two imports at the same time', () =>
+  inCompany(async (dir) => {
+    withProducts(dir)
+    const transfer = transferOf(dir)
+    const zip = await zipOf({ 'knowledge/products/bike.md': '# Bike\n' })
+    const plan = await transfer.preview(zip)
+    withProducts(dir, { [EXAMPLE]: '# Our first product\n' })
+    await assert.rejects(transfer.apply(zip, 'merge', plan.example!.token), refusedWith(/changed since you looked/))
+    // Not in git yet: the import does not start.
+    withProducts(dir)
+    const again = await transfer.preview(zip)
+    writeFileSync(join(dir, EXAMPLE), '# Our first product\n')
+    await assert.rejects(transfer.apply(zip, 'merge', again.example!.token), TransferError)
+    assert.equal(readFileSync(join(dir, EXAMPLE), 'utf8'), '# Our first product\n')
+    assert.equal(existsSync(join(dir, 'knowledge/products/bike.md')), false)
+    // Of two imports of one look, the second is refused.
+    git(dir, 'checkout', '-q', '--', EXAMPLE)
+    const token = (await transfer.preview(zip)).example!.token
+    const both = await Promise.allSettled([transfer.apply(zip, 'merge', token), transfer.apply(zip, 'merge', token)])
+    assert.deepEqual(both.map(({ status }) => status).sort(), ['fulfilled', 'rejected'])
+  }))
+
+test('Replace has its own list of what it removes, and takes no token of a Merge', () =>
+  inCompany(async (dir) => {
+    withProducts(dir)
+    const transfer = transferOf(dir)
+    const zip = await zipOf({ 'knowledge/products/bike.md': '# Bike\n' })
+    const { example } = await transfer.preview(zip)
+    await assert.rejects(transfer.apply(zip, 'replace', example!.token), refusedWith(/changed since you looked/))
+    assert.equal(readFileSync(join(dir, 'CLAUDE.md'), 'utf8'), '# Dani\n')
+  }))
+
+test('an example that a person saves while the import runs is put back with their text, and nothing of the import stays', () =>
+  inCompany(async (dir) => {
+    withProducts(dir)
+    for (const text of ['# Our first product\n', `${shipped('example-product.md')}\n`]) {
+      const exec: GitExec = async (cwd, args) => {
+        // The step just before the files move, after the last look at them.
+        if (args.includes('--absolute-git-dir')) writeFileSync(join(dir, EXAMPLE), text)
+        return realGit(cwd, args)
+      }
+      const transfer = transferOf(dir, { exec })
+      const head = git(dir, 'rev-parse', 'HEAD')
+      const zip = await zipOf({ 'CLAUDE.md': '# New\n', 'knowledge/products/bike.md': '# Bike\n' })
+      const plan = await transfer.preview(zip)
+      await assert.rejects(
+        transfer.apply(zip, 'merge', plan.example!.token),
+        (err) => refusedWith(/changed since you looked/)(err) && (err as TransferError).state,
+      )
+      assert.equal(readFileSync(join(dir, EXAMPLE), 'utf8'), text)
+      assert.equal(readFileSync(join(dir, INDEX), 'utf8'), shipped('INDEX.md'))
+      assert.equal(readFileSync(join(dir, 'CLAUDE.md'), 'utf8'), '# Dani\n')
+      assert.equal(existsSync(join(dir, 'knowledge/products/bike.md')), false)
+      assert.equal(git(dir, 'rev-parse', 'HEAD'), head)
+      assert.deepEqual(
+        readdirSync(join(dir, '.git')).filter((name) => name.startsWith('madison-import-')),
+        [],
+      )
+      git(dir, 'checkout', '-q', '--', EXAMPLE)
+    }
+  }))
+
+test('a Merge that git does not take puts the example and its row back', () =>
+  inCompany(async (dir) => {
+    withProducts(dir)
+    const exec: GitExec = async (cwd, args) => {
+      if (args.includes('commit')) throw new Error('no commit now')
+      return realGit(cwd, args)
+    }
+    const zip = await zipOf({ 'knowledge/products/bike.md': '# Bike\n' })
+    const transfer = transferOf(dir, { exec })
+    const plan = await transfer.preview(zip)
+    await assert.rejects(transfer.apply(zip, 'merge', plan.example!.token))
+    assert.equal(readFileSync(join(dir, EXAMPLE), 'utf8'), shipped('example-product.md'))
+    assert.equal(readFileSync(join(dir, INDEX), 'utf8'), shipped('INDEX.md'))
+    assert.equal(existsSync(join(dir, 'knowledge/products/bike.md')), false)
+    assert.equal(git(dir, 'status', '--porcelain', '--untracked-files=no'), '')
+  }))
+
 test('an Undo that git does not take leaves the brain as the import left it', () =>
   inCompany(
     async (dir) => {

@@ -26,14 +26,17 @@ function show(
     dailyRunning = false,
     firstCheck = 'done',
     dailyJob = null,
+    hourlyJob = null,
     failedSources = [],
     nextAt = NEXT,
     platform,
     message,
     stopped = false,
+    ended = false,
     onForce = () => {},
   }: {
     stopped?: boolean;
+    ended?: boolean;
     onForce?: (kind: SweepKind) => void;
     message?: { message: AccountMessage; title: string; text: string | null; isBack?: boolean };
     platform?: 'google' | 'meta';
@@ -41,6 +44,7 @@ function show(
     dailyRunning?: boolean;
     firstCheck?: FeedResponse['status']['firstCheck'];
     dailyJob?: SweepReviewJob | null;
+    hourlyJob?: SweepReviewJob | null;
     failedSources?: FeedResponse['status']['failedSources'];
     nextAt?: string | null;
   } = {},
@@ -54,7 +58,7 @@ function show(
     firstCheck,
     hadResults: firstCheck === 'done',
     unwatched: null,
-    kinds: { hourly: kind, daily: { ...kind, running: dailyRunning, lastJob: dailyJob }, weekly: kind },
+    kinds: { hourly: { ...kind, lastJob: hourlyJob }, daily: { ...kind, running: dailyRunning, lastJob: dailyJob }, weekly: kind },
     jobs,
   };
   render(
@@ -65,6 +69,7 @@ function show(
       generatedAt="2026-10-13T18:20:00.000Z"
       forcing={forcing}
       stopped={stopped}
+      ended={ended}
       onForce={onForce}
     />,
   );
@@ -91,6 +96,18 @@ describe('HealthCard', () => {
     show([check({})], { platform: 'meta' });
     // The header has room for the name of the platform only.
     expect(screen.getByRole('heading', { name: 'Checks of Meta Ads' }).textContent).toBe('Meta Ads');
+  });
+
+  it('leaves what the ad platform refused to the bar of a login that ended, and keeps every other line', async () => {
+    const failed = (source: string) => ({ kind: 'hourly', source, reason: `${source} not read` }) as never;
+    const failedSources = ['campaigns', 'change-events', 'status-events'].map(failed);
+    for (const ended of [false, true]) {
+      show([check({ state: 'skipped' })], { failedSources, ended });
+      await userEvent.click(screen.getByRole('tab', { name: 'Status' }));
+      expect(screen.getByText(/status-events not read/)).toBeTruthy();
+      expect(screen.queryAllByText(/(campaigns|change-events) not read/)).toHaveLength(ended ? 0 : 2);
+      cleanup();
+    }
   });
 
   it('says a schedule that is off has no next run', () => {
@@ -330,6 +347,22 @@ describe('HealthCard', () => {
     expect(screen.getByText(message.title)).toBeTruthy();
     expect(screen.getAllByRole('listitem').map(({ textContent }) => textContent)).toEqual([
       "Daily run: Could not read Madison's ad rules.",
+    ]);
+  });
+
+  it('says once why the daily review failed, and keeps the reason of another one', async () => {
+    const lastJob = (kind: 'daily-review' | 'hourly-triage') =>
+      ({ kind, status: 'failed', error: `${kind} failed.`, finishedAt: NEXT }) as const;
+    const message = {
+      message: { kind: 'no-review', reason: 'credit', provider: 'claude', since: NEXT, nextAt: null } as const,
+      title: 'No daily report today: add credit at Anthropic.',
+      text: null,
+    };
+    show([check({})], { message, dailyJob: lastJob('daily-review'), hourlyJob: lastJob('hourly-triage') });
+    expect(screen.getByText(message.title)).toBeTruthy();
+    await userEvent.click(screen.getByRole('tab', { name: 'Status' }));
+    expect(screen.getAllByRole('listitem').map(({ textContent }) => textContent)).toEqual([
+      "Madison's hourly review: hourly-triage failed.",
     ]);
   });
 

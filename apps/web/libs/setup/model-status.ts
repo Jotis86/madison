@@ -18,7 +18,7 @@ export async function readModelStatus() {
     readProviderKeyStatus(getDb, 'openai'),
     readProviderKeyStatus(getDb, 'gemini'),
     readProviderKeyStatus(getDb, 'endpoint'),
-    readAgentProvider().catch(() => ({
+    readAgentProvider().catch((): Awaited<ReturnType<typeof readAgentProvider>> => ({
       provider: null,
       codexLogin: null,
       codexLoginRefused: null,
@@ -26,6 +26,7 @@ export async function readModelStatus() {
       codexEndpoint: null,
       codexSendsNoKey: null,
       geminiSendsNoKey: null,
+      lastCall: {},
     })),
     readAgentLogin().catch(() => null),
     readAgentCodexSignIn().catch(() => null),
@@ -47,6 +48,8 @@ export async function readModelStatus() {
     codexSendsNoKey: agent.codexSendsNoKey,
     /** Gemini has no key, as the agent says (null: it does not say). */
     geminiSendsNoKey: agent.geminiSendsNoKey,
+    /** By provider: its last call with the key in use was refused, or its account has no credit left. */
+    lastCall: agent.lastCall,
     /** The command that signs Codex in, as the agent service runs it (its CODEX_HOME and user). */
     codexSignIn: codex?.signInCommand ?? null,
     setup: login?.setup ?? null,

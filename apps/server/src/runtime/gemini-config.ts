@@ -15,14 +15,23 @@
 // - The version is checked: geminiProcess refuses a CLI of another version, whose tools or rules may differ.
 // - GEMINI.md is always a context file name. `memoryBoundaryMarkers: []` stops its search at the agent's folder, an
 //   empty folder that only Madison writes (so it has no GEMINI.md and no .gemini/settings.json either).
+// - The CLI reads its settings again for each session, and those of the session's own folder (`.gemini/settings.json`) win over
+//   the home's. So a chat and a job have another number of tries in one CLI: the folder of the jobs holds that one line.
 // - Usage statistics, telemetry and update checks are off; the model is fixed (no router model).
 
-import { mkdirSync, readdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { GEMINI_BASE_SETTINGS } from './gemini-base.ts'
 
 /** The Gemini CLI version these settings are proved with. */
 export const GEMINI_CLI_VERSION = '0.74.1'
+
+/**
+ * How many times the CLI sends a call to a model that is busy or gives no answer. A person waits for a chat, and it has no time limit
+ * here: as few as in the cloud (infra/worker/src/cli.ts). Nobody waits for a job, a title or a draft: the most that the CLI takes.
+ */
+const GEMINI_CHAT_TRIES = 3
+const GEMINI_JOB_TRIES = 10
 
 /** An MCP server name the CLI's tool names keep apart: `mcp_<server>_<tool>` must split one way only. */
 const SERVER_NAME = /^[A-Za-z0-9-]{1,40}$/
@@ -30,8 +39,10 @@ const SERVER_NAME = /^[A-Za-z0-9-]{1,40}$/
 export type GeminiHome = {
   /** GEMINI_CLI_HOME and HOME of the CLI: its settings, policy, session files. Only Madison and the CLI write it. */
   root: string
-  /** The CLI's working folder: empty. */
+  /** The CLI's working folder, and the one of the chats: empty. */
   cwd: string
+  /** The folder of the sessions that nobody resumes (a job, a title, a draft): only GEMINI_JOB_SETTINGS is in it. */
+  jobsCwd: string
   /** Madison's instructions, the CLI's whole system prompt (GEMINI_SYSTEM_MD). */
   instructionsFile: string
 }
@@ -41,36 +52,44 @@ export function geminiSettings(opts: { model: string; servers: readonly string[]
   for (const name of opts.servers) if (!SERVER_NAME.test(name)) throw new Error(`MCP server name not usable with Gemini: ${name}`)
   return {
     ...GEMINI_BASE_SETTINGS,
-    model: { name: opts.model },
+    general: { ...GEMINI_BASE_SETTINGS.general, maxAttempts: GEMINI_CHAT_TRIES },
+    model: { ...GEMINI_BASE_SETTINGS.model, name: opts.model },
     tools: { core: opts.servers.map((name) => `mcp_${name}_*`) },
     mcp: { allowed: [...opts.servers] },
     skills: { enabled: false },
   }
 }
 
+/** What differs in a job, a title and a draft: the CLI puts it over the settings above, and all the rest stays. */
+export const GEMINI_JOB_SETTINGS = { general: { maxAttempts: GEMINI_JOB_TRIES } }
+
 /** The one policy rule (see above): allow the tools of MCP servers. */
 export const GEMINI_POLICY = '[[rule]]\nmcpName = "*"\ntoolName = "*"\ndecision = "allow"\npriority = 999\n'
 
 /**
  * Writes the CLI's home under `root`, again on every start: settings, policy, an empty .env, instructions, and an empty
- * working folder.
+ * working folder. The folder of the jobs is made new, so that nothing but its one file is in it.
  * Throws when the working folder holds anything: it would be read as the CLI's workspace.
  */
 export function writeGeminiHome(root: string, opts: { model: string; servers: readonly string[]; instructions: string }): GeminiHome {
   const dir = join(root, '.gemini')
   const cwd = join(root, 'work')
+  const jobsCwd = join(root, 'jobs')
   mkdirSync(join(dir, 'policies'), { recursive: true, mode: 0o700 })
   mkdirSync(cwd, { recursive: true, mode: 0o700 })
   const extra = readdirSync(cwd)
   if (extra.length > 0) throw new Error(`the Gemini working folder is not empty: ${extra.slice(0, 5).join(', ')}`)
   writeFileSync(join(dir, 'settings.json'), JSON.stringify(geminiSettings(opts), null, 2), { mode: 0o600 })
+  rmSync(jobsCwd, { recursive: true, force: true })
+  mkdirSync(join(jobsCwd, '.gemini'), { recursive: true, mode: 0o700 })
+  writeFileSync(join(jobsCwd, '.gemini', 'settings.json'), JSON.stringify(GEMINI_JOB_SETTINGS, null, 2), { mode: 0o600 })
   writeFileSync(join(dir, 'policies', 'madison.toml'), GEMINI_POLICY, {
     mode: 0o600,
   })
   writeFileSync(join(dir, '.env'), '', { mode: 0o600 })
   const instructionsFile = join(root, 'instructions.md')
   writeFileSync(instructionsFile, opts.instructions, { mode: 0o600 })
-  return { root, cwd, instructionsFile }
+  return { root, cwd, jobsCwd, instructionsFile }
 }
 
 /**

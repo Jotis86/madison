@@ -14,7 +14,7 @@ const META = { ...ACCOUNT, platform: 'meta', customerId: 'act_22', socialAccount
 
 const db = vi.hoisted(() => ({
   settings: {} as Record<string, unknown>,
-  sealed: {} as Record<string, { sealed: string; last4: string }>,
+  sealed: {} as Record<string, { sealed: string; last4: string; savedAt: Date }>,
   written: [] as Record<string, unknown>[],
 }));
 
@@ -50,6 +50,7 @@ vi.mock('../../db/client', () => {
 const sealedKey = (workspaceId: string, key: string) => ({
   sealed: seal(key, { keys: sealKeys(cloud)!, purpose: `${workspaceId}/zernio-api-key` }),
   last4: key.slice(-4),
+  savedAt: new Date('2026-10-01T08:00:00.000Z'),
 });
 
 const load = async () => {
@@ -191,7 +192,7 @@ describe('withMadisonWorkspace in cloud mode', () => {
     const key = `sk-ant-api${'x'.repeat(20)}`;
     await madison.withMadisonWorkspace('acme', (handle) => anthropic.storeAnthropicKey(handle as never, key, cloud), cloud);
     expect(db.written.map(({ workspaceId, name }) => [workspaceId, name])).toEqual([['acme', 'anthropic-api-key']]);
-    db.sealed.acme = { sealed: db.written[0]!.sealed as string, last4: 'xxxx' };
+    db.sealed.acme = { sealed: db.written[0]!.sealed as string, last4: 'xxxx', savedAt: new Date('2026-10-01T08:00:00.000Z') };
     const read = (workspaceId: string) =>
       madison.withMadisonWorkspace(workspaceId, (handle) => anthropic.readStoredAnthropicKey(() => handle as never, cloud), cloud);
     expect(await read('acme')).toBe(key);

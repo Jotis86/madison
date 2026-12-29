@@ -1,0 +1,11 @@
+{
+  "company": {
+    "knowledge/business/icp.md": "Who buys. See knowledge/business/gone.md, @products/bikes and knowledge/guidelines.md.",
+    "skills/ad-copy/notes.md": "Our words. See assets/colours.png."
+  },
+  "missing": [
+    "knowledge/business/icp.md > knowledge/business/gone.md",
+    "knowledge/business/icp.md > knowledge/products/bikes.md",
+    "skills/ad-copy/SKILL.md > assets/colours.png"
+  ]
+}

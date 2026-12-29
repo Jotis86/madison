@@ -8,6 +8,7 @@ import type { ZernioApiVersion } from './ad-changes.ts'
 import { type LoadedMcpServers, loadMcpServers } from './mcp.ts'
 import { McpProxy } from './mcp-proxy.ts'
 import { type Overlay, readOverlay } from './overlay.ts'
+import { headerKeys, keepOutOfLog, keysIn } from './runtime/program-lines.ts'
 import { dataFolder } from './shell-folders.ts'
 
 export type CallbackTarget = { baseUrl: string; token: string | null }
@@ -113,6 +114,7 @@ export const envFilePath = (): string => process.env.MADISON_AGENTD_ENV_FILE ?? 
 
 export function loadEnvFile(path = envFilePath()): void {
   if (existsSync(path)) process.loadEnvFile(path)
+  keepOutOfLog(...keysIn(process.env))
 }
 
 /** AGENT_MCP_PROXY: `on` turns the MCP auth proxy on; unset or `off` keeps the servers in the CLI's config as before. */
@@ -172,6 +174,17 @@ export function zernioKeyNote(env: NodeJS.ProcessEnv): string | null {
   return `the Zernio key is from ${used}`
 }
 
+/** The keys that the configured servers get, also the ones that stand in the file itself. The file can also have an entry that is no server. */
+export const mcpKeys = (servers: LoadedMcpServers['servers']): string[] =>
+  Object.values(servers).flatMap((server) =>
+    typeof server === 'object' && server !== null
+      ? [
+          ...('headers' in server && server.headers ? headerKeys(server.headers) : []),
+          ...('env' in server && server.env ? keysIn(server.env) : []),
+        ]
+      : [],
+  )
+
 /** The environment for mcp-servers.json, which names the older variable of the Zernio key. */
 export const mcpEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({ ...env, MCP_ZERNIO_API_KEY: zernioKeyOf(env) ?? undefined })
 
@@ -197,6 +210,7 @@ export function readConfig(): Config {
   const port = int('PORT', 8787)
   const zernioApiKey = zernioKeyOf(process.env)
   const mcp = loadMcpServers(undefined, mcpEnv(process.env))
+  keepOutOfLog(...mcpKeys(mcp.servers))
   const agentUser = readAgentUser()
   const worktreesDir = resolve(process.env.WORKTREES_DIR || join(homedir(), '.local', 'share', 'madison-worktrees'))
   const codeRepoUrl = process.env.CODE_REPO_URL ?? ''

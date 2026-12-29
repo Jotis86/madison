@@ -23,7 +23,7 @@ const row = (platformCampaignId: string, spendInWindow = 1) => ({
   spendInWindow,
 });
 const spendOf = (daily: ReturnType<typeof day>[], inventory = [row('c1')]) =>
-  usualSpendOf({ economics: { daily }, inventory, today: TODAY });
+  usualSpendOf({ economics: { daily, leftOut: 0 }, inventory, today: TODAY });
 
 describe('usualSpendOf', () => {
   it('is the total of the last 30 full days, over 30, in two digits', () => {
@@ -49,7 +49,7 @@ describe('usualSpendOf', () => {
   });
 
   it('is not known when the network had more rows than one read takes', () => {
-    const economics = { daily: days(1, 30, 40), missing: { from: '2026-08-01', to: '2026-08-10' } };
+    const economics = { daily: days(1, 30, 40), leftOut: 0, missing: { from: '2026-08-01', to: '2026-08-10' } };
     expect(usualSpendOf({ economics, inventory: [row('c1')], today: TODAY })).toBeNull();
   });
 

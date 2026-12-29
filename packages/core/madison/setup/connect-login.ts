@@ -9,6 +9,7 @@ import { type ZernioApi, ZernioApiError } from '../../zernio-api';
 import { pagination } from './ad-account-list';
 import type { ConnectOutcome, RefusalWords, ZernioPage } from './connect-contract';
 import { LOGIN_NOT_FINISHED, loginRefusal } from './login-refusals';
+import { mayOnlyRead } from './rights-refusal';
 import { ask, CONNECT_MS, logRefusal, notKnown } from './zernio-ask';
 import { needsAfterLogin } from './zernio-billing';
 
@@ -92,8 +93,8 @@ async function firstProfile(zernio: ZernioApi): Promise<string> {
     const id = (await makeProfile(zernio, 'Default')) ?? (await readProfile(zernio)) ?? (await makeProfile(zernio, 'Madison'));
     if (id) return id;
   } catch (error) {
-    // This Zernio login may not make one: the person makes it in Zernio.
-    if (!(error instanceof ZernioApiError) || error.details.status !== 403) throw error;
+    // This Zernio login may not make one: the person makes it in Zernio. A login that may only read is refused the connection too.
+    if (!(error instanceof ZernioApiError) || error.details.status !== 403 || (await mayOnlyRead())) throw error;
     refusal = error;
   }
   logRefusal({ route: 'POST /profiles', status: refusal?.details.status ?? 409, code: refusal?.details.code ?? 'profile_name_conflict' });
@@ -159,7 +160,7 @@ export function readAdsLogin(platform: MadisonPlatform, connectionId: string, wo
             return { status: 'failed', message: 'Access was not allowed.', denied: true };
           }
           logRefusal({ route: 'GET /connections/{id}', code, reason: words.reason ?? words.loginReason });
-          const known = needsAfterLogin(code, words) ?? loginRefusal(code, words);
+          const known = needsAfterLogin(code, words) ?? (await loginRefusal(code, words));
           return {
             status: 'failed',
             message: known?.text ?? notKnown('ad platform login', code, LOGIN_NOT_FINISHED[platform]),

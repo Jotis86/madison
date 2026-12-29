@@ -736,6 +736,40 @@ test('update with the program of an older release: it names the command that get
   assert.ok(readFileSync(join(c.dir, 'compose.yaml'), 'utf8').includes(`MADISON_VERSION:-${VERSION}}`))
 })
 
+test('update while the API of GitHub refuses: the page of the newest release tells it, and the download is checked as always', async (t) => {
+  const c = computer(t)
+  assert.equal(await main(base(c, ['--yes', '--company', 'Acme Co']), c.ctx), 0)
+  writeFileSync(join(c.dir, 'scripts', 'backup'), '#!/bin/sh\ntouch "$(dirname "$0")/../backup-ran"\n')
+  const compose = readFileSync(join(c.dir, 'compose.yaml'), 'utf8')
+  const newer = { 'compose.yaml': compose.replaceAll(`MADISON_VERSION:-${VERSION}`, `MADISON_VERSION:-${NEWER}`) }
+  const right = readFileSync(makeArchive(join(c.root, 'right'), { files: newer }))
+  const wrong = readFileSync(makeArchive(join(c.root, 'wrong'), { files: { ...newer, 'scripts/setup': '#!/bin/sh\ntouch ran\n' } }))
+  c.ctx.own = () => contents(right)
+  let archive = wrong
+  const asked = []
+  c.ctx.fetch = async (url) => {
+    asked.push(String(url))
+    if (String(url).startsWith('https://api.github.com/')) return new Response('', { status: 403 })
+    if (String(url).endsWith('/releases/latest'))
+      return new Response(null, { status: 302, headers: { location: `https://github.com/zernio-dev/madison/releases/tag/v${NEWER}` } })
+    return new Response(archive)
+  }
+  const update = ['update', '--dir', c.dir, '--no-open']
+  assert.equal(await main(update, c.ctx), 1)
+  assert.match(text(c), new RegExp(`not the release ${NEWER}: scripts/setup is different`))
+  assert.ok(!existsSync(join(c.dir, 'backup-ran')))
+  assert.equal(readFileSync(join(c.dir, 'compose.yaml'), 'utf8'), compose)
+  archive = right
+  asked.length = 0
+  assert.equal(await main(update, c.ctx), 0, text(c))
+  assert.match(text(c), new RegExp(`Madison is now ${NEWER.replaceAll('.', '\\.')}`))
+  assert.deepEqual(asked, [
+    'https://api.github.com/repos/zernio-dev/madison/releases/latest',
+    'https://github.com/zernio-dev/madison/releases/latest',
+    `https://github.com/zernio-dev/madison/archive/refs/tags/v${NEWER}.tar.gz`,
+  ])
+})
+
 test('agent install does not send the key to a guessed port: with no port from docker, it stops before the sign-in', async (t) => {
   const c = computer(t)
   writeFileSync(join(c.root, 'zernio.key'), KEY)

@@ -26,6 +26,11 @@ export const importPlanSchema = z.object({
   settings: z.string().nullable(),
   /** Pass it back to import: the import is done only while the zip and the brain are as the preview saw them. */
   token: z.string(),
+  /**
+   * There when Merge can also take Madison's unchanged example product away: the files that it removes and changes for that. `token`: for a
+   * Merge that does it, from a page that showed it. With the other token, the example stays.
+   */
+  example: z.object({ removed: z.array(z.string()), changed: z.array(z.string()), token: z.string() }).optional(),
 });
 export type ImportPlan = z.infer<typeof importPlanSchema>;
 

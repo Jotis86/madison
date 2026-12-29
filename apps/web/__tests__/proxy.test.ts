@@ -130,6 +130,11 @@ describe('the gate, without a session', () => {
     expect(login.searchParams.get('next')).toBe('/chat?conversation=652f1c2e9b1e8a0012345678&ask=a%26b');
   });
 
+  it.each(['/setup?step=connect', '/ad-accounts'])('keeps the address that a person copied for another browser: %s', (address) => {
+    const login = new URL(sentTo(address)!);
+    expect([login.pathname, login.searchParams.get('next')]).toEqual(['/', address]);
+  });
+
   it.each([
     ['the health check of a deploy and of compose', '/api/health'],
     ['the start of a login', '/api/auth/sign-in/social'],

@@ -110,7 +110,7 @@ test('a login that the person did not allow says so, from what Zernio says and n
   await page.goto(ACCOUNTS_PAGE);
   await pressInMenu(page, 'Google Ads', 'Connect another account');
   const problem = adsRow(page, 'Google Ads').getByRole('alert');
-  await expect(problem).toContainText('Google Ads is not connected, because access was not allowed.', { timeout: 60_000 });
+  await expect(problem).toContainText('The new Google Ads login is not connected, because access was not allowed.', { timeout: 60_000 });
   await expect(problem.getByRole('link', { name: 'Contact support' })).toBeVisible();
   await shot(page, 'ad-accounts-connect-denied');
   // It stays until the person does something: Try again starts the login once more.
@@ -187,7 +187,7 @@ test('a refusal that the person solves in Zernio has one button to its page, and
   await fake.scenario({ noProfile: false, nextConnects: [{ status: 403, code: 'insufficient_permissions', message: 'Words of Zernio' }] });
   await connect.click();
   await expect(row.getByRole('alert')).toContainText(
-    'Zernio did not allow this for your Zernio login. Ask an owner of your Zernio workspace.',
+    'Google Ads is not connected. To allow changes, choose “Read and write” for “Ads” and “Accounts and profiles” in Zernio. Zernio did not allow this for your Zernio login. Ask an owner of your Zernio workspace.',
     {
       timeout: 60_000,
     },

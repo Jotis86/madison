@@ -32,6 +32,7 @@ vi.mock('@madison/core/madison/setup/cloud-keys', () => ({
   changeCloudKey: h.changeCloudKey,
   deleteCloudKey: h.deleteCloudKey,
   changeCloudModel: h.changeCloudModel,
+  withLastCalls: async (_db: unknown, keys: unknown) => keys,
 }));
 
 import { DELETE, PUT } from '../keys/[name]/route';

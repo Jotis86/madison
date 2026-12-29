@@ -10,6 +10,15 @@ export const KEY_TEXT: Record<CloudKeyState['state'], StateText> = {
   unreadable: { label: 'Key not readable', variant: 'warning', help: 'Madison cannot open the saved key. Paste it again.' },
 };
 
+/** The provider did not take the last call: it says nothing of the next one. */
+export const LAST_CALL_TEXT: Record<'refused' | 'credit', StateText> = {
+  refused: { label: 'Last call refused', variant: 'warning', help: null },
+  credit: { label: 'No credit left', variant: 'warning', help: null },
+};
+
+/** A stored model key, the same words wherever Settings shows it. */
+export const modelKeyState = ({ state, lastCall }: CloudKeyState): StateText => (lastCall ? LAST_CALL_TEXT[lastCall] : KEY_TEXT[state]);
+
 /** A state that a person must do something about. One that nobody knows now is not one to fix: Check again is for that. */
 export const needsFix = ({ variant }: StateText) => variant === 'warning' || variant === 'danger';
 

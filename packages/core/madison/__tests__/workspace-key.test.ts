@@ -3,8 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // The rows by workspace and name, as madison_secrets keys them.
 const h = vi.hoisted(() => ({ rows: new Map<string, { sealed: string; last4: string }>() }));
 vi.mock('../repositories/secrets.repository', () => ({
-  findSecret: async (_db: unknown, { workspaceId, name }: { workspaceId: string; name: string }) =>
-    h.rows.get(`${workspaceId}|${name}`) ?? null,
+  findSecret: async (_db: unknown, { workspaceId, name }: { workspaceId: string; name: string }) => {
+    const row = h.rows.get(`${workspaceId}|${name}`);
+    return row ? { ...row, savedAt: new Date(1_799_000_000_000) } : null;
+  },
   putSecret: async (_db: unknown, row: { workspaceId: string; name: string; sealed: string; last4: string }) =>
     void h.rows.set(`${row.workspaceId}|${row.name}`, { sealed: row.sealed, last4: row.last4 }),
   deleteSecret: async () => undefined,
@@ -43,6 +45,18 @@ describe('readWorkspaceKey', () => {
     expect(await readWorkspaceKey(db, id, 'openai-api-key', settings)).toBe(OPENAI);
     expect(await readWorkspaceKey(db, id, 'gemini-api-key', settings)).toBe(GEMINI);
     expect(await readWorkspaceKey(db, id, 'zernio-api-key', settings)).toBe(ZERNIO);
+  });
+
+  it('says when the key that it gives was saved, and nothing of a row that does not open', async () => {
+    const heard: number[] = [];
+    const read = (row: string) => readWorkspaceKey(db, row, 'openai-api-key', settings, undefined, (at) => heard.push(at));
+    const sealed = seal(OPENAI, { keys: sealKeys(settings)!, purpose: 'ws-a/openai-api-key' });
+    h.rows.set('ws-b|openai-api-key', { sealed, last4: 'WXYZ' });
+    expect([await read('ws-a'), await read('ws-b')]).toEqual([null, null]);
+    expect(heard).toEqual([]);
+    h.rows.set('ws-a|openai-api-key', { sealed, last4: 'WXYZ' });
+    expect(await read('ws-a')).toBe(OPENAI);
+    expect(heard).toEqual([1_799_000_000_000]);
   });
 
   it("gives null for a row of workspace A copied as it is into workspace B, and A's own row opens", async () => {

@@ -7,6 +7,7 @@ const h = vi.hoisted(() => ({
   findSecond: vi.fn(),
   retryRules: vi.fn(),
   followSpend: vi.fn(),
+  canGrow: vi.fn(),
   forget: vi.fn(),
   addRules: vi.fn(),
   settleLate: vi.fn(),
@@ -18,6 +19,7 @@ vi.mock('@madison/core/madison/setup/left-out-rules', () => ({ addLeftOutRules: 
 vi.mock('@madison/core/madison/setup/stuck-setup', () => ({ stuckSetup: h.stuck }));
 vi.mock('@madison/core/madison/setup/spike-rule', () => ({ settleLateRules: h.settleLate }));
 vi.mock('@madison/core/madison/setup/follow-spend', () => ({ followSpend: h.followSpend }));
+vi.mock('@madison/core/madison/services/ad-numbers', () => ({ canNumbersGrow: h.canGrow, hasAdNumbers: vi.fn() }));
 vi.mock('@madison/core/madison/repositories/ended-sweeps', () => ({
   countEndedSweeps: h.countSweeps,
   nextSweepPlace: h.nextPlace,
@@ -67,6 +69,7 @@ beforeEach(() => {
   h.addRules.mockResolvedValue(undefined);
   h.settleLate.mockResolvedValue(undefined);
   h.followSpend.mockResolvedValue({ again: false });
+  h.canGrow.mockResolvedValue(false);
   h.sweep.mockResolvedValue([{ sweepId: 's1', status: 'ok', counts: null, customerId: '111', platform: 'google' }]);
 });
 
@@ -356,6 +359,14 @@ describe('consumeSweeps', () => {
       now: NOW,
       waitUntil: new Date('2026-12-21T06:20:00Z'),
     });
+    // In the first hours of a Google ad account, a part can be missing: it says no usual spend.
+    h.canGrow.mockResolvedValueOnce(true);
+    await consumeSweeps([message()], deps());
+    expect(h.followSpend).toHaveBeenLastCalledWith(expect.objectContaining({ measured: null }));
+    expect(h.canGrow).toHaveBeenLastCalledWith(
+      { workspaceId: 'acme' },
+      { workspaceId: 'acme', customerId: '111', platform: 'google', now: NOW },
+    );
     // A day whose numbers do not say it: the alerts that waited can still move.
     h.sweep.mockResolvedValue([ended]);
     await consumeSweeps([message()], deps());
@@ -506,6 +517,82 @@ describe('consumeSweeps', () => {
     expect(await waitedAt('06:00', '07:25')).toEqual([['warn', 85]]);
     // A later delivery waited because it was told to.
     expect(await waitedAt('06:00', '09:00', 2)).toEqual([]);
+  });
+
+  describe('the first daily check of a new ad account, before its planned time', () => {
+    // The schedule has a daily check in this hour: the planned one of another ad account of the workspace, say.
+    const schedules = { timeZone: 'UTC', hourly: '7 * * * *', daily: '20 6 * * *', weekly: null };
+    const early = { ...BODY, kinds: ['daily'], early: true };
+    const sentAgo = (seconds: number, attempts = 1, body: unknown = early) => ({
+      ...message(body, attempts),
+      timestamp: new Date(NOW.getTime() - seconds * 1000),
+    });
+
+    it('runs at once in a queue with a free place, and notes no second try', async () => {
+      const inTime = deps({ resolve: vi.fn(async () => ({ config: config as never, client: {} as never, schedules })) });
+      expect(await consumeSweeps([sentAgo(4)], inTime)).toEqual(['done']);
+      expect(h.sweep.mock.calls[0]![0]).toMatchObject({ kind: 'daily', turn: { planned: false } });
+      // The planned one of the same hour may note one.
+      expect(await consumeSweeps([message({ ...BODY, kinds: ['daily'] })], inTime)).toEqual(['done']);
+      expect(h.sweep.mock.calls[1]![0]).toMatchObject({ kind: 'daily', turn: { planned: true } });
+    });
+
+    it('goes back once from a queue with no free place, for 20 to 40 minutes, each ad account for its own time', async () => {
+      const waits = ['111', '112', 'act_1234567890'].map((customerId) => sentAgo(11, 1, { ...early, customerId }));
+      expect(await consumeSweeps(waits, deps())).toEqual(['retry', 'retry', 'retry']);
+      expect(h.sweep).not.toHaveBeenCalled();
+      const seconds = waits.map(({ retry }) => (retry.mock.calls[0]![0] as { delaySeconds: number }).delaySeconds);
+      expect(new Set(seconds).size).toBe(3);
+      for (const wait of seconds) expect([wait >= 1200, wait < 2400]).toEqual([true, true]);
+      expect(logs.filter(([, text]) => text === 'Early daily check waits: the queue is busy')).toHaveLength(3);
+      // The next delivery runs, however long ago it was sent. Another check never goes back.
+      expect(await consumeSweeps([sentAgo(2400, 2)], deps())).toEqual(['done']);
+      expect(await consumeSweeps([sentAgo(60, 1, { ...BODY, kinds: ['daily'] })], deps())).toEqual(['done']);
+      expect(h.sweep).toHaveBeenCalledTimes(2);
+    });
+
+    it('has all its tries after the delivery that went back, and is dropped with a line in the log', async () => {
+      h.sweep.mockResolvedValue([{ sweepId: null, status: 'failed', counts: null, error: 'connection refused', customerId: '111' }]);
+      const deliveries = [2, MAX_ATTEMPTS, MAX_ATTEMPTS + 1].map((attempts) => sentAgo(2400, attempts));
+      expect(await consumeSweeps(deliveries, deps())).toEqual(['retry', 'retry', 'dropped']);
+      expect(deliveries[0]!.retry).toHaveBeenCalledWith({ delaySeconds: 60 });
+      expect(h.forget).toHaveBeenCalledOnce();
+      expect(logs.filter(([level]) => level === 'error').map(([, text]) => text)).toEqual([
+        'Sweep message dropped: its sweep could not start',
+      ]);
+      // One that is too old has its line too, and its order waits no more.
+      logs = [];
+      expect(await consumeSweeps([sentAgo(0, 2)], deps({ now: () => new Date('2026-12-22T07:00:00Z') }))).toEqual(['dropped']);
+      expect(logs.map(([level, text]) => [level, text])).toContainEqual(['warn', 'Sweep message dropped: it is too old']);
+      expect(h.forget).toHaveBeenCalledTimes(2);
+    });
+
+    it('is asked for after each hourly check that ended well, and after no other one', async () => {
+      const startFirstDaily = vi.fn(async () => true);
+      const hourly = { ...BODY, kinds: ['hourly'] };
+      for (const status of ['ok', 'checks-not-set-up', 'parked', 'failed', 'stopped']) {
+        h.sweep.mockResolvedValue([{ sweepId: 's1', status, counts: null, customerId: '111' }]);
+        await consumeSweeps([message(hourly)], deps({ startFirstDaily }));
+      }
+      expect(startFirstDaily.mock.calls).toEqual(
+        Array.from({ length: 2 }, () => [
+          { workspaceId: 'acme' },
+          { workspaceId: 'acme', customerId: '111', now: NOW, hasNumbers: expect.any(Function) },
+        ]),
+      );
+      h.sweep.mockResolvedValue([{ sweepId: 's1', status: 'ok', counts: null, customerId: '111' }]);
+      await consumeSweeps([message({ ...BODY, kinds: ['daily'] })], deps({ startFirstDaily }));
+      expect(startFirstDaily).toHaveBeenCalledTimes(2);
+      expect(logs.filter(([, text]) => text === 'The first daily check of the ad account starts now')).toHaveLength(2);
+      // The hourly check is done, whatever becomes of the daily one.
+      startFirstDaily.mockRejectedValueOnce(new Error('queue down'));
+      expect(await consumeSweeps([message(hourly)], deps({ startFirstDaily }))).toEqual(['done']);
+      expect(logs).toContainEqual([
+        'warn',
+        'The first daily check did not start: the next hourly check asks again',
+        expect.objectContaining({ error: 'queue down' }),
+      ]);
+    });
   });
 
   it('drops a message more than a day old', async () => {

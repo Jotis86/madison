@@ -561,7 +561,7 @@ test('a v2 refusal reaches the web app in the flat form it reads', async () => {
   })
   assert.deepEqual(await client.listStaged(), { status: 403, body: flat })
   const { change: read, ...refused } = await client.decide(ID, 'approve', SEEN)
-  assert.deepEqual(refused, { status: 409, body: flat })
+  assert.deepEqual(refused, { status: 409, body: flat, changeStatus: 'staged' }, 'the change waits for a person as before')
   assert.equal(read?.version, SEEN)
   assert.deepEqual(await client.decide(ID, 'reject'), { status: 409, body: flat })
 })
@@ -614,7 +614,7 @@ test('a confirm that starts a job answers with how the job ended', async () => {
   assert.equal((await confirm([job('running'), { status: 503 }, job('succeeded')])).status, 200)
   const failed = await confirm([job('failed', [{ code: 'x', message: 'Image too small' }])])
   assert.equal(failed.status, 502)
-  assert.match(JSON.stringify(failed.body), /Image too small.*part of it may be done/)
+  assert.equal((failed.body as { error: string }).error, 'Image too small. Check the ad account.')
   const createdObjects = [{ type: 'campaign', id: '1', cleanup: 'left_behind' }]
   const halfway = await confirm([job('failed', [{ code: 'x', message: 'No', details: { createdObjects } }])])
   assert.deepEqual((halfway.body as { details: Json }).details, { createdObjects, jobId: 'job_1' })
@@ -627,6 +627,7 @@ test('a confirm that starts a job answers with how the job ended', async () => {
   const slow = await confirm(Array.from({ length: 60 }, () => job('running')))
   assert.equal(slow.status, 504)
   assert.match(JSON.stringify(slow.body), /still writing it/)
+  assert.equal((slow.body as { code: string }).code, 'change_in_progress')
 })
 
 test('an approve never hides a write Zernio may have made: a lost answer is retried, then told as it is', async () => {
@@ -649,14 +650,14 @@ test('an approve never hides a write Zernio may have made: a lost answer is retr
   assert.equal(unanswered.change?.version, SEEN)
   assert.match(JSON.stringify(unanswered.body), /may be on the ad network/)
 
-  // The wait is one limit for the confirm and the job reads together, under the 120 s of the web app.
+  // A job that Zernio took is waited for a short time only, also when its reads get no answer.
   const slow = zernio({
     ...READ,
     [`POST /ads/changes/${ID}/confirm`]: { ...accepted, takesMs: 80_000 },
     'GET /jobs/job_1': Array.from({ length: 60 }, () => ({ ...lost, takesMs: 10_000 })),
   })
   assert.equal((await slow.client.decide(ID, 'approve', SEEN)).status, 504)
-  assert.equal(slow.calls.filter((call) => call.startsWith('GET /jobs')).length, 2)
+  assert.equal(slow.calls.filter((call) => call.startsWith('GET /jobs')).length, 1)
 })
 
 test('a write on a list whose items failed is not told as published', async () => {

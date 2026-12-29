@@ -1,13 +1,21 @@
 import '../../../scripts/checks/test-temp.mjs'
 import assert from 'node:assert/strict'
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { isDeepStrictEqual } from 'node:util'
 import { childEnv } from '../src/guard.ts'
 import { GEMINI_DEFAULT_MODEL } from '../src/runtime/gemini-base.ts'
 import { geminiFromEnv } from '../src/runtime/gemini-env.ts'
-import { GEMINI_CLI_VERSION, geminiEnv, geminiSettings, GEMINI_POLICY, writeGeminiHome } from '../src/runtime/gemini-config.ts'
+import {
+  GEMINI_CLI_VERSION,
+  geminiEnv,
+  GEMINI_JOB_SETTINGS,
+  geminiSettings,
+  GEMINI_POLICY,
+  writeGeminiHome,
+} from '../src/runtime/gemini-config.ts'
 import type { McpServerConfig } from '@anthropic-ai/claude-agent-sdk'
 import { type HeldCall, McpProxy, THREAD_HEADER } from '../src/mcp-proxy.ts'
 import { Store } from '../src/store.ts'
@@ -39,7 +47,7 @@ const SERVERS = {
   },
 }
 
-function host(agent: FakeAcpAgent, root = tempRoot(), apiKey: string | null = 'fake-gemini-key') {
+function host(agent: FakeAcpAgent, root = tempRoot(), apiKey: string | null = 'fake-gemini-key', log: (line: string) => void = () => {}) {
   return new GeminiHost({
     command: 'gemini',
     root,
@@ -47,7 +55,7 @@ function host(agent: FakeAcpAgent, root = tempRoot(), apiKey: string | null = 'f
     servers: ['zernio'],
     instructions: 'You are Madison.',
     apiKey: () => apiKey,
-    log: () => {},
+    log,
     spawn: agent.spawn,
   })
 }
@@ -187,7 +195,8 @@ test("settings: only the named MCP servers' tools, no telemetry or updates, GEMI
   assert.equal(s.privacy.usageStatisticsEnabled, false)
   assert.equal(s.telemetry.enabled, false)
   assert.equal(s.general.enableAutoUpdate, false)
-  assert.equal(s.model.name, 'gemini-3-pro')
+  // The chosen model does not take away how long the CLI waits for an answer to begin.
+  assert.deepEqual(s.model, { requestTimeoutMs: 300_000, name: 'gemini-3-pro' })
   assert.deepEqual(s.context.memoryBoundaryMarkers, [])
   assert.equal(s.skills.enabled, false)
   assert.equal(s.experimental.enableAgents, false)
@@ -198,6 +207,30 @@ test("settings: only the named MCP servers' tools, no telemetry or updates, GEMI
   assert.match(GEMINI_POLICY, /^mcpName = "\*"$/m)
   // A name with "_" or a path in it would make mcp_<server>_<tool> split two ways.
   for (const bad of ['a_b', '../x', '']) assert.throws(() => geminiSettings({ model: 'm', servers: [bad] }), /not usable/)
+})
+
+test('a job has the settings of a chat but for the number of tries: 10, and 3 in a chat', () => {
+  type Settings = { [name: string]: unknown }
+  const isSettings = (value: unknown): value is Settings => typeof value === 'object' && value !== null && !Array.isArray(value)
+  // As the CLI puts the settings of a folder over those of the home.
+  const over = (home: Settings, folder: Settings): Settings =>
+    Object.entries(folder).reduce<Settings>((all, [name, value]) => {
+      const now = all[name]
+      return { ...all, [name]: isSettings(now) && isSettings(value) ? over(now, value) : value }
+    }, home)
+  const lines = (settings: Settings, at = ''): [string, unknown][] =>
+    Object.entries(settings).flatMap(([name, value]): [string, unknown][] =>
+      isSettings(value) && Object.keys(value).length > 0 ? lines(value, `${at}${name}.`) : [[`${at}${name}`, value]],
+    )
+  const chat = geminiSettings({ model: 'm', servers: ['madison', 'zernio'] })
+  const inChat = new Map(lines(chat))
+  const inJob = new Map(lines(over(chat, GEMINI_JOB_SETTINGS)))
+  const names = [...new Set([...inChat.keys(), ...inJob.keys()])]
+  assert.ok(names.length > 20)
+  assert.deepEqual(
+    names.filter((name) => !isDeepStrictEqual(inChat.get(name), inJob.get(name))).map((name) => [name, inChat.get(name), inJob.get(name)]),
+    [['general.maxAttempts', 3, 10]],
+  )
 })
 
 test('the home: settings, the policy and the instructions written, the working folder empty or refused', () => {
@@ -216,12 +249,24 @@ test('the home: settings, the policy and the instructions written, the working f
   // The CLI's search for a .env (from the working folder up) ends at this empty one, before any folder above the home.
   assert.equal(readFileSync(join(root, '.gemini', '.env'), 'utf8'), '')
   assert.equal(home.cwd, join(root, 'work'))
+  // The folder of the jobs holds its settings and nothing else, whatever was in it before: made new at each start.
+  assert.equal(home.jobsCwd, join(root, 'jobs'))
+  const jobs = () => readdirSync(home.jobsCwd, { recursive: true }).sort()
+  const jobSettings = join(home.jobsCwd, '.gemini', 'settings.json')
+  assert.deepEqual(jobs(), ['.gemini', join('.gemini', 'settings.json')])
+  assert.deepEqual(JSON.parse(readFileSync(jobSettings, 'utf8')), GEMINI_JOB_SETTINGS)
+  assert.equal(statSync(jobSettings).mode & 0o777, 0o600)
+  assert.equal(statSync(home.jobsCwd).mode & 0o777, 0o700)
+  writeFileSync(jobSettings, '{"tools":{"core":["*"]}}')
+  writeFileSync(join(home.jobsCwd, 'GEMINI.md'), 'x')
   // Written again on the next start; a file in the working folder would be the CLI's workspace config.
   writeGeminiHome(root, {
     model: 'm',
     servers: ['zernio'],
     instructions: 'MADISON',
   })
+  assert.deepEqual(jobs(), ['.gemini', join('.gemini', 'settings.json')])
+  assert.deepEqual(JSON.parse(readFileSync(jobSettings, 'utf8')), GEMINI_JOB_SETTINGS)
   mkdirSync(join(home.cwd, '.gemini'))
   assert.throws(
     () =>
@@ -440,7 +485,10 @@ test('each chat is a session of one CLI process, with its own MCP servers and ke
     news.map((m) => m.params.mcpServers[0].headers[0].value),
     ['Bearer k1', 'Bearer k2'],
   )
-  assert.equal(news[0]!.params.cwd, join(h.opts.root, 'work'))
+  assert.deepEqual(
+    news.map((m) => m.params.cwd),
+    [join(h.opts.root, 'work'), join(h.opts.root, 'work')],
+  )
   const init = agent.received.find((m) => m.method === 'initialize')!
   assert.deepEqual(init.params.clientCapabilities, {
     fs: { readTextFile: false, writeTextFile: false },
@@ -616,6 +664,25 @@ test('a session file that is gone: said as a conversation not found, so the chat
   proc.close()
 })
 
+test('an error of the Gemini CLI is masked in the log before it is cut, and the chat gets the same text as before', async () => {
+  const agent = new FakeAcpAgent()
+  // The key stands over the place of the cut.
+  const details = (key: string) => `Session not found: ${'x '.repeat(225)}${key} end`
+  agent.loadError = { code: -32603, message: 'Internal error', data: { details: details('fake-gemini-key') } }
+  const logs: string[] = []
+  const given = host(agent, tempRoot(), 'fake-gemini-key', (line) => logs.push(line))
+  const proc = geminiProcess(given, { mcp: fixedMcp([]), resumeId: 'sess-old' })
+  proc.send({ text: 'hi', images: [] })
+  const events = await read(proc[Symbol.asyncIterator](), 1)
+  const error = (events.find((e) => e.type === 'result') as any).result.error as string
+  assert.match(error, /No conversation found with session ID: sess-old$/)
+  assert.deepEqual(
+    logs.filter((line) => line.includes('not loaded')),
+    [`gemini: session sess-old not loaded: Internal error: ${details('***')}`],
+  )
+  proc.close()
+})
+
 test('a line over the limit is dropped, not the CLI; a reply in it fails its request only', async () => {
   const { AcpConnection } = await import('../src/runtime/gemini-acp.ts')
   const agent = new FakeAcpAgent()
@@ -646,6 +713,60 @@ test('a line over the limit is dropped, not the CLI; a reply in it fails its req
   // The next line is read again.
   assert.deepEqual(await conn.request('session/close', { sessionId: 'x' }), {})
   conn.close()
+})
+
+/** Made-up keys: two shapes, put together here, and two that only the program was given. */
+const GOOGLE_SHAPE = ['AI', 'za', 'F4ke_'.repeat(7)].join('')
+const OPENAI_SHAPE = ['sk', 'proj', 'f4ke'.repeat(12)].join('-')
+const GIVEN = 'given at the start'.replaceAll(' ', '.')
+const GIVEN_LATER = 'given while it runs'.replaceAll(' ', '.')
+
+async function linesOfGemini(write: (agent: FakeAcpAgent) => void): Promise<string[]> {
+  const { AcpConnection } = await import('../src/runtime/gemini-acp.ts')
+  const agent = new FakeAcpAgent()
+  const logs: string[] = []
+  const env = { GEMINI_API_KEY: GIVEN }
+  const conn = new AcpConnection('gemini', [], { env, cwd: '/', log: (m) => logs.push(m), spawn: agent.spawn })
+  await conn.ready
+  await conn.request('authenticate', { methodId: 'gemini-api-key', _meta: { 'api-key': GIVEN_LATER } })
+  write(agent)
+  await new Promise((r) => setTimeout(r, 20))
+  conn.close()
+  return logs.filter((line) => !line.includes('the Gemini CLI ended'))
+}
+
+test('a line that the Gemini CLI writes beside its answers is masked, and the rest of it stays readable', async () => {
+  const keys = [GOOGLE_SHAPE, OPENAI_SHAPE, GIVEN, GIVEN_LATER]
+  const lines = await linesOfGemini((agent) => {
+    for (const key of keys) agent.rawError(`Consumer 'api_key:${key}' was refused\n\n`)
+    agent.rawError('Loaded 3 settings files in 12 ms\n')
+  })
+  assert.deepEqual(lines, [...keys.map(() => "gemini: Consumer 'api_key:***' was refused"), 'gemini: Loaded 3 settings files in 12 ms'])
+})
+
+test('a line of the Gemini CLI in two pieces is one line of the log, masked as a whole; so is a last one with no line break', async () => {
+  for (const key of [GOOGLE_SHAPE, OPENAI_SHAPE, GIVEN]) {
+    const lines = await linesOfGemini((agent) => {
+      agent.rawError(`first\nthe key ${key.slice(0, 9)}`)
+      agent.rawError(`${key.slice(9)} was sent\nlast ${key}`)
+      agent.endError()
+    })
+    assert.deepEqual(lines, ['gemini: first', 'gemini: the key *** was sent', 'gemini: last ***'])
+  }
+})
+
+test('a long line of the Gemini CLI is masked before it is cut', async () => {
+  for (const key of [GOOGLE_SHAPE, OPENAI_SHAPE, GIVEN]) {
+    const lines = await linesOfGemini((agent) => {
+      agent.rawError(`${'x '.repeat(245)}${key} end\n`)
+      agent.rawError(`${'y '.repeat(32 * 1024 - 5)}${key} ${key}\n`)
+      agent.raw(`${'z '.repeat(95)}${key} end\n`)
+    })
+    assert.equal(lines.length, 3)
+    assert.ok(lines.includes(`gemini: ${'x '.repeat(245)}*** end`))
+    assert.ok(lines.includes(`gemini: ${'y '.repeat(250)}`))
+    assert.ok(lines.includes(`gemini: not JSON on stdout: ${'z '.repeat(95)}*** end`))
+  }
 })
 
 test('a closed chat leaves no listener on the shared process', async () => {

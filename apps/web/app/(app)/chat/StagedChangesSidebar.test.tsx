@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { ComponentProps } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ConfirmContext } from '@/components/ui/confirm-context';
+import { runBatch } from './ad-batch';
 import { DEMO_AD_CHANGES } from './demo-ad-changes';
 import { StagedChangesSidebar } from './StagedChangesSidebar';
 
@@ -26,7 +27,7 @@ vi.mock('./AdChangesPanel', async () => {
 // Their list has its own tests (PushedChanges.test.tsx).
 vi.mock('./PushedChanges', async (original) => ({
   ...(await original<object>()),
-  usePushedChanges: () => ({ changes: [], refetch: async () => {} }),
+  usePushedChanges: () => ({ changes: [], open: [], refetch: async () => {} }),
 }));
 
 afterEach(() => {
@@ -231,7 +232,7 @@ describe('StagedChangesSidebar demo ad changes', () => {
       fireEvent.click(screen.getByRole('tab', { name: 'Ads' }));
       await panelDecide()?.({ changeId: DEMO_AD_CHANGES.budget.id, decision: 'reject' });
       expect(fetch.mock.calls.map(([url, init]) => [url, JSON.parse(String(init?.body))])).toEqual([
-        [`/api/ad-changes/${DEMO_AD_CHANGES.budget.id}`, { decision: 'reject', sessionId: 's1' }],
+        [`/api/ad-changes/${DEMO_AD_CHANGES.budget.id}`, { decision: 'reject', sessionId: 's1', showsProgress: true }],
       ]);
       expect((h.panel.mock.lastCall?.[0] as { canDecide?: boolean } | undefined)?.canDecide).toBe(true);
     } finally {
@@ -247,13 +248,27 @@ describe('StagedChangesSidebar demo ad changes', () => {
   });
 });
 
-it('stops the timed read of the ad changes while a batch runs', () => {
+it('stops the timed read of the ad changes while a batch sends, and tells its end', async () => {
   render(sidebar({ decisionError: null }));
-  fireEvent.click(screen.getByRole('tab', { name: 'Ads' }));
-  const { onRunning } = h.panel.mock.lastCall![0] as { onRunning: (running: boolean) => void };
   expect(h.read.mock.lastCall![0]).toMatchObject({ paused: false });
-  act(() => onRunning(true));
+  let answer = () => {};
+  const { sessionId } = h.panel.mock.lastCall![0] as { sessionId: string | null };
+  const batch = {
+    chat: sessionId ?? 'demo',
+    decision: 'approve' as const,
+    changes: [DEMO_AD_CHANGES.budget],
+    decide: () => new Promise<void>((resolve) => (answer = resolve)),
+    onRefused: () => {},
+    onDecided: () => {},
+  };
+  let ran = Promise.resolve();
+  act(() => void (ran = runBatch(batch)));
   expect(h.read.mock.lastCall![0]).toMatchObject({ paused: true });
-  act(() => onRunning(false));
+  expect(h.toast.success).not.toHaveBeenCalled();
+  await act(async () => {
+    answer();
+    await ran;
+  });
   expect(h.read.mock.lastCall![0]).toMatchObject({ paused: false });
+  expect(h.toast.success).toHaveBeenCalledExactlyOnceWith('1 change confirmed on the ad network.', expect.anything());
 });

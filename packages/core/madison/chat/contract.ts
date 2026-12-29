@@ -105,6 +105,8 @@ export interface ChatSession {
   lastTurn?: 'success' | 'error' | 'interrupted' | null;
   /** Whether it waits for a person: by its status, or by a card that is open before the status says so. Only the list of chats has it. */
   asks?: boolean;
+  /** An ad change that a person confirmed there failed, or its result is unknown, and nobody dismissed it. Only the list of chats has it. */
+  adTrouble?: 'failed' | 'unknown' | null;
 }
 
 /** A chat in Deleted: staff can restore it until `purgeAt`, when the daily purge removes it for good. `canPurge`: this person may do that now. */

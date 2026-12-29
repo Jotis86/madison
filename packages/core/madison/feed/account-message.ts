@@ -1,3 +1,4 @@
+import { companyOf, type JobFailure, type ModelProviderName, planOf } from '@madison/errors';
 import { localMoment } from '../../limits/retry-time';
 import { MADISON_PLATFORM_LABELS, type MadisonPlatform } from '../config';
 import { dayRange } from '../format';
@@ -16,7 +17,41 @@ export const unreadOf = (kind: SweepKind): string => (kind === 'weekly' ? 'any d
 /** In History, when the checks of an ad account started again. */
 export const changesMissed = (from: string, to: string): string => `Changes made between ${from} and ${to} are not in this list`;
 
-/** What keeps Madison from the numbers of one ad account, for the person who looks. */
+/** Why the daily review gave no report. `own-limit`: a cap of the workspace, for a day or a month, with the time when it starts again. */
+export type ReviewFailure =
+  | { reason: JobFailure['kind']; provider: ModelProviderName | null }
+  | { reason: 'own-limit'; provider: null; per: 'day' | 'month' | null; startsAgain: string | null };
+type Reason = ReviewFailure['reason'];
+
+/** What a person can end, in this order: one message for all of them names the first. */
+const BY_PERSON = [
+  'credit',
+  'limit',
+  'no-key',
+  'key',
+  'login',
+  'model',
+  'no-quota',
+  'feature',
+  'place',
+  'plan',
+  'day',
+] as const satisfies Reason[];
+const REASONS: readonly Reason[] = [
+  ...BY_PERSON,
+  'own-limit',
+  'request',
+  'too-long',
+  'time',
+  'overloaded',
+  'busy',
+  'down',
+  'answer',
+  'other',
+];
+export const isEndedByPerson = (reason: Reason): boolean => (BY_PERSON as readonly Reason[]).includes(reason);
+
+/** What keeps Madison from the numbers of one ad account, or from its report, for the person who looks. */
 export type AccountMessage =
   /** Its connection was removed in Zernio, so nothing is checked. `nextAt`: when Madison looks for the connection again. */
   | { kind: 'stopped'; nextAt: string | null }
@@ -24,16 +59,90 @@ export type AccountMessage =
   | { kind: 'not-active' }
   /** The last daily check read no numbers. `since`: the first check in a row that did. `nextAt`: the next try, null when none is planned. */
   | { kind: 'no-report'; since: string; nextAt: string | null; tooMuch: boolean }
+  /** The numbers are there, and Madison's review of them failed. `since`: the first in a row that did. `nextAt`: the next daily check. */
+  | (ReviewFailure & { kind: 'no-review'; since: string; nextAt: string | null })
   /** The daily report is there, without the numbers of some older days. */
   | { kind: 'missing-days'; missing: MissingDays };
 
 /** One message for an ad account at a time: the first of these that is true. An ended login goes before the others, and has its own bar. */
-const ORDER: ReadonlyArray<AccountMessage['kind']> = ['stopped', 'not-active', 'no-report', 'missing-days'];
+const ORDER: ReadonlyArray<AccountMessage['kind']> = ['stopped', 'not-active', 'no-report', 'no-review', 'missing-days'];
 
 export const firstMessage = (messages: ReadonlyArray<AccountMessage | null>): AccountMessage | null =>
   ORDER.flatMap((kind) => messages.filter((message) => message?.kind === kind))[0] ?? null;
 
 const dayOf = (at: Date, timeZone: string | undefined): string => new Intl.DateTimeFormat('en-CA', { timeZone }).format(at);
+
+export type NoReview = Extract<AccountMessage, { kind: 'no-review' }>;
+
+/** The one message for the failed reviews of all ad accounts in view: the first reason, since a day on which none of them had a report. */
+export function firstReview(reviews: readonly NoReview[]): NoReview | null {
+  const [first] = [...reviews].sort((a, b) => REASONS.indexOf(a.reason) - REASONS.indexOf(b.reason));
+  const since = reviews.map((one) => one.since).sort();
+  return first ? { ...first, since: since.at(-1)! } : null;
+}
+
+/** What an owner changes in Settings to end the reason. */
+export function reviewFix(reason: Reason): 'add-key' | 'key' | 'login' | 'model' | null {
+  if (reason === 'no-key') return 'add-key';
+  if (reason === 'key' || reason === 'login') return reason;
+  return isEndedByPerson(reason) && reason !== 'credit' && reason !== 'limit' ? 'model' : null;
+}
+
+/** Why there is no report and what comes next, in one sentence for an owner, and in one that says who does it for anybody else. */
+function reviewWords(message: NoReview, { isOwner, at, now }: { isOwner: boolean; at: (iso: string) => string; now: Date }): string {
+  const { reason, provider, nextAt } = message;
+  const company = provider ? companyOf(provider) : 'the model provider';
+  const plan = provider ? planOf(provider) : 'model';
+  const say = (owner: string, member: string) => (isOwner ? owner : `an owner must ${member}`);
+  const next = !nextAt ? '' : ` The next one comes ${new Date(nextAt) > now ? at(nextAt) : 'soon'}.`;
+  switch (reason) {
+    case 'credit':
+      return `${say(`add credit at ${company}.`, `add credit at ${company}.`)}${next}`;
+    case 'limit':
+      return `${say(`check your key and billing at ${company}.`, `check the key and billing at ${company}.`)}${next}`;
+    case 'no-key':
+      return provider ? say(`add your ${company} key.`, `add the ${company} key.`) : 'add the key of your model endpoint.';
+    case 'key':
+      return say(`${company} refused your key.`, `change the ${company} key.`);
+    case 'login':
+      return say(`log in to ${company} again.`, `log in to ${company} again.`);
+    case 'plan':
+      return `${isOwner ? 'your' : 'the'} ${plan} plan reached its limit.`;
+    case 'no-quota':
+      return say(`your ${company} key has no quota for this model.`, 'choose another model.');
+    case 'day':
+      return `${isOwner ? 'your' : 'the'} ${company} key used all its calls for the day.`;
+    case 'model':
+      return say('your key cannot use the chosen model.', 'choose another model.');
+    case 'feature':
+      return say(`your ${company} organization does not allow a feature that Madison needs.`, 'choose another provider.');
+    case 'place':
+      return say(`${company} does not offer its API here.`, 'choose another provider.');
+    case 'request':
+      return 'this is a fault in Madison.';
+    case 'too-long':
+      return 'there was more data than the model reads at once.';
+    case 'overloaded':
+      return `${company} was busy.${next}`;
+    case 'down':
+      return `${company} did not answer.${next}`;
+    case 'busy':
+      return `${company} got too many calls from your key.${next}`;
+    case 'time':
+      return `Madison ran out of time.${next}`;
+    case 'answer':
+      return `Madison's answer had a mistake.${next}`;
+    case 'other':
+      return `the review did not finish.${next}`;
+    case 'own-limit': {
+      const { per, startsAgain } = message;
+      const used = per ? `this workspace used its limit for the ${per}.` : 'this workspace reached its limit.';
+      if (!startsAgain) return used;
+      // A limit can last longer than the next check.
+      return nextAt && startsAgain > nextAt ? `${used} Madison starts again ${at(startsAgain)}.` : `${used}${next}`;
+    }
+  }
+}
 
 /** The words of a message. The days and times are the reader's own, unless a zone is named. */
 export function messageWords(
@@ -42,20 +151,27 @@ export function messageWords(
     platform,
     isBack = false,
     mayConnect = true,
+    isOnly = false,
     now = new Date(),
     timeZone,
   }: {
     platform: MadisonPlatform;
     /** With `stopped`: the connection is there again, and the next check starts the others. */
     isBack?: boolean;
-    /** Only an owner connects an ad account. Null while the page does not know who looks. */
+    /** Only an owner connects an ad account, or changes the key and the model. Null while the page does not know who looks. */
     mayConnect?: boolean | null;
+    /** With `no-review`: no ad account in view has a report, so none is named. */
+    isOnly?: boolean;
     now?: Date;
     timeZone?: string;
   },
 ): { title: string; text: string | null } {
   const name = MADISON_PLATFORM_LABELS[platform];
   const at = (iso: string) => localMoment(new Date(iso), now, timeZone);
+  const fromDay = (since: string) => {
+    const from = dayOf(new Date(since), timeZone);
+    return from === dayOf(now, timeZone) ? 'today' : `since ${dayRange(from, from)}`;
+  };
   switch (message.kind) {
     case 'stopped':
       if (!isBack)
@@ -74,13 +190,17 @@ export function messageWords(
       };
     case 'no-report': {
       const { since, nextAt, tooMuch } = message;
-      const from = dayOf(new Date(since), timeZone);
       const next = !nextAt ? '' : new Date(nextAt) > now ? ` Madison tries again ${at(nextAt)}.` : ' Madison tries again soon.';
       return {
-        title: `No daily report of ${name} ${from === dayOf(now, timeZone) ? 'today' : `since ${dayRange(from, from)}`}`,
+        title: `No daily report of ${name} ${fromDay(since)}`,
         text: `${tooMuch ? 'Meta has too much data to send at once.' : `Madison could not read the numbers of ${name}.`}${next}`,
       };
     }
+    case 'no-review':
+      return {
+        title: `No daily report ${isOnly ? '' : `of ${name} `}${fromDay(message.since)}: ${reviewWords(message, { isOwner: mayConnect === true, at, now })}`,
+        text: null,
+      };
     case 'missing-days':
       return { title: missingDaysText(message.missing), text: null };
   }

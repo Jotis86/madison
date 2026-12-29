@@ -8,7 +8,6 @@ import { Callout } from '@/components/ui/callout';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { useConfirm } from '@/components/ui/confirm-dialog';
-import { toast } from '@/components/ui/sonner';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import { StatusDot } from '@/components/ui/status-dot';
@@ -31,8 +30,10 @@ import {
   type StagedAdChange,
 } from './ad-change-tree';
 import { AdChangeSummary, describeCounts } from './AdChangeSummary';
-import { canMoveSpend, ChangeLine, changeSummaryLine, idOfUnnamed, titleOf, warningsOf, type ChangeActions } from './ChangeLine';
-import { decideAdChange, listAdChanges } from './chat-api';
+import { canMoveSpend, ChangeLine, changeSummaryLine, idOfUnnamed, warningsOf, type ChangeActions } from './ChangeLine';
+import { isSending, runBatch, stopBatch, useAdBatch, type Batch, type DecideChange, type Standing } from './ad-batch';
+import { decideAdChange, dismissAdChange, listAdChanges, type PushedChange } from './chat-api';
+import { OpenChangesList } from './PushedChanges';
 import {
   confirmLines,
   dailyBudgetImpact,
@@ -42,7 +43,6 @@ import {
   selectionNotes,
   type BudgetImpact,
   type Decision,
-  type RowState,
 } from './staged-change-view';
 
 /** A dialog's text, one sentence a line. */
@@ -58,18 +58,11 @@ const Lines = ({ lines }: { lines: string[] }) => (
 
 const AD_CHANGES_QUERY_KEY = [...MADISON_QUERY_KEY, 'ad-changes'];
 const REFRESH_MS = 30_000;
+const DEMO_CHAT = 'demo';
+const NO_CHANGES: PushedChange[] = [];
+const NO_STANDING: Standing = new Map();
 /** Past this many changes each one starts folded to a few lines, so the list can be scanned. */
 const OPEN_UP_TO = 20;
-
-/** Sends one decision; the demo passes a fake, so nothing it shows reaches an ad network. */
-export type DecideChange = (input: { changeId: string; decision: Decision; seen?: string }) => Promise<void>;
-
-interface Batch {
-  decision: Decision;
-  order: StagedAdChange[];
-  states: Map<string, RowState>;
-  finished: boolean;
-}
 
 /** The changes this conversation staged that wait on staff. Read again when Madison's turn ends, since that is when it stages, and on a timer in case someone decided elsewhere. */
 export function useStagedAdChanges({
@@ -336,24 +329,6 @@ function PlatformBlock({
   );
 }
 
-function batchSummary(batch: Batch): { tone: 'success' | 'danger'; text: string; failures: { name: string; message: string }[] } {
-  const failures = batch.order.flatMap((change) => {
-    const state = batch.states.get(change.id);
-    return state?.kind === 'failed'
-      ? [{ name: `${titleOf(change)}${change.targetName ? `, ${change.targetName}` : ''}`, message: state.message }]
-      : [];
-  });
-  const done = batch.order.length - failures.length;
-  const verb = batch.decision === 'approve' ? 'confirmed on the ad network' : 'discarded';
-  if (failures.length === 0) return { tone: 'success', text: `${plural(done, 'change', 'changes')} ${verb}.`, failures };
-  return {
-    tone: 'danger',
-    // Not "not confirmed": after some errors the change can be on the ad network. The reason of each one says it.
-    text: `${plural(done, 'change', 'changes')} ${verb}, ${failures.length} ${batch.decision === 'approve' ? 'with a problem' : 'not discarded'}.`,
-    failures,
-  };
-}
-
 const LEVEL_TABS: { value: Exclude<LevelFilter, 'all'>; label: string }[] = [
   { value: 'campaign', label: 'Campaigns' },
   { value: 'ad_group', label: 'Ad groups' },
@@ -367,44 +342,6 @@ function levelItems(changes: StagedAdChange[]): SubNavItem<LevelFilter>[] {
   const tabs = [...LEVEL_TABS, { value: 'other' as const, label: others.every(isKeywordWrite) ? 'Keywords' : 'Other' }];
   const present = tabs.filter(({ value }) => counts[value] > 0).map((tab) => ({ ...tab, count: counts[tab.value] }));
   return present.length > 1 ? [{ value: 'all', label: 'All', count: changes.length }, ...present] : [];
-}
-
-/**
- * Decides the changes one after another, parents first, with the one-change call (there is no batch call), and keeps
- * going past a refusal so one stale change never blocks the rest. Each row shows its own result.
- */
-function useBatchDecision({ decide, onRefused }: { decide: DecideChange; onRefused: (changeId: string) => void }) {
-  const queryClient = useQueryClient();
-  const [batch, setBatch] = useState<Batch | null>(null);
-  const run = async ({ decision, changes }: { decision: Decision; changes: StagedAdChange[] }) => {
-    const order = batchOrder(changes);
-    const states = new Map<string, RowState>(order.map((change) => [change.id, { kind: 'waiting', decision }]));
-    const show = (finished: boolean) => setBatch({ decision, order, states: new Map(states), finished });
-    for (const change of order) {
-      states.set(change.id, { kind: 'running', decision });
-      show(false);
-      try {
-        await decide({ changeId: change.id, decision, ...(decision === 'approve' ? { seen: change.version } : {}) });
-        states.set(change.id, { kind: 'done', decision });
-      } catch (failure) {
-        states.set(change.id, { kind: 'failed', decision, message: failure instanceof Error ? failure.message : String(failure) });
-        if (decision === 'approve') onRefused(change.id);
-      }
-    }
-    show(true);
-    // The result is also a toast, with the reason of each change that failed: a refused approve can end the change, and
-    // the list read again then no longer has its row.
-    const { tone, text, failures } = batchSummary({ decision, order, states, finished: true });
-    if (tone === 'success') toast.success(text, { duration: 8000 });
-    else
-      toast.error(text, {
-        description: failures.map(({ name, message }) => `${name}: ${message}`).join('; '),
-        duration: 20000,
-      });
-    await queryClient.invalidateQueries({ queryKey: AD_CHANGES_QUERY_KEY });
-  };
-  const settled = batch ? [...batch.states.values()].filter((state) => state.kind === 'done' || state.kind === 'failed').length : 0;
-  return { batch, run, running: batch !== null && !batch.finished, settled };
 }
 
 /** The time the chips read, again every minute: a change can expire while the panel is open. */
@@ -447,6 +384,7 @@ function Footer({
   disabledReason,
   onSelectAll,
   onDecide,
+  onStop,
 }: {
   selected: number;
   selectable: number;
@@ -459,8 +397,11 @@ function Footer({
   disabledReason: string | undefined;
   onSelectAll: (on: boolean) => void;
   onDecide: (decision: Decision) => void;
+  /** Ends a batch whose rest only waits; null while one is being sent. */
+  onStop: (() => void) | null;
 }) {
   const progress = batch && running ? `${Math.min(settled + 1, batch.order.length)} of ${batch.order.length}` : null;
+  const isWaiting = batch !== null && !isSending(batch) && [...batch.states.values()].some(({ kind }) => kind === 'held');
   const none = selected === 0 ? 'Nothing selected' : undefined;
   const blocked = disabledReason ?? none;
   const all = selectable > 0 && selected === selectable;
@@ -487,14 +428,20 @@ function Footer({
         </div>
       </div>
       <div className="flex items-center gap-1.5">
-        <Button variant="ghost" disabled={blocked !== undefined} onClick={() => onDecide('reject')} title={blocked}>
-          {running && batch?.decision === 'reject' ? `Discarding ${progress}…` : `Discard ${selected}`}
-        </Button>
+        {onStop ? (
+          <Button variant="ghost" onClick={onStop}>
+            Stop
+          </Button>
+        ) : (
+          <Button variant="ghost" disabled={blocked !== undefined} onClick={() => onDecide('reject')} title={blocked}>
+            {running && batch?.decision === 'reject' ? `Discarding ${progress}…` : `Discard ${selected}`}
+          </Button>
+        )}
         <Button className="flex-1" disabled={blocked !== undefined} onClick={() => onDecide('approve')} title={blocked}>
           {running && batch?.decision === 'approve' ? (
             <>
               <Spinner />
-              Confirming {progress}…
+              {isWaiting ? 'Waiting to send' : 'Confirming'} {progress}…
             </>
           ) : (
             `Confirm ${plural(selected, 'change', 'changes')}`
@@ -515,7 +462,7 @@ function BatchList({ changes }: { changes: StagedAdChange[] }) {
   );
   const more = changes.length - rows.length;
   return (
-    <div className="max-h-60 overflow-y-auto rounded-md border border-border">
+    <div className="relative max-h-60 overflow-y-auto rounded-md border border-border">
       <ul aria-label="Changes in this batch" className="divide-y divide-border type-body-14">
         {rows.map((change) => {
           const name = change.targetName ?? change.ad?.name ?? change.adGroup?.name ?? change.campaign?.name ?? null;
@@ -552,7 +499,9 @@ export function AdChangesPanel({
   decide = decideAdChange,
   canDecide = true,
   onAsk = null,
-  onRunning,
+  sessionId = null,
+  confirmed = NO_CHANGES,
+  standing = NO_STANDING,
 }: {
   changes: StagedAdChange[];
   loading: boolean;
@@ -564,8 +513,12 @@ export function AdChangesPanel({
   canDecide?: boolean;
   /** Puts a request about one change in the composer. */
   onAsk?: ((text: string) => void) | null;
-  /** Tells the sidebar that a batch runs, so it stays open until the batch ends. */
-  onRunning?: (running: boolean) => void;
+  /** The chat of the changes; null in the demo. */
+  sessionId?: string | null;
+  /** The confirmed changes that are not on the ad network (yet). */
+  confirmed?: PushedChange[];
+  /** How each confirmed change stands. */
+  standing?: Standing;
 }) {
   const confirm = useConfirm();
   const queryClient = useQueryClient();
@@ -579,17 +532,21 @@ export function AdChangesPanel({
   const [choices, setChoices] = useState<ReadonlyMap<string, boolean>>(new Map());
   const choose = (ids: string[], on: boolean) => setChoices((current) => new Map([...current, ...ids.map((id) => [id, on] as const)]));
   // A change that was not confirmed loses its tick: a second click takes it only after a new look.
-  const { batch, run, running, settled } = useBatchDecision({ decide, onRefused: (id) => choose([id], false) });
-  useEffect(() => {
-    onRunning?.(running);
-    return () => onRunning?.(false);
-  }, [running, onRunning]);
-  // While a batch runs, a change it decided stays on screen with its mark even if the list is read again meanwhile.
-  const shown = running && batch ? [...changes, ...batch.order.filter((change) => !changes.some(({ id }) => id === change.id))] : changes;
+  const chat = sessionId ?? DEMO_CHAT;
+  const batch = useAdBatch(chat);
+  const running = batch !== null && !batch.finished;
+  const settled = batch ? [...batch.states.values()].filter(({ kind }) => ['done', 'started', 'failed'].includes(kind)).length : 0;
+  // The list of the staged changes is read less often than the one of the confirmed ones.
+  const staged = changes.filter(({ id }) => !['in_progress', 'pushed'].includes(standing.get(id) ?? ''));
+  // While a batch runs, a change it decided stays on screen with its mark until the list of the confirmed ones has it.
+  const decidedNow = running ? batch.order.filter(({ id }) => !standing.has(id) && !changes.some((change) => change.id === id)) : [];
+  const shown = [...staged, ...decidedNow];
+  const inList = new Set(shown.map(({ id }) => id));
+  const open = confirmed.filter(({ changeId }) => !inList.has(changeId));
   const tabs = levelItems(shown);
   const level = tabs.some((tab) => tab.value === filter) ? filter : 'all';
   const platforms = groupByPlatform(buildAdChangeTree({ changes: shown, filter: level }));
-  const decided = (change: StagedAdChange) => batch?.states.get(change.id)?.kind === 'done';
+  const decided = (change: StagedAdChange) => ['done', 'started'].includes(batch?.states.get(change.id)?.kind ?? '');
   // The selection is what the level tab shows: a confirm never takes changes that are not on screen.
   const inView = level === 'all' ? shown : shown.filter((change) => (change.level ?? 'other') === level);
   const selectable = inView.filter((change) => isDecidable({ change, now }) && !decided(change));
@@ -602,7 +559,7 @@ export function AdChangesPanel({
       ? 'Madison is still answering'
       : running
         ? 'A batch is running'
-        : changes.length === 0
+        : staged.length === 0
           ? 'Nothing staged'
           : undefined;
 
@@ -624,7 +581,31 @@ export function AdChangesPanel({
             extra: <BatchList changes={picked} />,
             confirmLabel: `Discard ${count}`,
           });
-    if (approved) await run({ decision, changes: picked });
+    if (!approved) return;
+    await runBatch({
+      chat,
+      decision,
+      changes: picked,
+      decide,
+      onRefused: (id) => choose([id], false),
+      onDecided: () => queryClient.invalidateQueries({ queryKey: [...AD_CHANGES_QUERY_KEY, sessionId, 'pushed'] }),
+    });
+    await queryClient.invalidateQueries({ queryKey: AD_CHANGES_QUERY_KEY });
+  };
+
+  const onDismiss = async ({ changeId }: PushedChange) => {
+    if (!sessionId) return;
+    setDiscardError(null);
+    try {
+      await dismissAdChange({ changeId, sessionId });
+    } catch (failure) {
+      setDiscardError(failure instanceof Error ? failure.message : String(failure));
+    }
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: [...AD_CHANGES_QUERY_KEY, sessionId, 'pushed'] }),
+      // The mark of the chat.
+      queryClient.invalidateQueries({ queryKey: [...MADISON_QUERY_KEY, 'chat', 'sessions'] }),
+    ]);
   };
 
   const onDiscard = async (change: StagedAdChange) => {
@@ -642,6 +623,7 @@ export function AdChangesPanel({
       selectable.map(({ id }) => id),
       on,
     );
+  const dismiss = canDecide ? (row: PushedChange) => void onDismiss(row) : null;
   const actions: ChangeActions = {
     states: batch?.states ?? null,
     onDiscard: disabledReason ? null : (change) => void onDiscard(change),
@@ -658,7 +640,8 @@ export function AdChangesPanel({
       {tabs.length > 0 ? (
         <SubNav aria-label="Change level" size="sm" items={tabs} value={level} onChange={setFilter} className="shrink-0 px-1.5" />
       ) : null}
-      <div role="tabpanel" className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-1.5">
+      {/* `relative`: a text for a screen reader is absolute, and scrolls with the panel only when it is placed from it. */}
+      <div role="tabpanel" className="relative flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-1.5">
         {error ? <Callout tone="danger">{error}</Callout> : null}
         {discardError ? <Callout tone="danger">{discardError}</Callout> : null}
         {loading ? (
@@ -666,14 +649,16 @@ export function AdChangesPanel({
             <Skeleton className="h-(--size-control-md) w-full" />
             <Skeleton className="h-(--size-control-md) w-full" />
           </div>
-        ) : shown.length === 0 && !error ? (
+        ) : shown.length === 0 && open.length === 0 && !error ? (
           <EmptyState>No staged ad changes</EmptyState>
         ) : (
           <>
-            <AdChangeSummary changes={shown} />
+            <OpenChangesList rows={open.filter(({ outcome }) => outcome !== 'unknown')} onDismiss={dismiss} />
+            {shown.length > 0 ? <AdChangeSummary changes={shown} /> : null}
             {platforms.map((node) => (
               <PlatformBlock key={node.platform} {...node} {...actions} />
             ))}
+            <OpenChangesList rows={open.filter(({ outcome }) => outcome === 'unknown')} onDismiss={dismiss} />
           </>
         )}
       </div>
@@ -689,6 +674,7 @@ export function AdChangesPanel({
           disabledReason={disabledReason}
           onSelectAll={onSelectAll}
           onDecide={(decision) => void onDecide(decision)}
+          onStop={running && !isSending(batch) ? () => stopBatch(chat) : null}
         />
       ) : null}
     </>

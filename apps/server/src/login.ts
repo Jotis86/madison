@@ -4,11 +4,12 @@
 import { query } from '@anthropic-ai/claude-agent-sdk'
 import type { Options } from '@anthropic-ai/claude-agent-sdk'
 import { existsSync } from 'node:fs'
-import { refusesOnlyContextManagement } from '@madison/errors'
+import { programLineForLog, refusesOnlyContextManagement } from '@madison/errors'
 import { agentStatusExec, claudeLogin, claudeVersion, type ClaudeLogin } from './agent-user.ts'
 import { loginSource, withoutLogins } from './anthropic-key.ts'
 import type { Config } from './config.ts'
 import { childEnv } from './guard.ts'
+import { type LastCalls, modelErrorForLog } from './last-calls.ts'
 import { featureStart, forgetRefusedFeature, noteRefusedFeature, resultError } from './refused-feature.ts'
 import { smallTurnOptions } from './titles.ts'
 
@@ -175,10 +176,14 @@ export class LoginWatch {
     return this.opts.prove('subscription')
   }
 
-  /** A check that starts after the one that runs now: the credential changed, and a check that started before has the old one. */
+  /**
+   * The credential changed: a check that starts after the one that runs now, which has the old one. A refusal of the old one says nothing
+   * of the new one.
+   */
   async recheck(): Promise<LoginReport> {
     await this.checking?.catch(() => {})
     this.proven = false
+    this.wasRefused = false
     return this.check()
   }
 
@@ -254,13 +259,16 @@ export async function proveLogin(
   log: (msg: string) => void,
   run: typeof query = query,
   which?: 'subscription',
+  lastCalls: LastCalls | null = null,
 ): Promise<LoginProof> {
   const abort = new AbortController()
   const timer = setTimeout(() => abort.abort(), PROVE_TIMEOUT_MS)
   let proof: LoginProof = 'unclear'
   const start = featureStart()
+  // The login of `claude auth login` is no API key.
+  const call = which === 'subscription' ? null : lastCalls?.start('claude')
   try {
-    const small = smallTurnOptions(cfg, (line) => log(`claude login: stderr: ${line.slice(0, 500)}`), log)
+    const small = smallTurnOptions(cfg, (line) => log(`claude login: stderr: ${programLineForLog('claude', line)}`), log)
     const options: Options = {
       ...small,
       ...(which === 'subscription' ? { env: withoutLogins(small.env ?? {}) } : {}),
@@ -269,19 +277,24 @@ export async function proveLogin(
       systemPrompt: 'Reply with OK only.',
       abortController: abort,
     }
+    let type: string | null = null
     for await (const m of run({ prompt: 'OK?', options })) {
+      if (m.type === 'assistant') type = m.error ?? null
       if (m.type === 'assistant' && m.error) proof = isLoginError(m.error) ? 'refused' : ACCEPTED_ERRORS.has(m.error) ? 'works' : 'unclear'
       if (m.type !== 'result') continue
       // A feature that is off for the organization is refused only after the login was accepted.
       const refused = refusesOnlyContextManagement(resultError(m))
-      if ((m.subtype === 'success' && !m.is_error) || refused) proof = 'works'
+      const ok = m.subtype === 'success' && !m.is_error
+      if (ok || refused) proof = 'works'
+      if (ok) call?.worked()
+      else if (!abort.signal.aborted) call?.failed({ type, text: resultError(m) })
       // The login of `claude auth login` does not work here while another one wins.
       if (which !== 'subscription') noteRefusedFeature(resultError(m), start, log)
       break
     }
   } catch (err) {
     // After a failed result the SDK throws too; what the message said counts.
-    if (proof === 'unclear') log(`claude login: the test call failed: ${(err as Error).message.split('\n')[0]}`)
+    if (proof === 'unclear') log(`claude login: the test call failed: ${modelErrorForLog('claude', (err as Error).message).split('\n')[0]}`)
   } finally {
     clearTimeout(timer)
     abort.abort()
@@ -289,14 +302,14 @@ export async function proveLogin(
   return proof
 }
 
-export function createLoginWatch(cfg: Config, log: (msg: string) => void): LoginWatch {
+export function createLoginWatch(cfg: Config, log: (msg: string) => void, lastCalls: LastCalls | null = null): LoginWatch {
   const agent = cfg.agentUser
   return new LoginWatch({
     status: () =>
       agent
         ? claudeLogin(agent.claudeExecutable, cfg.agentCwd, childEnv(), agentStatusExec(agent))
         : claudeLogin(cfg.claudeExecutable, cfg.agentCwd, childEnv()),
-    prove: (which) => proveLogin(cfg, log, undefined, which),
+    prove: (which) => proveLogin(cfg, log, undefined, which, lastCalls),
     setup: readSetup(),
     log,
   })

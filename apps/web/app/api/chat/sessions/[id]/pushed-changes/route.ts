@@ -3,8 +3,10 @@ import { z } from 'zod';
 
 import { withWorkspace } from '@madison/core/db/client';
 import { activeCompanyConfig } from '@madison/core/madison/active-workspace';
-import { listPushedChanges } from '@madison/core/madison/chat/pushed-changes';
+import { type ConfirmedChangeRow, listOpenChanges, listPushedChanges } from '@madison/core/madison/chat/confirmed-changes';
+import { settleAdChanges } from '@madison/core/madison/chat/settle-ad-changes';
 
+import { afterAnswer } from '@/libs/api/after-answer';
 import { NO_STORE, withApiErrors, zodToApiError } from '@/libs/api/route';
 import { requireStaffApi } from '@/libs/auth';
 import { type IdSegment, parseSessionId, requireChatSession } from '@/libs/chat/params';
@@ -16,24 +18,31 @@ const querySchema = z.object({ offset: z.coerce.number().int().min(0).max(100_00
 const digitsOf = (account: string) => account.replace(/\D/g, '');
 
 /**
- * The ad changes of this conversation that a person confirmed, newest first, from the audit log (chat/pushed-changes.ts). It asks Zernio
- * nothing. Everyone who sees the conversation sees them.
+ * The ad changes of this conversation that a person confirmed, newest first, from the audit log (chat/confirmed-changes.ts): `changes` are on the
+ * ad network, and `open` are the newest that are not: in progress, failed, or with no known result. The answer does not wait for Zernio: it
+ * is asked after it, and the next read has what it said. Everyone who sees the conversation sees them.
  */
 export const GET = withApiErrors('chat/pushed-changes', async (req: NextRequest, segment: IdSegment) => {
   const staff = await requireStaffApi();
   const sessionId = await parseSessionId(segment);
-  await requireChatSession({ workspaceId: staff.workspaceId, sessionId });
+  const { workspaceId } = staff;
+  await requireChatSession({ workspaceId, sessionId });
   const input = Object.fromEntries(req.nextUrl.searchParams);
   const query = querySchema.safeParse(input);
   if (!query.success) throw zodToApiError(query.error, { input });
-  const rows = await withWorkspace(staff.workspaceId, (db) =>
-    listPushedChanges(db, { workspaceId: staff.workspaceId, sessionId, limit: PAGE, offset: query.data.offset }),
-  );
+  const [rows, open] = await withWorkspace(workspaceId, async (db) => [
+    await listPushedChanges(db, { workspaceId, sessionId, limit: PAGE, offset: query.data.offset }),
+    await listOpenChanges(db, { workspaceId, sessionId, limit: PAGE }),
+  ]);
+  if (open.length > 0) afterAnswer(() => settleAdChanges({ workspaceId, sessionId }));
   const accounts = activeCompanyConfig().accounts ?? [];
-  const changes = rows.slice(0, PAGE).map(({ at, ...row }) => ({
+  const shown = ({ at, ...row }: ConfirmedChangeRow) => ({
     ...row,
     at: at.toISOString(),
     currency: accounts.find(({ customerId }) => row.change && digitsOf(customerId) === digitsOf(row.change.adAccountId))?.currency ?? null,
-  }));
-  return NextResponse.json({ changes, more: rows.length > PAGE }, { headers: NO_STORE });
+  });
+  return NextResponse.json(
+    { changes: rows.slice(0, PAGE).map(shown), more: rows.length > PAGE, open: open.slice(0, PAGE).map(shown) },
+    { headers: NO_STORE },
+  );
 });

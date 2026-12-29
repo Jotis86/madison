@@ -124,6 +124,19 @@ describe('the list of chats where it has no room beside the chat', () => {
     expect(opener().textContent?.trim()).toBe('Conversations');
   });
 
+  it('says of a chat if an ad change failed or if its result is unknown', async () => {
+    show([
+      chat('a', 'Brand campaign', { adTrouble: 'failed' }),
+      chat('b', 'Search terms', { adTrouble: 'unknown' }),
+      chat('c', 'Quotes', { adTrouble: null }),
+    ]);
+    const drawer = await openDrawer();
+    expect(drawer.getAllByTitle(/ad change/).map(({ title }) => title)).toEqual([
+      'An ad change failed',
+      'The result of an ad change is unknown',
+    ]);
+  });
+
   it('asks before a delete, and the drawer stays open after it', async () => {
     show([chat('a', 'Brand campaign')]);
     const drawer = await openDrawer();

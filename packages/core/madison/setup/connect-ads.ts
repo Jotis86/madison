@@ -32,6 +32,7 @@ import {
   ZERNIO_CHANGED,
 } from './connect-contract';
 import type { AdsConnection } from './contract';
+import { readEndedLogin } from './ended-login';
 import { readZernioSource } from '../zernio-login/known-workspace';
 import { type LockingDb, takeLoginLock } from '../zernio-login/lock';
 import { sameSource } from '../zernio-login/zernio-source';
@@ -100,6 +101,11 @@ export async function readAdAccountList(
       noteBusy(error);
       logger.warn('[madison/setup] a later page of a list of ad accounts not read', { platform, status: statusOf(error) });
     };
+    // Zernio lists the ad accounts that it keeps, so a connection with a dead login has a good list. Not known is as Zernio says.
+    const ended = readEndedLogin(zernio, platform).catch((error: unknown) => {
+      logger.warn('[madison/setup] the last login of a connection not read', { platform, status: statusOf(error) });
+      return null;
+    });
     const all = await pages(
       (cursor) => zernio.get('/account-health', { platform: CONNECTION_PLATFORM[platform], limit: PAGE, cursor }, accountsSchema),
       {
@@ -107,7 +113,10 @@ export async function readAdAccountList(
         isEnough: only.length > 0 ? (page) => only.every((id) => page.some((connection) => connection.id === id)) : undefined,
       },
     );
-    const connections = only.length > 0 ? all.filter(({ id }) => only.includes(id)) : all;
+    const endedId = (await ended)?.connection;
+    const connections = (only.length > 0 ? all.filter(({ id }) => only.includes(id)) : all).map((one) =>
+      one.id === endedId ? { ...one, needsReconnect: true } : one,
+    );
     // An ad account that two connections reach is listed once, with a connection that works.
     connections.sort((a, b) => Number(a.needsReconnect) - Number(b.needsReconnect));
     // In the order of the connections, whichever answers first.

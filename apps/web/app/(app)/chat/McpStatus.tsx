@@ -56,7 +56,10 @@ export function McpStatus({ servers }: { servers: McpServer[] }) {
         className="inline-flex cursor-default items-center gap-1.5 whitespace-nowrap rounded px-2 text-xs tabular-nums text-muted-foreground outline-none duration-500 animate-in fade-in focus-visible:text-foreground"
       >
         <Dot health={overall} className={overall === 'broken' ? 'text-foreground' : undefined} />
-        {count} MCPs
+        <span>
+          {count}
+          <span className="@max-[19rem]:hidden"> MCPs</span>
+        </span>
       </span>
     </Tooltip>
   );

@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import { forgetConnects, newConnectState, openCloudConnect, recallConnect, rememberConnect, sealCloudConnect } from '../pending-connects';
 
-const HOUR = 60 * 60 * 1000;
+/** As long as Zernio keeps a login that was started. */
+const THREE_HOURS = 3 * 60 * 60 * 1000;
 
 beforeEach(forgetConnects);
 
@@ -12,10 +13,10 @@ describe('the logins that wait for the person to come back', () => {
     expect(states.size).toBe(50);
     for (const state of states) expect(state).toMatch(/^[0-9a-f]{32}$/);
   });
-  it('knows the login of a state it made, until an hour has passed, and nothing else', () => {
+  it('knows the login of a state it made, until 3 hours have passed, and nothing else', () => {
     rememberConnect('a'.repeat(32), 'google', 'c'.repeat(24), 1000);
-    expect(recallConnect('a'.repeat(32), 1000 + HOUR - 1)).toEqual({ platform: 'google', connectionId: 'c'.repeat(24) });
-    expect(recallConnect('a'.repeat(32), 1000 + HOUR)).toBeNull();
+    expect(recallConnect('a'.repeat(32), 1000 + THREE_HOURS - 1)).toEqual({ platform: 'google', connectionId: 'c'.repeat(24) });
+    expect(recallConnect('a'.repeat(32), 1000 + THREE_HOURS)).toBeNull();
     expect(recallConnect('b'.repeat(32), 1000)).toBeNull();
   });
   it('keeps at most 20, and lets the oldest go first', () => {
@@ -33,10 +34,10 @@ describe('the signed cookie of a login in the cloud', () => {
   const login = { workspaceId: 'ws-1', userId: 'u1', state: 'a'.repeat(32), platform: 'meta' as const, connectionId: 'c'.repeat(24) };
   const where = { workspaceId: 'ws-1', userId: 'u1', state: 'a'.repeat(32) };
 
-  it('opens for its workspace and state, until an hour has passed', () => {
+  it('opens for its workspace and state, until 3 hours have passed', () => {
     const cookie = sealCloudConnect(SECRET, login, 1000);
-    expect(openCloudConnect(SECRET, cookie, where, 1000 + HOUR - 1)).toEqual({ platform: 'meta', connectionId: 'c'.repeat(24) });
-    expect(openCloudConnect(SECRET, cookie, where, 1000 + HOUR)).toBeNull();
+    expect(openCloudConnect(SECRET, cookie, where, 1000 + THREE_HOURS - 1)).toEqual({ platform: 'meta', connectionId: 'c'.repeat(24) });
+    expect(openCloudConnect(SECRET, cookie, where, 1000 + THREE_HOURS)).toBeNull();
     expect(openCloudConnect(SECRET, cookie, { ...where, workspaceId: 'ws-2' }, 1000)).toBeNull();
     expect(openCloudConnect(SECRET, cookie, { ...where, state: 'b'.repeat(32) }, 1000)).toBeNull();
     expect(openCloudConnect(SECRET, cookie, { ...where, userId: 'u2' }, 1000)).toBeNull();
@@ -45,7 +46,7 @@ describe('the signed cookie of a login in the cloud', () => {
   it('opens for nothing that this app did not sign, as it signed it', () => {
     const cookie = sealCloudConnect(SECRET, login, 1000);
     const [payload, mac] = cookie.split('.');
-    const changed = Buffer.from(JSON.stringify({ ...login, workspaceId: 'ws-2', until: 1000 + HOUR })).toString('base64url');
+    const changed = Buffer.from(JSON.stringify({ ...login, workspaceId: 'ws-2', until: 1000 + THREE_HOURS })).toString('base64url');
     for (const forged of [
       undefined,
       '',

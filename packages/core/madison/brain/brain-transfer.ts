@@ -57,7 +57,7 @@ export async function importBrain({
 }): Promise<ImportResult> {
   const plan = await unreachableAs503(() => previewAgentBrainImport(zip));
   checkSettings(plan);
-  if (plan.token !== token)
+  if (plan.token !== token && !(mode === 'merge' && plan.example?.token === token))
     throw new ApiError({
       code: ErrorCodes.INVALID_RESOURCE_STATE,
       status: 409,

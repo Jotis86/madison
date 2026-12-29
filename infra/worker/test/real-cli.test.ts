@@ -32,9 +32,10 @@ const NOWHERE = 'http://127.0.0.1:9';
 /** Runs the real CLI in a folder of its own. The sandbox's three hosts are one local server here, which passes each request to the hook. */
 /**
  * `root`: a folder that stays between the runs of one chat, as the saved HOME does; without it, each run has its own. `plain`: the first run
- * gets no folder of Madison, as before the cloud had one. `silent`: a call to the model gets no answer. `env`: more of the CLI's environment.
+ * gets no folder of Madison, as before the cloud had one. `silent`: a call to the model gets no answer.
+ * `waitMs`: in place of the five minutes that Madison's settings of the Gemini CLI let a call wait.
  */
-type RealCli = { root?: string; plain?: boolean; silent?: boolean; env?: Record<string, string> };
+type RealCli = { root?: string; plain?: boolean; silent?: boolean; waitMs?: number };
 function realCli(bin: string, container: () => FakeContainer, opts: RealCli = {}): Program {
   return async ({ exec, out, request, killed }) => {
     const root = opts.root ?? mkdtempSync(join(BASE, 'madison-real-cli-'));
@@ -83,7 +84,9 @@ function realCli(bin: string, container: () => FakeContainer, opts: RealCli = {}
       for (const [path, content] of container().files) {
         if (!path.startsWith(`${HOME_DIR}/`)) continue;
         mkdirSync(dirname(local(path)), { recursive: true });
-        writeFileSync(local(path), local(content));
+        const wait = '"requestTimeoutMs": 300000';
+        if (opts.waitMs && path.endsWith('/.gemini/settings.json')) assert.ok(content.includes(wait));
+        writeFileSync(local(path), local(opts.waitMs ? content.replace(wait, `"requestTimeoutMs": ${opts.waitMs}`) : content));
       }
       // The images of the message, which the object writes as base64 (`base64 -d`).
       for (const [path, content] of container().files) {
@@ -104,7 +107,6 @@ function realCli(bin: string, container: () => FakeContainer, opts: RealCli = {}
           HTTPS_PROXY: NOWHERE,
           NO_PROXY: '127.0.0.1',
           ...env,
-          ...opts.env,
         },
         stdio: ['pipe', 'pipe', 'pipe'],
         // A process group of its own: the Gemini CLI starts itself again as a child, which a kill of the first process leaves alive.
@@ -273,7 +275,9 @@ function zernio(body: string): Response {
           capabilities: { tools: {} },
           serverInfo: { name: 'zernio', version: '1' },
         }
-      : { tools: [] };
+      : message.method === 'tools/call'
+        ? { content: [{ type: 'text', text: 'Two ad accounts.' }] }
+        : { tools: [{ name: 'accounts_list', description: 'The ad accounts', inputSchema: { type: 'object', properties: {} } }] };
   return Response.json({ jsonrpc: '2.0', id: message.id, result });
 }
 
@@ -315,8 +319,13 @@ for (const provider of ['claude', 'codex', 'gemini'] as const) {
   const model = MODEL[provider];
 
   /** One chat turn on the real CLI: how it ended, what the chat says, and the model calls that left the hook. */
-  const turn = async (answer: (url: string, body: string) => Response, message = 'How are my ads doing?', opts: RealCli = {}) => {
-    const h = harness({ deps: { modelChoice: async () => ({ provider, model: null }) } });
+  const turn = async (
+    answer: (url: string, body: string) => Response,
+    message = 'How are my ads doing?',
+    opts: RealCli = {},
+    chosen: string | null = null,
+  ) => {
+    const h = harness({ deps: { modelChoice: async () => ({ provider, model: chosen }) } });
     h.upstream.answer = (url, body) => (url.includes('mcp.zernio.com') ? zernio(body) : answer(url, body));
     // The sandbox finds the skill files that a message names (filesThere).
     h.container.helper = (argv) => {
@@ -368,12 +377,53 @@ for (const provider of ['claude', 'codex', 'gemini'] as const) {
         const never = await turn(busy);
         assert.deepEqual(models(never.h), ['gemini-3.8-flash', 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.5-flash-lite']);
         assert.match(never.h.socket.texts().at(-1)!, /^notice: Google is busy with this model\. Try again in a minute/);
-        // With no word from Google the program gives a call up, after a minute (here sooner), and that counts as a try too.
-        const silent = await turn((url) => model.answer(url), undefined, { silent: true, env: { GEMINI_API_HEADERS_TIMEOUT_MS: '500' } });
+        // With no word from Google the program gives a call up, after five minutes (here sooner), and that counts as a try too.
+        const silent = await turn((url) => model.answer(url), undefined, { silent: true, waitMs: 500 });
         assert.deepEqual(models(silent.h), Array(3).fill('gemini-3.8-flash'));
         assert.match(silent.h.socket.texts().at(-1)!, /^notice: Google did not answer\. Try again in a minute\./);
       },
     );
+
+  if (provider === 'codex')
+    // Codex's own default (null) and its newer models get a tool only through a second program, if Madison does not say otherwise.
+    for (const chosen of [null, 'gpt-6-sol', 'gpt-5.5', 'gpt-5.2'])
+      test(
+        `codex on ${chosen ?? 'its own default model'}: the model is given Zernio's tools and a command, and calls one`,
+        { skip: !bin },
+        async () => {
+          const calls: { input: Record<string, unknown>[]; tools?: unknown[] }[] = [];
+          const { h } = await turn(
+            (url, body) => {
+              if (!model.path.test(url)) return model.answer(url);
+              calls.push(JSON.parse(body));
+              if (calls.length > 1) return model.answer(url);
+              const item = {
+                type: 'function_call',
+                id: 'f1',
+                call_id: 'c1',
+                namespace: 'mcp__zernio',
+                name: 'accounts_list',
+                arguments: '{}',
+              };
+              return events([
+                { type: 'response.created', response: { id: 'r1' } },
+                { type: 'response.output_item.done', item },
+                { type: 'response.completed', response: { id: 'r1', usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } },
+              ]);
+            },
+            undefined,
+            {},
+            chosen,
+          );
+          const [first, second] = calls;
+          const given = JSON.stringify([first!.tools ?? [], first!.input.filter(({ type }) => type === 'additional_tools')]);
+          assert.match(given, /"name":"accounts_list"/);
+          assert.match(given, /"name":"exec_command"/);
+          assert.ok(JSON.stringify(first!.input).includes('does not work here: never use it'), 'the note about exec');
+          assert.ok(JSON.stringify(second!.input).includes('Two ad accounts.'), 'the answer of the tool reaches the model');
+          assert.equal(h.socket.texts().at(-1), `assistant: ${ANSWER}`);
+        },
+      );
 
   if (provider === 'claude')
     test(

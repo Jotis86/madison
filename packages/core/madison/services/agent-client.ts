@@ -241,9 +241,20 @@ export async function sendAgentMessage(message: {
   text: string;
   /** `data` is base64 with no `data:` prefix. */
   images: Array<{ data: string; mediaType: ChatImageType }>;
+  /** What the app tells the agent with this message; the chat does not show it. */
+  note?: string;
   userEmail: string;
 }): Promise<{ seq: number }> {
-  return callJson({ ...agentMessageRequest(message), timeoutMs: MESSAGE_TIMEOUT_MS }, messageAcceptedSchema);
+  const send = (sent: typeof message) => callJson({ ...agentMessageRequest(sent), timeoutMs: MESSAGE_TIMEOUT_MS }, messageAcceptedSchema);
+  if (!message.note) return send(message);
+  try {
+    return await send(message);
+  } catch (error) {
+    // An agent service from before the note takes no such message, and stored nothing of it.
+    if (!(error instanceof ApiError && error.status === 400)) throw error;
+    const { note: _note, ...plain } = message;
+    return send(plain);
+  }
 }
 
 /** The raw SSE response: replays every stored event after `after`, then stays open until `signal` aborts. Only the connect is timed out. */
@@ -436,6 +447,18 @@ export function parseStagedAdChanges(body: unknown): MadisonStagedAdChange[] | n
   return parsed.success ? parsed.data.changes : null;
 }
 
+/** A confirm that has not ended, with its ad account and its time (ms). */
+export type EarlierConfirm = { changeId: string; jobId: string | null; adAccountId: string; at: number };
+
+/** The answer to a decision: Zernio's status and body as they came. */
+export type AdChangeDecision = {
+  status: number;
+  body: unknown;
+  asked: boolean;
+  change: MadisonStagedAdChange | null;
+  changeStatus: string | null;
+};
+
 /** The change that a confirm was sent for, as the server read it right before; null when the answer has none (an older service). */
 export const parseConfirmedAdChange = (change: unknown): MadisonStagedAdChange | null =>
   parseStagedAdChanges({ changes: [change] })?.[0] ?? null;
@@ -467,6 +490,49 @@ export function adChangesNotRead(status: number, body: unknown): ApiError {
   });
 }
 
+const adChangeResultSchema = z.object({
+  changeId: z.string(),
+  /** A state of a newer service that is not known here reads as not asked. */
+  state: z.enum(['done', 'failed', 'unknown', 'not_sent', 'in_progress', 'later']).catch('later'),
+  /** Why it failed and what to do, for a person. */
+  reason: z.string().optional(),
+});
+/** How a confirmed change stands: ended (`not_sent`: nothing was written), in progress, or `later` when Zernio was not asked or gave no answer. */
+export type AdChangeResult = z.infer<typeof adChangeResultSchema>;
+
+/** The results in an answer of the agent service or of the cloud's workspace object; none when it is another answer. */
+export function parseAdChangeResults(body: unknown): AdChangeResult[] {
+  const parsed = z.object({ results: z.array(adChangeResultSchema) }).safeParse(body);
+  return parsed.success ? parsed.data.results : [];
+}
+
+/** Zernio is asked for some of them, and each one can take some seconds. The service keeps what it read when nobody waits any more. */
+const AD_CHANGE_RESULTS_TIMEOUT_MS = 30_000;
+
+/** How confirms stand that had not ended. None from a service from before this route. */
+export async function readAgentAdChangeResults(
+  confirms: { changeId: string; jobId: string | null }[],
+  agent: AgentEndpoint = requireAgentEndpoint(),
+): Promise<AdChangeResult[]> {
+  const response = await agentFetch(agent, {
+    path: '/ad-change-results',
+    method: 'POST',
+    body: { confirms },
+    signal: AbortSignal.timeout(AD_CHANGE_RESULTS_TIMEOUT_MS),
+  });
+  return response.ok ? parseAdChangeResults(await response.json().catch(() => null)) : [];
+}
+
+/** Whether the service itself refused the form of a request, before it did anything: its own errors are objects, and Zernio's come as a text. */
+async function isOwnBadRequest(response: Response): Promise<boolean> {
+  if (response.status !== 400) return false;
+  const body = (await response
+    .clone()
+    .json()
+    .catch(() => null)) as { error?: { code?: unknown } | null } | null;
+  return body?.error?.code === 'invalid_request';
+}
+
 /** The answer for a decision that was sent and got none that says what came of it. */
 function lostDecision(error: unknown, decision: 'approve' | 'reject') {
   const next =
@@ -474,36 +540,43 @@ function lostDecision(error: unknown, decision: 'approve' | 'reject') {
       ? 'This change may be on the ad network. Check the ad account before you try again.'
       : 'It may still be done: reload the list before you try again.';
   const body = { error: reported(error, `Madison did not answer. ${next}`), code: ErrorCodes.INTERNAL_ERROR };
-  return { status: 502, body, asked: true, change: null };
+  return { status: 502, body, asked: true, change: null, changeStatus: null };
 }
 
 /**
  * A staff decision on one staged ad change: approve writes it to the ad network, reject discards it. The service
  * passes Zernio's own status and body on, so a refusal (the object changed since staging) reaches the caller as it is. `asked`: Zernio may
  * have been asked, so it is not the service's own refusal, which has an error object. A request that left and got no answer is a 502 with
- * `asked`. `change`: the one that a confirm was sent for.
+ * `asked`. `change`: the one that a confirm was sent for. `changeStatus`: Zernio's status of it after a refusal. `before`: the confirms that
+ * have not ended, for the order of the writes in one ad account.
  */
 export async function decideAgentAdChange({
   changeId,
   decision,
   userEmail,
   seen = null,
+  before = [],
 }: {
   changeId: string;
   decision: 'approve' | 'reject';
   userEmail: string;
   /** The `version` of the change that the person saw: an approve is refused when the change has another one now. */
   seen?: string | null;
-}): Promise<{ status: number; body: unknown; asked: boolean; change: MadisonStagedAdChange | null }> {
+  before?: EarlierConfirm[];
+}): Promise<AdChangeDecision> {
   const target = requireAgentEndpoint();
   let response: Response;
-  try {
-    response = await agentFetch(target, {
+  const send = (told: EarlierConfirm[]) =>
+    agentFetch(target, {
       path: `/ad-changes/${encodeURIComponent(changeId)}`,
       method: 'POST',
-      body: { decision, userEmail, ...(seen ? { seen } : {}) },
+      body: { decision, userEmail, ...(seen ? { seen } : {}), ...(told.length > 0 ? { before: told } : {}) },
       signal: AbortSignal.timeout(AD_CHANGES_TIMEOUT_MS),
     });
+  try {
+    response = await send(before);
+    // An agent service from before the order of the confirms refuses the field, and asked nobody. A 400 of Zernio is not sent again.
+    if (before.length > 0 && (await isOwnBadRequest(response))) response = await send([]);
   } catch (error) {
     if (wasNeverSent(error)) throw notReached(error);
     return lostDecision(error, decision);
@@ -514,12 +587,18 @@ export async function decideAgentAdChange({
   // The service always answers with an object: a page of a proxy says nothing about the change.
   if (response.ok && (typeof body !== 'object' || body === null))
     return lostDecision(new Error(`madison-agentd answered ${response.status} with no JSON object`), decision);
-  const { error, confirmed } = (body ?? {}) as { error?: unknown; confirmed?: unknown };
+  const { error, confirmed, changeStatus } = (body ?? {}) as { error?: unknown; confirmed?: unknown; changeStatus?: unknown };
   // The service's own refusal. A change that Zernio confirmed has `error: null`, and an error that the service did not expect can come
   // after the confirm.
   const own = typeof error === 'object' && error !== null ? (error as { code?: unknown }) : null;
   const refused = own !== null && (response.status < 500 || own.code === 'busy');
-  return { status: response.status, body, asked: !refused, change: parseConfirmedAdChange(confirmed) };
+  return {
+    status: response.status,
+    body,
+    asked: !refused,
+    change: parseConfirmedAdChange(confirmed),
+    changeStatus: typeof changeStatus === 'string' ? changeStatus : null,
+  };
 }
 
 /**
@@ -712,7 +791,7 @@ export async function tellAgentAnthropicKeyChanged(): Promise<boolean> {
  * not say.
  */
 export async function readAgentProvider(): Promise<{ provider: AgentProvider | null } & AgentCodexState> {
-  const { provider, codexLogin, codexLoginRefused, codexKeyRefused, codexEndpoint, codexKey, geminiKey } = await callJson(
+  const { provider, codexLogin, codexLoginRefused, codexKeyRefused, codexEndpoint, codexKey, geminiKey, lastCall } = await callJson(
     { path: '/health', method: 'GET', timeoutMs: LOGIN_READ_TIMEOUT_MS },
     agentProviderAnswerSchema,
   );
@@ -725,6 +804,7 @@ export async function readAgentProvider(): Promise<{ provider: AgentProvider | n
     codexEndpoint: codexEndpoint === true ? true : null,
     codexSendsNoKey: codexKey === null ? true : codexKey === undefined ? null : false,
     geminiSendsNoKey: geminiKey === null ? true : geminiKey === undefined ? null : false,
+    lastCall: lastCall ?? {},
   };
 }
 

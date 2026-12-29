@@ -31,7 +31,8 @@ import {
   suggestionOf,
   suggestionsFor,
 } from '../user-rules/rule-suggestions';
-import { STARTER_RULES } from '../user-rules/starter-rules';
+import { checkOf, madisonRules, makesNow } from '../rules/definitions';
+import { STARTER_RULES, type StarterRule } from '../user-rules/starter-rules';
 
 const [google] = madisonAccounts();
 const meta = madisonAccounts().find(({ platform }) => platform === 'meta')!;
@@ -125,7 +126,14 @@ describe('the starter rules', () => {
 
   it('skip a platform whose catalogue lacks a metric, and fake nothing there', () => {
     const googleOnly = catalog({ budgetOn: ['google'] });
-    const budget = STARTER_RULES.find(({ key }) => key === 'budget-almost-spent')!;
+    const budget: StarterRule = {
+      key: 'budget',
+      name: 'Budget',
+      level: 'campaign',
+      every: '1h',
+      conditions: [{ metric: 'budget_used', window: 'today', op: '>=', value: 90 }],
+      why: 'Alerts at 90% of the daily budget.',
+    };
     expect(fitsCatalog(budget, optionsOf('google', googleOnly))).toBe(true);
     expect(fitsCatalog(budget, optionsOf('meta', googleOnly))).toBe(false);
     const keys = (platform: 'google' | 'meta') =>
@@ -136,9 +144,21 @@ describe('the starter rules', () => {
         ownChecks: [],
         rules: [],
         denied: new Set(),
+        starters: [budget],
       }).map(({ key }) => key);
-    expect(keys('google')).toContain('budget-almost-spent');
-    expect(keys('meta')).not.toContain('budget-almost-spent');
+    expect(keys('google')).toEqual(['budget']);
+    expect(keys('meta')).toEqual([]);
+  });
+
+  it('do not name the budget that is almost spent, and ask for 2 conversions before they judge the return', () => {
+    expect(STARTER_RULES.flatMap(({ conditions }) => conditions.map(({ metric }) => metric))).not.toContain('budget_used');
+    const roas = suggestionOf({ rule: STARTER_RULES.find(({ key }) => key === 'roas-low')!, account: google, numbers: null })!;
+    expect(roas.draft.conditions).toEqual([
+      { metric: 'roas', window: 'last_7d', op: '<', value: 1 },
+      { metric: 'roas', window: 'last_7d', op: '>', value: 0 },
+      { metric: 'conversions', window: 'last_7d', op: '>=', value: 2 },
+    ]);
+    expect(roas.why).toBe('Alerts when ROAS is under 1 over 7 days, with 2 conversions or more.');
   });
 });
 
@@ -298,6 +318,15 @@ describe('suggestionsFor', () => {
     expect(all({ rules: [saved] })).not.toContain(first.key);
     expect(all({ denied: new Set(['roas-low']) })).not.toContain('roas-low');
   });
+
+  it('drops the ROAS rule for a person who has it as it was before, also under another name', () => {
+    const { draft } = suggestionOf({ rule: STARTER_RULES.find(({ key }) => key === 'roas-low')!, account: google, numbers: null })!;
+    const mine = (conditions: typeof draft.conditions) =>
+      ({ customerId: google.customerId, name: 'My return', draft: { ...draft, name: 'My return', conditions } }) as UserRule;
+    expect(all({ rules: [mine(draft.conditions.slice(0, 2))] })).not.toContain('roas-low');
+    expect(all({ rules: [mine(draft.conditions)] })).not.toContain('roas-low');
+    expect(all({ rules: [mine(draft.conditions.slice(0, 1))] })).toContain('roas-low');
+  });
 });
 
 interface Sent {
@@ -369,6 +398,20 @@ const ownCheck = {
   },
   steps: [{ type: 'notify.send' }],
 };
+
+/** All the checks that Madison makes for the Google account, on in Zernio, and which one each is. */
+const FULL_SET = madisonRules(google)
+  .filter(({ checkKey }) => makesNow(checkKey))
+  .map((made, index) => ({
+    check: checkOf(made),
+    rule: {
+      ...ownCheck,
+      id: (index + 1).toString(16).padStart(24, 'c'),
+      name: made.body.name,
+      subjects: { ...ownCheck.subjects, each: made.body.level, ...(made.body.filters && { filters: made.body.filters }) },
+      conditions: made.body.conditions,
+    },
+  }));
 
 describe('listRuleSuggestions and decideRuleSuggestion', () => {
   beforeEach(() => {
@@ -574,6 +617,79 @@ describe('listRuleSuggestions and decideRuleSuggestion', () => {
     zernio([{ ...ownCheck, status: 'paused' }]);
     const page = await listRuleSuggestions({ workspaceId: google.workspaceId });
     expect(page.items.map(({ key }) => key)).toContain('delivery-stopped');
+  });
+
+  describe('with all the checks of Madison', () => {
+    const accept = (key: string) =>
+      decideRuleSuggestion({ caller, input: { customerId: google.customerId, key, decision: 'accept', requestId: REQUEST_ID } });
+    const keysNow = async () => (await listRuleSuggestions({ workspaceId: google.workspaceId })).items.map(({ key }) => key);
+    const GONE = {
+      status: 409,
+      message: 'This suggestion is no longer offered: it was saved or denied, or Madison does not suggest it for this account now.',
+    };
+    beforeEach(() => {
+      const ids = Object.fromEntries(FULL_SET.map(({ check, rule }) => [rule.id, check]));
+      h.findOwnRuleIds.mockImplementation(async (_db, { customerId }: { customerId: string }) =>
+        customerId === google.customerId ? ids : null,
+      );
+    });
+
+    it('on: does not suggest "Spend spike", keeps the others, and writes nothing', async () => {
+      zernio(FULL_SET.map(({ rule }) => rule));
+      const keys = await keysNow();
+      expect(keys).not.toContain('spend-spike');
+      expect(keys).toEqual(STARTER_RULES.map(({ key }) => key).filter((key) => key !== 'spend-spike'));
+      expect(sent.filter(({ method }) => method !== 'GET')).toEqual([]);
+      expect(h.insertDeniedSuggestion).not.toHaveBeenCalled();
+    });
+
+    it('known, but one of them paused or gone in Zernio: suggests "Spend spike"', async () => {
+      const [first, ...rest] = FULL_SET.map(({ rule }) => rule);
+      zernio([{ ...first!, status: 'paused' }, ...rest]);
+      expect(await keysNow()).toContain('spend-spike');
+      zernio(rest);
+      expect(await keysNow()).toContain('spend-spike');
+    });
+
+    it('on: says a true sentence to an accept from a page that was open before, and saves nothing', async () => {
+      zernio(FULL_SET.map(({ rule }) => rule));
+      for (const key of ['spend-spike', 'budget-almost-spent']) await expect(accept(key)).rejects.toMatchObject(GONE);
+      expect(sent.filter(({ method }) => method !== 'GET')).toEqual([]);
+    });
+  });
+
+  it('keeps the denial of a suggestion that Madison made before, and says of its accept that it is no longer offered', async () => {
+    zernio([ownCheck]);
+    const decide = (decision: 'accept' | 'deny') =>
+      decideRuleSuggestion({
+        caller,
+        input: { customerId: google.customerId, key: 'budget-almost-spent', decision, requestId: REQUEST_ID },
+      });
+    await expect(decide('accept')).rejects.toMatchObject({ status: 409, message: expect.stringContaining('no longer offered') });
+    expect(await decide('deny')).toEqual({ rule: null });
+    expect(h.denied.get(google.customerId)).toEqual(new Set(['budget-almost-spent']));
+    expect(sent.filter(({ method }) => method !== 'GET')).toEqual([]);
+  });
+
+  it('leaves a rule alone that a person saved from an earlier suggestion, and does not suggest it a second time', async () => {
+    const saved = (id: string, name: string, conditions: unknown[], every = '1d') => ({
+      ...ownCheck,
+      id: id.repeat(24),
+      name,
+      trigger: { type: 'schedule', every },
+      conditions: { all: conditions },
+    });
+    zernio([
+      ownCheck,
+      saved('d', 'ROAS under break-even', [
+        { metric: 'roas', window: 'last_7d', op: '<', value: 1 },
+        { metric: 'roas', window: 'last_7d', op: '>', value: 0 },
+      ]),
+      saved('e', 'Budget almost spent', [{ metric: 'budget_used', window: 'today', op: '>=', value: 90 }], '1h'),
+    ]);
+    const page = await listRuleSuggestions({ workspaceId: google.workspaceId });
+    expect(page.items.map(({ key }) => key)).not.toContain('roas-low');
+    expect(sent.filter(({ method }) => method !== 'GET')).toEqual([]);
   });
 
   it('accepts all, one by one: each is its own rule', async () => {

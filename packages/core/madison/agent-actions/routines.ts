@@ -9,7 +9,7 @@ import { toChatRoutine } from '../chat/map-rows';
 import { chatRoutineDraftSchema, type ChatRoutineDraft } from '../chat/routine-draft';
 import { changesWork } from '../chat/routine-work';
 import { DELETED_CHAT_DAYS } from '../config';
-import { whoIs } from '../owner-identity';
+import { isOwnerId, whoIs } from '../owner-identity';
 import { findChatRoutine, markChatRoutineDeleted } from '../repositories/chat-routines.repository';
 import { type AgentActionHandler, agentObjectId, parseAgentInput } from './contract';
 
@@ -26,11 +26,14 @@ const draftOf = (routine: ChatRoutine): Pick<ChatRoutine, DraftField> => ({
   enabled: routine.enabled,
 });
 
-/** What the agent reads of a routine: what it would change, and how its runs went. */
+/**
+ * What the agent reads of a routine: what it would change, for whom it runs, and how its runs went. The one owner of a self-hosted Madison
+ * has only an internal id, and every routine there is theirs: it is left out.
+ */
 const summaryOf = (routine: ChatRoutine) => ({
   id: routine.id,
   ...draftOf(routine),
-  createdBy: routine.userEmail,
+  ...(isOwnerId(routine.userEmail) ? {} : { createdBy: routine.userEmail }),
   nextRunAt: routine.nextRunAt,
   lastRunAt: routine.lastRunAt,
   lastError: routine.lastError,

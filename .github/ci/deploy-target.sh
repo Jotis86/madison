@@ -4,8 +4,8 @@
 # - The private dev repository: each push to main, and a run by hand on main, while its repository variable CLOUD_DEPLOY is
 #   not set (or `on`). `off`, or any other text, ends that. It is a repository of zernio-dev, is not the public one, and has the
 #   repository variable CLOUD_DEV_REPOSITORY with exactly `true`. All three are needed: a fork can set the variable too.
-# - zernio-dev/madison: only when its repository variable CLOUD_DEPLOY is exactly `on`; then a published release (not a
-#   pre-release) on a tag v*, or a run by hand on such a tag. The commit of the tag must be on main.
+# - zernio-dev/madison: only when its repository variable CLOUD_DEPLOY is exactly `on`; then the push of a tag v*, a published release
+#   (not a pre-release) on such a tag, or a run by hand on it. The commit of the tag must be on main.
 # - Anywhere else, a fork too: never.
 # In: REPOSITORY, EVENT, REF, PRERELEASE, SWITCH (vars.CLOUD_DEPLOY), DEV_REPOSITORY (vars.CLOUD_DEV_REPOSITORY), GITHUB_SHA.
 # Out: the line in GITHUB_OUTPUT.
@@ -17,7 +17,7 @@ if [[ "$REPOSITORY" == zernio-dev/* ]] && [ "$REPOSITORY" != "zernio-dev/madison
     environment="production"
   fi
 elif [ "$REPOSITORY" = "zernio-dev/madison" ] && [ "${SWITCH:-}" = "on" ] && [[ "$REF" == refs/tags/v* ]] &&
-  { { [ "$EVENT" = "release" ] && [ "${PRERELEASE:-}" = "false" ]; } || [ "$EVENT" = "workflow_dispatch" ]; }; then
+  { { [ "$EVENT" = "release" ] && [ "${PRERELEASE:-}" = "false" ]; } || [ "$EVENT" = "push" ] || [ "$EVENT" = "workflow_dispatch" ]; }; then
   # As release.yml: the commit of the tag must be on main.
   git fetch --quiet --no-tags origin main
   if ! git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD; then

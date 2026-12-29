@@ -11,7 +11,14 @@
 // another object (sandbox-lane.ts, sandbox-remote.ts), so a chat never waits for a job. index.ts gives the platform parts (ports.ts); the tests give fakes.
 
 import { callKey } from '../../../apps/server/src/mcp-message.ts';
-import { type AdChangesClient, adChangesClient, confirmTurns, type KnownIds } from '../../../apps/server/src/ad-changes.ts';
+import { restoreWaits, resultMemory, savedWaits } from '../../../apps/server/src/ad-change-results.ts';
+import {
+  type AdChangesClient,
+  adChangesClient,
+  confirmTurns,
+  type EarlierConfirm,
+  type KnownIds,
+} from '../../../apps/server/src/ad-changes.ts';
 import { BRAIN_READS_PER_DAY, BRAIN_READS_PER_RUN, type BrainReader } from './brain-reads.ts';
 import { BodyRoom, countValues, MAX_BODY_VALUES, SMALL_BODY } from './request-body.ts';
 import { type Allowance, fullAllowance, takeRequest } from './request-rate.ts';
@@ -19,6 +26,8 @@ import type {
   AgentTime,
   ChatAnswer,
   ChatLastEvents,
+  RefusedCall,
+  RefusedCalls,
   SavedHomes,
   ZernioReply,
   ZernioSource,
@@ -60,6 +69,8 @@ import {
 import { messageNote } from './message-note.ts';
 import {
   errorForLog,
+  keyErrorForLog,
+  lastCallText,
   type ModelErrorSignal,
   type ModelErrorKind,
   modelErrorKind,
@@ -120,6 +131,7 @@ import type {
   FetcherLike,
   HookHost,
   Limiter,
+  KeyCall,
   ModelAnswer,
   ModelVerdict,
   Reservation,
@@ -139,7 +151,17 @@ import type {
   WebVerdict,
 } from './ports.ts';
 import { wrongArguments } from './wrong-arguments.ts';
-import { allowedCall, currentEvents, earlierConversation, forHistory, noMark, type OldImage, oldImages, shortTool } from './replay.ts';
+import {
+  allowedCall,
+  currentEvents,
+  earlierConversation,
+  forHistory,
+  noMark,
+  type OldImage,
+  oldImages,
+  shortTool,
+  withoutHeard,
+} from './replay.ts';
 import { hasPlace } from './run-limits.ts';
 import type { SandboxLane as SandboxLaneName } from './sandbox-host.ts';
 import { type LaneSandbox, SandboxLane, SandboxLostError } from './sandbox-lane.ts';
@@ -311,7 +333,13 @@ const MAX_RULE_CONTEXT = 40_000;
 const TITLE_MS = 20_000;
 const RULE_DRAFT_MS = 60_000;
 const MAX_SMALL_TURNS = 3;
-type SentMessage = { chatId: string; messageId: string; text: string; images?: Uint8Array[]; userEmail: string };
+type SentMessage = { chatId: string; messageId: string; text: string; images?: Uint8Array[]; note?: string; userEmail: string };
+/** The most of an app's note that a message keeps. */
+const MAX_NOTE = 10_000;
+/** The most confirms that one call of the app names. */
+const MAX_CONFIRMS = 50;
+/** When a confirm whose result Zernio did not give may be read again (`savedWaits`). */
+const RESULT_WAITS = 'ad_change_result_waits';
 
 /** One sandbox of the workspace, with the run in it. */
 type Lane = SandboxLane<Run>;
@@ -377,6 +405,9 @@ type Run = {
   last: { model: string; answer: ModelAnswer } | null;
   goodModels: Set<string>;
   refusedCall: boolean;
+  /** The tokens of a job's calls, and how many of its calls are in the sum (noteJobTokens). */
+  tokens: number;
+  countedCalls: number;
   /** The Gemini model that it starts with; null for another provider. */
   geminiModel: string | null;
   /** The model that it goes on with, and whether the chat says so already. */
@@ -426,6 +457,8 @@ type Run = {
   message: string;
   /** The event of that message; null for a run that goes on from its cards. */
   messageSeq: number | null;
+  /** The app told something with that message. */
+  hasNews: boolean;
   /** It was refused only because its caps could not be read. */
   unchecked: boolean;
   /** How many runs had ended (`ends`) when it was refused because of the others. */
@@ -455,6 +488,8 @@ const GOOGLE_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Ang
 type OtherModel = { model: string; name: string; isDefault?: true };
 /** Where the workspace keeps the day on which its key used up a model. */
 const usedUpKey = (model: string) => `used_up:${model}`;
+/** Where the workspace keeps the last call of a provider that did not take it (noteKeyCall). */
+const refusedCallKey = (provider: Provider) => `refused_call:${provider}`;
 /** The most of one thought in the chat. */
 const MAX_THINKING = 8_000;
 /** A report is saved in this time, or the model hears that it was not (less than the tools host waits, SHOW_MS). */
@@ -491,6 +526,8 @@ const NOT_RUN_CHAT = 'Madison could not start this answer. Send your message aga
 const ANSWER_KEPT = 'Madison has your answer on the card: write in the chat to go on. She may ask for an Allow again.';
 const CALL_SENT = 'Madison may already have made the call that you allowed: check it before you ask for it again.';
 const NOT_FINISHED = 'Madison could not finish this answer.';
+/** The most that a job used before it may run once more: the two runs together cost less than two whole ones. */
+const SECOND_TRY_TOKENS = 32_000;
 const IMAGE_REFUSED = `${NOT_FINISHED} Maybe the model cannot read an image of this chat, so she goes on without the images that you sent up to now.`;
 const BRAIN_MAYBE_LOST =
   'Madison restarted right after this answer. If she changed files of the brain in it, look at the changes of this chat: ask again for those that are missing.';
@@ -606,9 +643,11 @@ export class Workspace implements HookHost {
   private campaignsAgainAt = 0;
   /** The changes that Zernio did not give, the last failed one at the end: the ones that were not tried go first. */
   private readonly campaignsFailed = new Set<string>();
-  /** What the clients for Zernio's ad changes share: the ids they read, and one confirm at a time in the workspace. */
+  /** What the clients for Zernio's ad changes share: the ids they read, one confirm at a time in the workspace, and what came of the confirms. */
   private readonly knownIds: KnownIds = new Map();
   private readonly confirmTurn = confirmTurns();
+  private readonly confirmResults = resultMemory();
+  private areWaitsRead = false;
   /** The short model calls of this object itself, by the token of each: no sandbox ever has one. */
   private readonly smallTurns = new Map<string, SmallTurnEntry>();
   /**
@@ -1094,6 +1133,7 @@ export class Workspace implements HookHost {
       messageId,
       text,
       images: images.map((image, i) => ({ mediaType: types[i], bytes: image.length, ...(kept ? { stored: true } : {}) })),
+      ...(typeof message.note === 'string' && message.note ? { note: message.note.slice(0, MAX_NOTE) } : {}),
       userEmail: String(userEmail ?? '').slice(0, 320),
     });
     if (keyMissing) {
@@ -1733,6 +1773,16 @@ export class Workspace implements HookHost {
   }
 
   /**
+   * What the app told with this message, for the agent only. It is stored with it: the message can wait in the line, also over a restart. The app
+   * tells the ends of ad changes with each message for some days, and a session that has heard one does not hear it
+   * again (runCli).
+   */
+  private noteOf(chatId: string, seq: number): string {
+    const { note } = this.store.eventsAfter(chatId, seq - 1, 1)[0]?.payload ?? {};
+    return typeof note === 'string' ? note : '';
+  }
+
+  /**
    * A job of the scheduler's Workflow (WorkspaceJobRpc): read-only, and its sandbox stops after it. The CLI answers with
    * JSON that fits `resultSchema`. Each job runs once: its answer is stored, and a step the Workflow runs again gets the
    * stored answer (or `busy` while the job still runs), never a second run of the agent. `second`: the one later try of a job that
@@ -1814,7 +1864,13 @@ export class Workspace implements HookHost {
     if (status === 'stopped') return { status: 'failed', error: run.stoppedFor ?? 'The job was stopped.', plain: true };
     if (status !== 'done') {
       const busyModel = this.busyJob(run);
-      return { status: 'failed', error: run.failure ?? 'The job did not finish.', ...(busyModel && { busyModel }) };
+      const begunModel = busyModel ? null : this.begunJob(run);
+      return {
+        status: 'failed',
+        error: run.failure ?? 'The job did not finish.',
+        ...(busyModel && { busyModel }),
+        ...(begunModel && { begunModel }),
+      };
     }
     const result = jobAnswer(run.provider, { structured: run.structured, texts: run.texts });
     if (result === null) return { status: 'failed', error: 'The job ended without a JSON answer.' };
@@ -1832,6 +1888,17 @@ export class Workspace implements HookHost {
     const { model } = run.last;
     const paid = [...run.goodModels].some((good) => good === model || good === run.model || !HELPER_MODEL.test(good));
     if (paid) return null;
+    return { provider: run.provider, model: run.model };
+  }
+
+  /**
+   * The model of a job that had begun when the provider was too busy or down, at the end of its run. It may run once more when it used few
+   * tokens and each of its calls is in the sum: a call with no count of the provider can have cost anything. A refusal is no passing trouble.
+   */
+  private begunJob(run: Run): JobModel | null {
+    if (run.refusal || run.refusedCall || !(run.last?.answer === 'busy' || run.last?.answer === 'down')) return null;
+    if (run.failureKind !== 'overloaded' && run.failureKind !== 'down') return null;
+    if (run.countedCalls !== run.modelCalls || run.tokens > SECOND_TRY_TOKENS) return null;
     return { provider: run.provider, model: run.model };
   }
 
@@ -1874,6 +1941,8 @@ export class Workspace implements HookHost {
       last: null,
       goodModels: new Set(),
       refusedCall: false,
+      tokens: 0,
+      countedCalls: 0,
       geminiModel: null,
       secondModel: null,
       secondModelSaid: false,
@@ -1890,6 +1959,7 @@ export class Workspace implements HookHost {
       shown: 0,
       message: '',
       messageSeq: null,
+      hasNews: false,
       unchecked: false,
       askedAt: null,
       images: [],
@@ -2091,7 +2161,7 @@ export class Workspace implements HookHost {
    * nothing is removed: the copy before stays, is not restored any more (it misses this turn), and the chat goes on from its history. A
    * restart between the end of the upload and `setHome` leaves a copy that no record names: its name in the storage is the chat's id.
    */
-  private async saveHome(run: Run, chatId: string): Promise<boolean> {
+  private async saveHome(run: Run, chatId: string, status: RunStatus): Promise<boolean> {
     // Before its CLI starts a run changes nothing in HOME. A CLI that never named a session left nothing to go on from.
     const session = run.session ?? run.resumes;
     if (!run.cliStarted || !session) return false;
@@ -2123,10 +2193,13 @@ export class Workspace implements HookHost {
     // so what they leave is read again, with no wait before this one is counted too.
     const fits = record.size <= room() * mb;
     // Images count for the chat once its CLI has them, and it says so by its session.
+    // The agent heard the note of its message for sure when it answered, or called a tool that waits for a card.
+    const heard =
+      run.hasNews && (status === 'done' || status === 'parked') ? { heard: run.messageSeq } : run.resumes ? {} : { heard: null };
     if (fits)
       this.store.setHome(
         chatId,
-        { record, session, imageBytes: run.session ? run.imageBytes : 0, unproven: this.imagesUnproven(run, chatId) },
+        { record, session, imageBytes: run.session ? run.imageBytes : 0, unproven: this.imagesUnproven(run, chatId), ...heard },
         this.now(),
       );
     else this.store.addHomeDelete(record, this.now());
@@ -2232,7 +2305,11 @@ export class Workspace implements HookHost {
       again.length > 0
         ? `[Madison: the first ${again.length === 1 ? 'image' : `${again.length} images`} of this prompt ${again.length === 1 ? 'is' : 'are'} from earlier in this chat. ${run.images.length > 0 ? 'The others came with the new message.' : 'The new message has none.'}]`
         : '';
-    const full = [history, whose, ...allowed, prompt, note, says].filter(Boolean).join('\n\n');
+    const news = chatId && run.messageSeq !== null ? this.noteOf(chatId, run.messageSeq) : '';
+    const heard = chatId && resume ? this.store.heardNote(chatId) : null;
+    const told = news && heard !== null ? withoutHeard(news, this.noteOf(chatId!, heard)) : news;
+    run.hasNews = news !== '';
+    const full = [history, whose, ...allowed, told, prompt, note, says].filter(Boolean).join('\n\n');
     const input = cli.input?.(full) ?? full;
     // Counted when the CLI has them: its session sends them with each later message.
     run.imageBytes = [...again, ...run.images].reduce((total, { base64 }) => total + (base64.length * 3) / 4, 0);
@@ -2482,7 +2559,7 @@ export class Workspace implements HookHost {
       if (run.scope.kind === 'chat' && status === 'done') this.store.runAnswered(run.id, 'kept');
       // Only a HOME that was restored (or had nothing to restore) is saved: else an empty one would replace the good backup.
       if (run.scope.kind === 'chat' && lane.ready === `chat ${run.scope.chatId}` && !run.imagesRefused)
-        saved = await this.saveHome(run, run.scope.chatId);
+        saved = await this.saveHome(run, run.scope.chatId, status);
     } finally {
       try {
         this.settleChat(run, status, saved);
@@ -2663,6 +2740,14 @@ export class Workspace implements HookHost {
     if (answer === 'refused') run.refusedCall = true;
   }
 
+  /** From the outbound hook: the provider's own count of a model call of a job. */
+  async noteJobTokens(token: string, tokens: number): Promise<void> {
+    const run = this.runOf(token);
+    if (!run || !(tokens >= 0)) return;
+    run.tokens += tokens;
+    run.countedCalls++;
+  }
+
   /** From the outbound hook: it refused a model call of the run that holds `token`, before any provider saw it. */
   async noteModelRefusal(token: string, message: string | null): Promise<void> {
     const small = this.smallTurns.get(token);
@@ -2676,9 +2761,51 @@ export class Workspace implements HookHost {
    * sandbox cannot reach this RPC (only the hook, whose props come from here); the other Workers that bind the object
    * never call it, and the limiter takes a reservation only once and only one that it gave.
    */
-  async modelUsed(tokens: number, reserved?: Reservation): Promise<void> {
-    if (!(tokens >= 0) || !Number.isFinite(tokens)) return;
-    await this.deps.limiter.recordTokens?.(this.workspaceId, Math.round(tokens), reserved);
+  async modelUsed(tokens: number, reserved?: Reservation, call?: KeyCall): Promise<void> {
+    try {
+      if (tokens >= 0 && Number.isFinite(tokens)) await this.deps.limiter.recordTokens?.(this.workspaceId, Math.round(tokens), reserved);
+    } finally {
+      if (call) this.noteKeyCall(call);
+    }
+  }
+
+  /**
+   * Keeps the last call that the provider did not take, until it takes one. An answer to a key from before the one of the note says nothing
+   * of it. Only a change is written: a workspace whose calls are good writes nothing. A note that cannot be kept never ends a call.
+   */
+  private noteKeyCall({ provider, savedAt, word }: KeyCall): void {
+    if (this.closed || !PROVIDERS.includes(provider)) return;
+    try {
+      const was = this.refusedCall(provider);
+      if (was && was.savedAt > savedAt) return;
+      if (word === null ? !was : was?.savedAt === savedAt && was.word === word) return;
+      this.store.setMeta(refusedCallKey(provider), word && JSON.stringify({ savedAt, word, at: this.now() } satisfies RefusedCall));
+      this.log(`workspace ${this.workspaceId}: last call of ${provider}: ${word ? lastCallText(word) : 'the key was taken again'}`);
+    } catch (error) {
+      this.log(`workspace ${this.workspaceId}: last call of ${provider}: not kept: ${(error as Error).name}`);
+    }
+  }
+
+  /** A row that cannot be read is none. */
+  private refusedCall(provider: Provider): RefusedCall | null {
+    const kept = this.store.meta(refusedCallKey(provider));
+    if (kept === null) return null;
+    try {
+      return JSON.parse(kept) as RefusedCall | null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** For Settings: the providers that did not take the last call. */
+  refusedCalls(): RefusedCalls {
+    if (this.closed) return {};
+    return Object.fromEntries(
+      PROVIDERS.flatMap((provider) => {
+        const call = this.refusedCall(provider);
+        return call ? [[provider, call]] : [];
+      }),
+    );
   }
 
   /**
@@ -3498,7 +3625,9 @@ export class Workspace implements HookHost {
     owner: boolean;
     /** The `version` of the change that the owner saw: an approve is refused when it has another one now. */
     seen?: string | null;
-  }): Promise<ZernioReply & { asked: boolean; change?: unknown }> {
+    /** The confirms that the app has as not ended. */
+    before?: EarlierConfirm[];
+  }): Promise<ZernioReply & { asked: boolean; change?: unknown; changeStatus?: string }> {
     const { chatId, changeId, decision, owner, seen } = input;
     const notAsked = (reply: ZernioReply) => ({ ...reply, asked: false });
     if (owner !== true) return notAsked(zernioRefusal(403, 'Only an owner of the workspace can confirm or reject an ad change.'));
@@ -3525,17 +3654,60 @@ export class Workspace implements HookHost {
         ),
       );
     const client = this.zernioClient(access.secret);
+    this.readWaits();
     let reply: ZernioReply;
     try {
-      reply = await client.decide(changeId, decision, typeof seen === 'string' ? seen : null);
+      reply = await client.decide(changeId, decision, typeof seen === 'string' ? seen : null, (input.before ?? []).slice(0, MAX_CONFIRMS));
     } catch (err) {
       // Asked all the same: an approve that timed out may have reached the ad network.
       this.log(`workspace ${this.workspaceId}: ad change ${changeId} of chat ${chatId}: ${decision} failed (${(err as Error).name})`);
       return { ...zernioRefusal(502, 'Zernio did not answer. Read the change again before you decide it again.'), asked: true };
+    } finally {
+      // A change that was confirmed again has no wait of before.
+      this.keepWaits();
     }
     this.log(`workspace ${this.workspaceId}: ad change ${changeId} of chat ${chatId}: ${decision} -> ${reply.status}`);
     if (reply.status >= 200 && reply.status < 300) this.store.adChangeDecided(changeId);
     return { ...reply, asked: true };
+  }
+
+  /**
+   * How confirms stand that had not ended when the app last asked. Reads only, also in a workspace that staff suspended. A change of another
+   * Zernio workspace than the one of now is not asked for: that one does not know it.
+   */
+  async adChangeResults(confirms: { chatId: string; changeId: string; jobId?: string | null }[]): Promise<{ results: unknown[] }> {
+    const access = await this.zernioAccess();
+    if ('status' in access) return { results: [] };
+    const own = confirms.slice(0, MAX_CONFIRMS).filter(({ chatId, changeId }) => {
+      const staged = PLAIN_ID.test(chatId) && STAGED_CHANGE_ID.test(changeId) ? this.store.adChange(chatId, changeId) : null;
+      return staged !== null && stagedWith(staged, access.source, this.deps.sameZernio);
+    });
+    if (own.length === 0) return { results: [] };
+    this.readWaits();
+    const results = await this.zernioClient(access.secret).results(own.map(({ changeId, jobId }) => ({ changeId, jobId })));
+    this.keepWaits();
+    return { results };
+  }
+
+  /** The object sleeps between two looks of a person: a Zernio that gives no answer is not asked more often for that. */
+  private readWaits(): void {
+    if (this.areWaitsRead) return;
+    this.areWaitsRead = true;
+    try {
+      restoreWaits(this.confirmResults, this.store.meta(RESULT_WAITS));
+    } catch (err) {
+      this.log(`workspace ${this.workspaceId}: the waits for the results of ad changes were not read (${(err as Error).name})`);
+    }
+  }
+
+  /** Never throws: the answer of a confirm that was sent counts more than a wait. */
+  private keepWaits(): void {
+    try {
+      const waits = savedWaits(this.confirmResults);
+      if (waits !== this.store.meta(RESULT_WAITS)) this.store.setMeta(RESULT_WAITS, waits);
+    } catch (err) {
+      this.log(`workspace ${this.workspaceId}: the waits for the results of ad changes were not kept (${(err as Error).name})`);
+    }
   }
 
   /** Zernio's ad changes API with the workspace's own key, or why not. */
@@ -3560,7 +3732,14 @@ export class Workspace implements HookHost {
   private zernioClient(secret: string): AdChangesClient {
     return (
       this.deps.adChanges ??
-      ((apiKey: string) => adChangesClient({ apiKey, api: this.deps.zernioApi ?? 'v2', known: this.knownIds, turn: this.confirmTurn }))
+      ((apiKey: string) =>
+        adChangesClient({
+          apiKey,
+          api: this.deps.zernioApi ?? 'v2',
+          known: this.knownIds,
+          turn: this.confirmTurn,
+          memory: this.confirmResults,
+        }))
     )(secret);
   }
 
@@ -3784,10 +3963,11 @@ export class Workspace implements HookHost {
         : (kind === 'other' || kind === 'request') && this.callSent(run)
           ? NOT_FINISHED
           : modelErrorText({ provider: run.provider, kind, run: run.scope.kind }));
+    const aboutKey = run.refusal ? null : keyErrorForLog(run.provider, signal);
     return reportError({
       where: `workspace ${this.workspaceId}: run ${run.id} (${run.provider}${run.refusal ? ', refused by Madison' : ''})`,
       // A provider can repeat a part of the prompt after its reason: the log gets the start only, masked before the cut.
-      error: { ...signal, text: signal.text && errorForLog(signal.text, MODEL_ERROR_LOG_CHARS) },
+      error: aboutKey ?? { ...signal, text: signal.text && errorForLog(signal.text, MODEL_ERROR_LOG_CHARS) },
       text,
       log: this.log,
     }).text;

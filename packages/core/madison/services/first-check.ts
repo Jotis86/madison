@@ -1,15 +1,22 @@
 import { logger } from '@madison/core/logger';
 import { getDb } from '@madison/core/db';
 import { activeCompanyConfig, activeWorkspaceId } from '../active-workspace';
+import { madisonAccount } from '../config';
 import { findRulesSetup } from '../repositories/rules-setup.repository';
 import { findLatestSweepsPerKind } from '../repositories/sweeps.repository';
-import { queueFirstCheck, queueSweep } from './sweep-queue';
+import { ownRulesApis } from '../user-rules/zernio-rules-api';
+import { hasAdNumbers } from './ad-numbers';
+import { queueFirstCheck, queueFirstDaily, queueSweep } from './sweep-queue';
+
+/** The person waits for the press meanwhile. A look that takes longer is left to the next hourly check. */
+const LOOK_MS = 5_000;
 
 /**
  * In the cloud, puts the first hourly check on the queue for each ad account that never had one. The set-up asks for it when the step of
  * the alerts is saved, and again with "Open Madison": a person who leaves the last step open has results too, and the second call finds
  * the order or the check of the first. When the alerts of the ad account were made after that check began, it did not see them: one more
- * runs. It never fails: without it, the next hour runs the check.
+ * runs. An ad account whose first check ended before the last press gets its first daily check now. It never fails: without it, the next
+ * hour runs the check.
  */
 export async function startFirstChecks(): Promise<void> {
   for (const { platform, customerId, enabled } of activeCompanyConfig().accounts ?? []) {
@@ -24,6 +31,14 @@ export async function startFirstChecks(): Promise<void> {
       }
       const rules = await findRulesSetup(db, account);
       if (rules?.state === 'ready' && rules.updatedAt > hourly.startedAt) await queueFirstCheck({ platform, customerId });
+      const hasNumbers = () =>
+        hasAdNumbers({
+          client: ownRulesApis().api,
+          config: madisonAccount(customerId),
+          now: new Date(),
+          stop: AbortSignal.timeout(LOOK_MS),
+        });
+      await queueFirstDaily(db, { ...account, hasNumbers });
     } catch (error) {
       logger.warn('[setup] the first check did not start: the next hour runs it', { platform, error: String(error) });
     }

@@ -289,14 +289,16 @@ function RowActions({
   );
 }
 
-function AttentionMark({ state, unread }: Attention) {
-  if (!state && !unread) return null;
-  const label = [state && STATE_LABELS[state], unread && 'New messages'].filter(Boolean).join(', ');
+const AD_TROUBLE = { failed: 'An ad change failed', unknown: 'The result of an ad change is unknown' };
+
+function AttentionMark({ state, unread, adTrouble = null }: Attention) {
+  if (!state && !unread && !adTrouble) return null;
+  const label = [state && STATE_LABELS[state], adTrouble && AD_TROUBLE[adTrouble], unread && 'New messages'].filter(Boolean).join(', ');
   return (
     <span title={label} className="flex min-w-5 shrink-0 items-center justify-center gap-1">
       {state === 'working' ? <Spinner /> : null}
       {state === 'waiting' ? <MessageCircleQuestion className="h-3.5 w-3.5 text-foreground" /> : null}
-      {state === 'failed' ? <ErrorCircle className="h-3.5 w-3.5 text-foreground" /> : null}
+      {state === 'failed' || adTrouble ? <ErrorCircle className="h-3.5 w-3.5 text-foreground" /> : null}
       {state === 'stopped' ? <CircleStop className="h-3.5 w-3.5 text-muted-foreground" /> : null}
       {unread ? <span className="size-1.5 rounded-full bg-foreground" /> : null}
       <span className="sr-only">{label}</span>
@@ -412,7 +414,7 @@ function ConversationRow({ conversation, row }: { conversation: Listed; row: Row
           >
             {conversation.title}
           </button>
-          <AttentionMark state={conversation.state} unread={conversation.unread} />
+          <AttentionMark state={conversation.state} unread={conversation.unread} adTrouble={conversation.adTrouble} />
           <RowActions
             name={conversation.title}
             onEdit={() => row.setRenaming(renameKey)}
@@ -555,7 +557,7 @@ function ConversationList({ conversations, drafting, ...row }: RowProps & { conv
   /** A draft from a folder's New chat sits in that folder; from the main one, or if its folder is gone, at the top. */
   const draftInFolder = drafting && folders.some((folder) => folder.id === row.draftFolder);
   return (
-    <ul {...unfile.handlers} className="min-h-0 flex-1 space-y-px overflow-y-auto p-1.5">
+    <ul {...unfile.handlers} className="relative min-h-0 flex-1 space-y-px overflow-y-auto p-1.5">
       {drafting && !draftInFolder ? <DraftRow onOpen={row.onOpenDraft} /> : null}
       {pinned.length > 0 ? (
         <li>
@@ -755,7 +757,7 @@ function RoutineList({
 }) {
   if (routines.length === 0) return <p className="px-3 py-2 text-sm text-muted-foreground">No routines yet.</p>;
   return (
-    <ul className="max-h-80 space-y-px overflow-y-auto p-1.5">
+    <ul className="relative max-h-80 space-y-px overflow-y-auto p-1.5">
       {routines.map((routine) => (
         <RoutineRow key={routine.id} routine={routine} {...row} />
       ))}
@@ -971,7 +973,11 @@ export function ConversationSidebar({
           routines={routines}
           activeId={activeId}
           attentionOf={(run) =>
-            conversations.find((conversation) => conversation.id === run.id) ?? { state: chatState(run), unread: false }
+            conversations.find((conversation) => conversation.id === run.id) ?? {
+              state: chatState(run),
+              unread: false,
+              adTrouble: run.adTrouble,
+            }
           }
           onSelect={select}
           actions={{

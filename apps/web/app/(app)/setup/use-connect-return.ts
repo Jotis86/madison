@@ -12,7 +12,7 @@ import { toast } from '@/components/ui/sonner';
 import { getJson } from '../paged-list';
 import { MADISON_PLATFORM_LABELS } from '../platform';
 import { DoInZernioFirst, readConnect } from './connect-api';
-import { needsLogin } from './connection-text';
+import { loginName, needsLogin } from './connection-text';
 import { pickerToOpenAgain, rememberNewLogin } from './new-login';
 import { forgetLogin, markTold, onLoginElsewhere, type StartedLogin, startedLogin } from './started-login';
 import { lookForOtherConnection } from './use-other-connection';
@@ -201,8 +201,7 @@ export function useConnectReturn(): ConnectReturnState {
         } else if (status === 'pending') {
           show(notFinished(platform, again));
         } else {
-          // The platform is connected already: only the new login is not.
-          const what = again ? `The new ${name} login` : name;
+          const what = loginName(platform, again === true || ask.login?.hasLogin === true);
           const why = denied
             ? `${what} is not connected, because access was not allowed. Try again and allow access to your ad accounts.`
             : [`${what} is not connected.`, message].filter(Boolean).join(' ');

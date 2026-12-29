@@ -98,6 +98,9 @@ const cardOf = (r: Record<string, unknown>): Card => ({
   resumed: n(r.resumed) === 1,
 });
 
+/** Where `meta` keeps which note the saved session of a chat heard last. */
+const heardIn = (chatId: string): string => `heard_note:${chatId}`;
+
 /** The most text of facts a chat carries, when its session cannot be saved for many turns. */
 const MAX_FACTS = 20_000;
 
@@ -127,8 +130,17 @@ export class Store {
     const row = this.sql.exec('SELECT record FROM homes WHERE chat_id = ? AND session IS NOT NULL', chatId).toArray()[0];
     return row?.record ? (JSON.parse(s(row.record)) as BackupRecord) : null;
   }
-  /** A run ended and the chat's HOME is saved: the chat goes on in `session`, which holds these images more. The copy before goes. */
-  setHome(chatId: string, home: { record: BackupRecord; session: string; imageBytes: number; unproven: boolean }, at: number): void {
+  /**
+   * A run ended and the chat's HOME is saved: the chat goes on in `session`, which holds these images more. The copy before goes. `heard`: the
+   * message with the app's note that this session heard last, null for none; not given, it is that of the copy before.
+   */
+  setHome(
+    chatId: string,
+    home: { record: BackupRecord; session: string; imageBytes: number; unproven: boolean; heard?: number | null },
+    at: number,
+  ): void {
+    const heard = home.heard === undefined ? this.heardNote(chatId) : home.heard;
+    this.setMeta(heardIn(chatId), heard === null ? null : JSON.stringify({ copy: home.record.id, seq: heard }));
     this.dropHome(chatId, at, home.record.id);
     this.sql.exec(
       `INSERT INTO homes (chat_id, record, session, size, unproven, seq) VALUES (?, ?, ?, ?, ?, (SELECT COALESCE(MAX(seq), 0) FROM events WHERE chat_id = ?))
@@ -142,6 +154,15 @@ export class Store {
       chatId,
     );
     if (home.imageBytes > 0) this.addImageBytes(chatId, home.imageBytes);
+  }
+  /**
+   * The message whose note (of the app) the chat's saved session heard last; null for none. It counts for that one copy only: a version of
+   * this code that does not know it can have saved another one meanwhile.
+   */
+  heardNote(chatId: string): number | null {
+    const known = this.meta(heardIn(chatId));
+    const { copy, seq } = known ? (JSON.parse(known) as { copy: string; seq: number }) : { copy: null, seq: 0 };
+    return copy !== null && this.home(chatId)?.id === copy ? seq : null;
   }
   /** The chat's copy stays, and is not restored any more: its next run starts a new CLI session, which has none of its images. */
   retireHome(chatId: string): void {
@@ -475,6 +496,7 @@ export class Store {
     this.dropHome(chatId, at);
     for (const copy of copies) this.addHomeDelete(copy, at);
     this.sql.exec('DELETE FROM homes WHERE chat_id = ?', chatId);
+    this.setMeta(heardIn(chatId), null);
     this.leaveLine(chatId);
     this.sql.exec('DELETE FROM ad_changes WHERE chat_id = ?', chatId);
     this.sql.exec('DELETE FROM decided_ad_changes WHERE change_id NOT IN (SELECT change_id FROM ad_changes)');

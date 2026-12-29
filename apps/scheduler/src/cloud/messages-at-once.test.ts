@@ -572,7 +572,13 @@ describe('messages of two workspaces at the same time in one process', () => {
     for (const table of TABLES)
       for (const row of await rowsOf(table)) {
         const of = row.workspace_id as Workspace;
-        if (row.customer_id) expect([table, ACCOUNTS[of]]).toEqual([table, expect.arrayContaining([row.customer_id])]);
+        // The row of the orders is of the workspace, and names its ad accounts.
+        if (row.customer_id === 'install:check-orders') {
+          const named = Object.keys((row as unknown as { pending_findings: object }).pending_findings).map((key) =>
+            key.slice(key.indexOf(':') + 1),
+          );
+          expect([of, ACCOUNTS[of]]).toEqual([of, expect.arrayContaining(named)]);
+        } else if (row.customer_id) expect([table, ACCOUNTS[of]]).toEqual([table, expect.arrayContaining([row.customer_id])]);
         expect(JSON.stringify(row)).not.toContain(other(of));
       }
     for (const table of ['madison_findings', 'madison_events', 'madison_state'])

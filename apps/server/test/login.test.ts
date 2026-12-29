@@ -337,6 +337,21 @@ test('a test call with no clear answer keeps the login needed', async () => {
   watch.stop()
 })
 
+test('a changed credential is not refused for the one before it: only its own refusal counts', async () => {
+  // The test call of the new one has no clear answer: its status counts, and nothing is proven.
+  const { watch } = watchOn([IN], ['unclear'])
+  watch.refused()
+  const fresh = await watch.recheck()
+  assert.deepEqual([fresh.state, fresh.proven], ['ok', false])
+  watch.stop()
+  const second = watchOn([IN], ['refused', 'unclear'])
+  second.watch.refused()
+  assert.equal((await second.watch.recheck()).state, 'needed')
+  // The same credential now: its refusal stays until an answer that is clear.
+  assert.equal((await second.watch.check()).state, 'needed')
+  second.watch.stop()
+})
+
 test('a CLI that does not answer changes nothing while a login is needed', async () => {
   const { watch } = watchOn([{ state: 'out' }, { state: 'unknown', reason: 'timeout' }])
   await watch.check()

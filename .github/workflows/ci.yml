@@ -1,5 +1,6 @@
 # The checks of every push to main: secret scan, lint, and the type checks and tests of the areas that the push changed.
-# `changes` maps the changed files to areas (.github/ci/areas.mjs). A start by hand runs every area. The last job, `check`, is the
+# `changes` maps the changed files to areas (.github/ci/areas.mjs). A start by hand runs every area, and so does a push to the public
+# repository: it is an export, and this is its one full test there. The last job, `check`, is the
 # one result to look at (and, in the public repository, the one required status): it fails when any job before it failed or was
 # cancelled, and a skipped area is fine.
 #
@@ -53,7 +54,7 @@ jobs:
       - name: Map the changed files to areas
         id: areas
         env:
-          EVENT: ${{ github.event_name }}
+          EVENT: ${{ github.repository == 'zernio-dev/madison' && 'export' || github.event_name }}
           BEFORE: ${{ github.event.before }}
           SHA: ${{ github.sha }}
         run: node .github/ci/areas.mjs

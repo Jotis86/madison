@@ -1,4 +1,5 @@
 import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, notInArray, sql } from 'drizzle-orm';
+import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { madisonChatEvents, type MadisonChatEventRow } from '../../db/schema/madison-chat-events';
 import { madisonChatRoutines } from '../../db/schema/madison-chat-routines';
 import { madisonChatSessions, type MadisonChatSessionRow } from '../../db/schema/madison-chat-sessions';
@@ -259,23 +260,19 @@ export async function listExpiredDeletedChatIds(
   return rows.map((row) => row.id);
 }
 
-/** Whether staff deleted a chat (`listExpiredDeletedChatIds`) or a routine (`purgeExpiredChatRoutines`) of this workspace before `olderThan`. */
-export async function hasExpiredDeleted(
-  db: MadisonDb,
-  { workspaceId, olderThan }: { workspaceId: string; olderThan: Date },
-): Promise<boolean> {
-  const { workspaceId: ofWorkspace, kind, deletedAt } = madisonChatRoutines;
-  const chat = db
-    .select({ id: madisonChatSessions.id })
-    .from(madisonChatSessions)
-    .where(and(eq(madisonChatSessions.workspaceId, workspaceId), lt(madisonChatSessions.deletedAt, olderThan)))
-    .limit(1);
-  const routine = db
-    .select({ id: madisonChatRoutines.id })
-    .from(madisonChatRoutines)
-    .where(and(eq(ofWorkspace, workspaceId), eq(kind, 'routine'), lt(deletedAt, olderThan)))
-    .limit(1);
-  return (await chat.unionAll(routine).limit(1)).length > 0;
+/**
+ * The ids of the workspaces that have a chat (`listExpiredDeletedChatIds`) or a routine (`purgeExpiredChatRoutines`) deleted before
+ * `olderThan`: one question for all of them, before a workspace is known (migration 0025). Only the scheduler's login may ask it. The
+ * SQL there and those two must mean the same rows (apps/scheduler/src/cloud/purge-deleted-database.test.ts).
+ */
+export async function listWorkspacesWithDueDeletes(
+  db: Pick<NodePgDatabase, 'execute'>,
+  { olderThan }: { olderThan: Date },
+): Promise<string[]> {
+  const { rows } = await db.execute<{ id: string }>(
+    sql`select workspace_id as id from public.madison_workspaces_with_due_deletes(${olderThan.toISOString()}::timestamp)`,
+  );
+  return rows.map((row) => row.id);
 }
 
 /** False when the chat does not exist or is deleted. */
@@ -330,6 +327,32 @@ export async function findLastChatEvent(
         eq(madisonChatEvents.sessionId, sessionId),
         eq(madisonChatEvents.type, type),
         seq === undefined ? undefined : eq(madisonChatEvents.seq, seq),
+      ),
+    )
+    .orderBy(desc(madisonChatEvents.seq))
+    .limit(1);
+  return row ?? null;
+}
+
+/**
+ * What the app last told the agent with a message of this chat (its `note`), and when; null when it never did. The agent does not know a message
+ * that a rewind cut out of the chat: one with a later `session.rewound` that cuts at it or before it.
+ */
+export async function findLastNote(
+  db: Pick<MadisonDb, 'select'>,
+  { workspaceId, sessionId }: { workspaceId: string; sessionId: string },
+): Promise<{ note: string; at: Date } | null> {
+  const [row] = await db
+    .select({ note: sql<string>`${madisonChatEvents.payload} ->> 'note'`, at: madisonChatEvents.createdAt })
+    .from(madisonChatEvents)
+    .where(
+      and(
+        eq(madisonChatEvents.workspaceId, workspaceId),
+        eq(madisonChatEvents.sessionId, sessionId),
+        eq(madisonChatEvents.type, 'user.message'),
+        sql`${madisonChatEvents.payload} ->> 'note' is not null`,
+        sql`not exists (select 1 from ${madisonChatEvents} cut where cut.workspace_id = ${workspaceId} and cut.session_id = ${sessionId}
+          and cut.type = 'session.rewound' and cut.seq > ${madisonChatEvents.seq} and (cut.payload ->> 'seq')::int <= ${madisonChatEvents.seq})`,
       ),
     )
     .orderBy(desc(madisonChatEvents.seq))

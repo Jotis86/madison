@@ -28,6 +28,10 @@ describe('/join, where every login of a hosted Madison lands', () => {
     await expect(open({ next: '/settings?tab=x' })).rejects.toThrow(/^redirect \/settings\?tab=x$/);
   });
 
+  it.each(['/setup?step=connect', '/ad-accounts'])('opens the address that a person copied for another browser: %s', async (next) => {
+    await expect(open({ next })).rejects.toThrow(new Error(`redirect ${next}`));
+  });
+
   it.each(['https://other.site', '//other.site', '/app//other.site', '/join', '/api/workspace/export'])('never opens %s', async (next) => {
     await expect(open({ next })).rejects.toThrow(/^redirect \/$/);
   });

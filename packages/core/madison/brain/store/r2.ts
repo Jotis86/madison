@@ -12,6 +12,13 @@
 
 import { createHash } from 'node:crypto';
 
+import {
+  EXAMPLE_PRODUCT,
+  EXAMPLE_READ_BYTES,
+  type ExampleGone,
+  PRODUCTS_INDEX,
+  withoutExample,
+} from '../../../../../apps/server/src/example-product.ts';
 import { ApiError } from '@madison/core/api/errors';
 import { ErrorCodes } from '@madison/core/api/error-codes';
 import { isWorkspaceDeleted, WorkspaceDeletedError } from '@madison/core/db/workspace-deleted';
@@ -186,6 +193,8 @@ type Plan = {
   /** In the order of the zip's bytes. */
   take: Map<string, Omit<Write, 'path'> & { sha256: () => string }>;
   state: Map<string, BrainEntry>;
+  /** What a Merge does beside the files of the zip, when its look said so (`preview.example`). */
+  example: ExampleGone | null;
 };
 
 export type R2BrainStoreOptions = {
@@ -1032,9 +1041,13 @@ export class R2BrainStore implements BrainStore {
       .sort(byPath)
       .join('\n');
     const token = await sha256(`${zip.sha256}:${await sha256(stateText)}`);
+    // Never in a part of a bigger zip: it has no undo. And a change takes at most MAX_CHANGE_FILES.
+    const mayGo = !asIs && !mergeConflict && added.length + changed.length + 2 <= MAX_CHANGE_FILES;
+    const example = mayGo ? await this.exampleGone(state, take, [...added, ...changed]) : null;
     return {
       take,
       state,
+      example,
       preview: {
         files: take.size,
         added,
@@ -1045,8 +1058,31 @@ export class R2BrainStore implements BrainStore {
         workspace: { id: this.workspaceId, zipId: null, name: null, zipName: null },
         mergeConflict,
         token,
+        ...(example ? { example: { removed: example.removed, changed: example.changed, token: await sha256(`${token}:example`) } } : {}),
       },
     };
+  }
+
+  /** What a Merge that writes `written` does with the example product (example-product.ts). */
+  private async exampleGone(state: Plan['state'], take: Plan['take'], written: string[]): Promise<ExampleGone | null> {
+    const small = async (path: string) => {
+      const entry = state.get(path);
+      const bytes = entry && entry.size <= EXAMPLE_READ_BYTES ? await this.getAtMost(path, EXAMPLE_READ_BYTES) : null;
+      return bytes === 'too-big' ? null : bytes;
+    };
+    const shipped = state.get(EXAMPLE_PRODUCT);
+    if (!shipped) return null;
+    const read = shipped.sha256 ? null : await small(EXAMPLE_PRODUCT);
+    const inZip = take.get(PRODUCTS_INDEX);
+    const data = inZip && inZip.size <= EXAMPLE_READ_BYTES ? (await inZip.open()).data : null;
+    if (data && isStream(data)) await data.cancel();
+    return withoutExample({
+      written,
+      inZip: (path) => take.has(path),
+      sha256: shipped.sha256 ?? (read && (await sha256(read))),
+      index: await small(PRODUCTS_INDEX),
+      zipIndex: inZip && (data && !isStream(data) ? data : null),
+    });
   }
 
   /** What a brain gets from `files`: new, changed and removed ones, and why it cannot take them. */
@@ -1199,7 +1235,7 @@ export class R2BrainStore implements BrainStore {
     return imports.flat();
   }
 
-  private mergeOf({ preview, take, state, author, subject }: Plan & { author?: string | null; subject: string }): Omit<
+  private mergeOf({ preview, take, state, author, subject }: Omit<Plan, 'example'> & { author?: string | null; subject: string }): Omit<
     BrainChange,
     'writes'
   > & {
@@ -1230,12 +1266,22 @@ export class R2BrainStore implements BrainStore {
   }): Promise<ImportResult> {
     const plan = await this.plan(zip);
     const { preview, state } = plan;
-    if (preview.token !== token) throw conflict('the zip or the brain changed since you looked. Choose the zip again');
+    // Only a Merge whose look said it takes the example away.
+    const gone = mode === 'merge' && preview.example?.token === token ? plan.example : null;
+    if (!gone && preview.token !== token) throw conflict('the zip or the brain changed since you looked. Choose the zip again');
     if (mode === 'merge' && preview.mergeConflict) throw conflict(preview.mergeConflict);
     const change = this.mergeOf({ ...plan, author, subject: `brain: import of a zip (${mode})` });
     if (mode === 'replace') {
       change.deletes = preview.removed;
       for (const path of preview.removed) change.base[path] = state.get(path)!.etag;
+    }
+    if (gone) {
+      change.deletes = gone.removed;
+      const { index } = gone;
+      if (index)
+        for (const path of gone.changed)
+          change.writes.push({ path, size: index.length, open: async () => ({ hash: await sha256(index), data: index }) });
+      for (const path of [...gone.removed, ...gone.changed]) change.base[path] = state.get(path)!.etag;
     }
     const result = await this.withLock((until) => this.publishNow(change, until));
     return { commit: result.id, added: result.added, changed: result.changed, removed: result.removed, settingsChanged: false };

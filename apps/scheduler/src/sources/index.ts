@@ -1,5 +1,5 @@
 import type { MadisonPlatform } from '@madison/core/madison/config';
-import { OUT_OF_TIME, storedSourceError } from '@madison/core/madison/stored-errors';
+import { isLoginEnded, OUT_OF_TIME, storedSourceError } from '@madison/core/madison/stored-errors';
 import type { SourceData, SourceKey, SweepKind } from '@madison/core/madison/types';
 import { ZernioApiError } from '@madison/core/zernio-api/client';
 import { fetchCampaignObjects } from './fetch-campaign-objects';
@@ -85,6 +85,7 @@ export async function fetchSources(context: SourceContext): Promise<SourceResult
                 }),
           rateLimited: limited,
           ...(error instanceof ZernioApiError && { passing: passingReason(error) }),
+          ...(isLoginEnded(error) && { loginEndedAt: new Date() }),
           ...(error instanceof NoResultsError && { passing: error.passing }),
           ...(error instanceof NotSetUpError && { notSetUp: true }),
         },

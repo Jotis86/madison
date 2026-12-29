@@ -4,6 +4,7 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import type { NextRuns, SetupAnswer, SetupStory as SetupStoryState, StoryOutcome, StoryStepId } from '@madison/core/madison';
+import { TO_ALLOW } from '@madison/core/madison/setup/cloud-keys-contract';
 import { hasModel, hasWorkingAdAccount, loginNeeded } from '@madison/core/madison/setup/contract';
 import { keepBrainStep, storyOf, withoutBrainStep } from '@madison/core/madison/setup/story';
 
@@ -19,7 +20,7 @@ import { SUGGESTIONS_QUERY } from '../rules/rules-api';
 import { RuleSuggestions } from '../rules/RuleSuggestions';
 import { modelNeedOf } from '../rules/RuleWords';
 import { useCloudKeys } from '../settings/cloud-keys-api';
-import { AllowChanges, CHANGES_WAIT, STILL_VIEWS, TO_ALLOW, useResult, VIEWS_ONLY } from '../settings/ZernioLoginField';
+import { AllowChanges, CHANGES_WAIT, STILL_VIEWS, useResult, VIEWS_ONLY } from '../settings/ZernioLoginField';
 import type { BuildState } from './brain-run';
 import { BrainStep, useBrain } from './BrainStep';
 import { AdAccountToChoose, finishSetup, NotConnected, saveStory } from './connect-api';

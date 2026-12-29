@@ -6,7 +6,7 @@ import { ErrorCodes } from '../../api/error-codes';
 import { ApiError } from '../../api/errors';
 import { logger } from '../../logger';
 import { formatAmount } from '../format';
-import { covers, type CheckShape } from './starter-cover';
+import { covers, isInFullSet, type OwnCheck } from './starter-cover';
 import type { MadisonConfig } from '../config';
 import { findDeniedSuggestions, insertDeniedSuggestion } from '../repositories/rule-suggestion-denials.repository';
 import { listLatestScorecards } from '../repositories/scorecards.repository';
@@ -25,6 +25,7 @@ import {
 } from './contract';
 import {
   accountOf,
+  type AccountRules,
   accountsOf,
   createUserRule,
   readAccess,
@@ -36,7 +37,7 @@ import {
 import { adAccountNames } from '../setup/ad-account-list';
 import { ruleOptionsOf } from './rule-options';
 import { zernioRulesApi } from './zernio-rules-api';
-import { type AccountFigure, type StarterCondition, type StarterRule, STARTER_RULES } from './starter-rules';
+import { type AccountFigure, EARLIER_STARTER_KEYS, type StarterCondition, type StarterRule, STARTER_RULES } from './starter-rules';
 
 /**
  * The starter rules (starter-rules.ts) as suggestions for each ad account, with limits from the account's own numbers. Nothing here
@@ -250,8 +251,8 @@ function whyOf({
 
 /**
  * The suggestions of one account. A starter rule is left out when the platform's catalogue cannot hold it, when an active check of
- * Madison's on the account already watches the same thing (`covers`, starter-cover.ts), when the account already has the same rule, or
- * when a person denied it.
+ * Madison's on the account already watches the same thing (`covers`, starter-cover.ts) or all of them together do (`isInFullSet`), when the
+ * account already has the same rule, also with the conditions that it had before, or when a person denied it.
  */
 export function suggestionsFor({
   account,
@@ -262,26 +263,38 @@ export function suggestionsFor({
   denied,
   starters = STARTER_RULES,
 }: {
-  account: Pick<MadisonConfig, 'customerId' | 'platform' | 'currency'>;
+  account: MadisonConfig;
   options: RuleOptions;
   numbers: AccountNumbers | null;
-  ownChecks: readonly CheckShape[];
+  ownChecks: readonly OwnCheck[];
   rules: readonly UserRule[];
   denied: ReadonlySet<string>;
   starters?: readonly StarterRule[];
 }): RuleSuggestion[] {
   return starters.flatMap((rule) => {
-    if (denied.has(rule.key) || ownChecks.some((check) => covers({ starter: rule, check })) || !fitsCatalog(rule, options)) return [];
-    const suggestion = suggestionOf({ rule, account, numbers });
-    return suggestion && !earlierCopy({ draft: suggestion.draft, rules }) ? [suggestion] : [];
+    if (denied.has(rule.key) || !fitsCatalog(rule, options)) return [];
+    const isWatched =
+      ownChecks.some((check) => covers({ starter: rule, check })) || isInFullSet({ starter: rule, config: account, active: ownChecks });
+    const suggestion = isWatched ? null : suggestionOf({ rule, account, numbers });
+    if (!suggestion) return [];
+    const { draft } = suggestion;
+    const forms = [draft, ...(rule.earlier ? [{ ...draft, conditions: rule.earlier.map(asCondition) }] : [])];
+    return forms.some((form) => earlierCopy({ draft: form, rules })) ? [] : [suggestion];
   });
 }
 
 // A paused check watches nothing: a starter rule on the same thing is still worth suggesting.
-const activeChecksOf = (own: readonly Automation[]): CheckShape[] =>
+const activeChecksOf = ({ own, checks }: Pick<AccountRules, 'own' | 'checks'>): OwnCheck[] =>
   own
     .filter(({ status }) => status === 'active')
-    .map(({ subjects, conditions }) => ({ level: subjects.each, conditions, filters: subjects.filters }));
+    .map(({ id, subjects, trigger, conditions }) => ({
+      check: checks[id],
+      level: subjects.each,
+      conditions,
+      filters: subjects.filters,
+      subjects,
+      trigger,
+    }));
 
 /**
  * One id per suggestion and state of the account, in the shape of a UUID, for `createUserRule`'s Idempotency-Key. The state is every
@@ -342,12 +355,12 @@ async function readSuggestions({ workspaceId }: { workspaceId: string }) {
     readAccess(),
   ]);
   const items = await Promise.all(
-    byAccount.map(async ({ account, people, own }) =>
+    byAccount.map(async ({ account, people, own, checks }) =>
       suggestionsFor({
         account,
         options: ruleOptionsOf({ catalog, platform: account.platform }),
         numbers: accountNumbersOf(await listLatestScorecards(getDb(), { workspaceId, customerId: account.customerId })),
-        ownChecks: activeChecksOf(own),
+        ownChecks: activeChecksOf({ own, checks }),
         rules: people.map((automation) => toUserRule({ automation, account })),
         denied: denied.get(account.customerId) ?? new Set(),
       }),
@@ -392,7 +405,7 @@ export async function decideRuleSuggestion({
 }): Promise<{ rule: UserRule | null }> {
   const account = accountOf({ workspaceId: caller.workspaceId, customerId });
   if (decision === 'deny') {
-    if (!STARTER_RULES.some((rule) => rule.key === key))
+    if (!STARTER_RULES.some((rule) => rule.key === key) && !EARLIER_STARTER_KEYS.includes(key))
       throw new ApiError({ code: ErrorCodes.INVALID_FIELD_VALUE, message: 'Madison has no such suggestion', param: 'key' });
     await insertDeniedSuggestion(getDb(), { workspaceId: caller.workspaceId, customerId: account.customerId, key, deniedBy: caller.email });
     logger.info('[user-rules] a person denied a suggested rule', { customerId: account.customerId, key, by: caller.email });
@@ -403,7 +416,8 @@ export async function decideRuleSuggestion({
     rulesOf,
   } = await readSuggestions({ workspaceId: caller.workspaceId });
   const suggestion = items.find((item) => item.customerId === account.customerId && item.key === key);
-  if (!suggestion) throw refused('This suggestion is no longer offered: it was saved, denied, or no longer fits the account.');
+  if (!suggestion)
+    throw refused('This suggestion is no longer offered: it was saved or denied, or Madison does not suggest it for this account now.');
   // Two accepts of the same suggestion at once (two tabs, an agent that retries) make one rule: Zernio's Idempotency-Key comes from
   // the suggestion and the account's rules, not from the click (`suggestionRequestId`). The click's own id only names it in the log.
   logger.info('[user-rules] a person accepted a suggested rule', { customerId: account.customerId, key, requestId, by: caller.email });

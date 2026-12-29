@@ -6,37 +6,9 @@ name: e2e
 run-name: ${{ inputs.ref && format('e2e of {0}', inputs.ref) || 'e2e' }}
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "apps/web/**"
-      - "packages/**"
-      - "apps/scheduler/**"
-      - "apps/server/**"
-      - "compose.yaml"
-      - "compose.build.yaml"
-      - ".env.example"
-      - "Dockerfile"
-      - "infra/docker/**"
-      - "defaults/**"
-      - ".claude/settings.json"
-      - "examples/company/**"
-      - "infra/README.md"
-      - "infra/worker/**"
-      - "infra/sandbox/**"
-      - "scripts/cloud/hyperdrive.mjs"
-      - "scripts/setup"
-      - "package.json"
-      - "pnpm-lock.yaml"
-      - "pnpm-workspace.yaml"
-      - ".dockerignore"
-      - "e2e/**"
-      - ".github/fake-zernio/**"
-      - ".github/fake-model/**"
-      - ".github/fake-google/**"
-      - ".github/fake-internet/**"
-      - ".github/compose-check/**"
-      - ".github/workflows/e2e.yml"
+  # No push starts it. In the private repository the night run does (night.yml), and `scripts/release/launch trial` on the files of a release.
+  # So in the public repository it runs only by hand, when a release has other files than the tested ones.
+  workflow_call:
   # By hand, or with e2e/test-screens: `ref` is the commit to test (the one of the run if empty), and `screens_only` runs only the
   # walk through the screens (e2e/tests/08-screens.spec.ts), which is faster. `spec` runs only that file of e2e/tests (its name, as
   # 17-cloud-zernio-user.spec.ts). Both start only the part that has the file. There is no pull_request trigger.
@@ -63,8 +35,8 @@ permissions:
   contents: read
 
 concurrency:
-  # Every push to main has its own run, and none is stopped: each commit keeps its result.
-  group: ${{ github.workflow }}-${{ github.run_id }}
+  # None is stopped: each commit keeps its result. Not `github.workflow`: in a call that is the name of the caller.
+  group: e2e-${{ github.run_id }}
   cancel-in-progress: false
 
 jobs:

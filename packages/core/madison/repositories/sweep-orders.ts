@@ -6,10 +6,18 @@ import type { MadisonDb, SweepKind, SweepRow } from '../types';
 
 // The checks that a person ordered in the cloud, and what one kind of check does on one ad account now. The queue has no list to read:
 // an order is taken here before it goes on the queue (services/sweep-queue.ts), so a page can say that the check waits for its turn.
+// A self-hosted Madison has no queue: only the first daily check of an ad account is an order there (first-daily.ts in the scheduler).
 
 const HOUR_MS = 3_600_000;
 /** An order of the hour before still waits this long into the next hour. A queue later than that is rare: a press then orders once more. */
 const ORDER_WAITS_ON_MS = 15 * 60_000;
+/**
+ * The order of a first daily check, which can wait longer: in a busy queue it goes back once, for 40 minutes at most (consume.ts in the
+ * scheduler). So long after its hour began it still waits.
+ */
+const EARLY_WAITS_ON_MS = 2 * HOUR_MS;
+const EARLY = ' early';
+export const earlyOrder = (hour: string): string => `${hour}${EARLY}`;
 
 /** The row of `madison_state` with the last order of each kind and ad account (`hourly:123` → its hour). No ad account has this id. */
 const ORDERS = 'install:check-orders';
@@ -18,6 +26,8 @@ const rowOf = (workspaceId: string) => and(eq(madisonState.workspaceId, workspac
 export const orderKey = (kind: SweepKind, customerId: string): string => `${kind}:${customerId}`;
 /** The day of the one check a day that runs although one ran in the same hour: the ad account just got its alerts. */
 export const firstCheckKey = (customerId: string): string => `first:${customerId}`;
+/** What became of the first daily check of an ad account, which can start before its planned time (services/first-daily.ts). */
+export const firstDailyKey = (customerId: string): string => `first-daily:${customerId}`;
 
 export async function readSweepOrders(db: MadisonDb, workspaceId: string): Promise<Record<string, unknown>> {
   const [row] = await db.select({ orders: madisonState.pendingFindings }).from(madisonState).where(rowOf(workspaceId));
@@ -39,6 +49,31 @@ export async function takeSweepOrder(db: MadisonDb, { workspaceId, key, order }:
     })
     .returning({ id: madisonState.customerId });
   return taken.length > 0;
+}
+
+/** Writes an order only when the key has none: one that another caller wrote meanwhile stays. */
+export async function addSweepOrder(db: MadisonDb, { workspaceId, key, order }: { workspaceId: string; key: string; order: string }) {
+  await db
+    .insert(madisonState)
+    .values({ workspaceId, customerId: ORDERS, pendingFindings: { [key]: order } })
+    .onConflictDoUpdate({
+      target: [madisonState.workspaceId, madisonState.customerId],
+      set: { pendingFindings: sql`${orders} || ${JSON.stringify({ [key]: order })}::jsonb`, updatedAt: new Date() },
+      setWhere: sql`${orders}->>${key} is null`,
+    });
+}
+
+/** Changes an order only while it is still `from`: false when it is another one, or none. Of two callers at once, one gets true. */
+export async function moveSweepOrder(
+  db: MadisonDb,
+  { workspaceId, key, from, to }: { workspaceId: string; key: string; from: string; to: string },
+): Promise<boolean> {
+  const moved = await db
+    .update(madisonState)
+    .set({ pendingFindings: sql`${orders} || ${JSON.stringify({ [key]: to })}::jsonb`, updatedAt: new Date() })
+    .where(and(rowOf(workspaceId), sql`${orders}->>${key} = ${from}`))
+    .returning({ id: madisonState.customerId });
+  return moved.length > 0;
 }
 
 /** The orders of one hour that the queue dropped: they wait no more. An order of another hour stays. */
@@ -130,6 +165,12 @@ export function sweepTurn({
     const at = new Date(start).toISOString();
     return died && last.startedAt.getTime() >= start ? `${at} after ${last.startedAt.toISOString()}` : at;
   };
+  if (typeof order === 'string' && order.endsWith(EARLY)) {
+    const start = Date.parse(order.slice(0, -EARLY.length));
+    // A check that started since is the one of the order, or stands for it.
+    if (now.getTime() - start < EARLY_WAITS_ON_MS && (!last || last.startedAt.getTime() < start))
+      return { state: 'busy', since: new Date(start) };
+  }
   const starts = now.getTime() - hour < ORDER_WAITS_ON_MS ? [hour, hour - HOUR_MS] : [hour];
   const waits = starts.find((start) => order === orderOf(start) && (died || !last || last.startedAt.getTime() < start));
   const from = waits ?? hour;

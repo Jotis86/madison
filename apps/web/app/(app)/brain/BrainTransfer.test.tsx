@@ -125,6 +125,85 @@ describe('BrainTransfer', () => {
     expect(h.success.mock.calls[1]![0]).toBe('Import undone: the brain is as it was before');
   });
 
+  describe('a Merge that also takes the example product away', () => {
+    const EXAMPLE = 'knowledge/products/example-product.md';
+    const INDEX = 'knowledge/products/INDEX.md';
+    const OF_MERGE = 'e'.repeat(64);
+    const WITH_EXAMPLE: BrainImportPreview = {
+      ...PREVIEW,
+      removed: [EXAMPLE, 'knowledge/old.md'],
+      example: { removed: [EXAMPLE], changed: [INDEX], token: OF_MERGE },
+    };
+    const says = /removes the unchanged example product/;
+    /** The line at the top of the window. */
+    const top = () => screen.getByText('dani-bikes-brain.zip').parentElement?.textContent;
+    const listed = (dialog: Awaited<ReturnType<typeof chooseZip>>, title: string) =>
+      dialog.queryByText(title)?.closest('details')?.textContent;
+
+    it('says so and names both files before the import, and sends the token that allows it', async () => {
+      show();
+      const dialog = await chooseZip(WITH_EXAMPLE);
+      expect(dialog.getByText(says)).toBeTruthy();
+      expect(listed(dialog, 'Removed')).toContain(EXAMPLE);
+      expect(listed(dialog, 'Removed')).not.toContain('old.md');
+      expect(listed(dialog, 'Changed')).toContain(INDEX);
+      fetchMock.mockResolvedValueOnce(
+        Response.json({ result: { commit: COMMIT, added: 1, changed: 2, removed: 1, settingsChanged: false } }),
+      );
+      await userEvent.click(dialog.getByRole('button', { name: 'Import' }));
+      await waitFor(() => expect(h.success).toHaveBeenCalled());
+      expect(fetchMock.mock.calls[1]![0]).toBe(`/api/brain/import?mode=merge&token=${OF_MERGE}`);
+      expect(h.success.mock.calls[0]![0]).toBe('Imported: 1 new, 2 changed, 1 removed');
+    });
+
+    it('is not of Replace, which has its own words, its own list and the token of the preview', async () => {
+      show();
+      const dialog = await chooseZip(WITH_EXAMPLE);
+      await userEvent.click(dialog.getByRole('radio', { name: 'Replace (2 removed)' }));
+      expect(dialog.queryByText(says)).toBeNull();
+      expect(listed(dialog, 'Removed')).toContain('old.md');
+      expect(listed(dialog, 'Changed')).not.toContain(INDEX);
+      fetchMock.mockResolvedValueOnce(
+        Response.json({ result: { commit: COMMIT, added: 1, changed: 1, removed: 2, settingsChanged: false } }),
+      );
+      await userEvent.click(dialog.getByRole('button', { name: 'Import' }));
+      await waitFor(() => expect(h.success).toHaveBeenCalled());
+      expect(fetchMock.mock.calls[1]![0]).toBe(`/api/brain/import?mode=replace&token=${TOKEN}`);
+    });
+
+    it('counts at the top what the lists name, with each choice', async () => {
+      show();
+      const dialog = await chooseZip({ ...WITH_EXAMPLE, files: 1, added: ['knowledge/products/city-bike.md'], changed: [], unchanged: 0 });
+      expect(top()).toBe('dani-bikes-brain.zip: 1 file in the zip. 1 new, 1 changed, 1 removed.');
+      for (const title of ['New', 'Changed', 'Removed']) expect(listed(dialog, title)).toMatch(new RegExp(`^${title} 1`));
+      await userEvent.click(dialog.getByRole('radio', { name: 'Replace (2 removed)' }));
+      expect(top()).toBe('dani-bikes-brain.zip: 1 file. 1 new.');
+      await userEvent.click(dialog.getByRole('radio', { name: 'Merge' }));
+      expect(top()).toBe('dani-bikes-brain.zip: 1 file in the zip. 1 new, 1 changed, 1 removed.');
+    });
+
+    it('names the row in the index only when the index changes', async () => {
+      show();
+      const dialog = await chooseZip(WITH_EXAMPLE);
+      expect(dialog.getByText(says).textContent).toBe(
+        'Adds the new files, updates the changed ones, and removes the unchanged example product and its row in the index. Every other file stays.',
+      );
+      await userEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
+      const other = await chooseZip({ ...WITH_EXAMPLE, example: { removed: [EXAMPLE], changed: [], token: OF_MERGE } });
+      expect(other.getByText(says).textContent).toBe(
+        'Adds the new files, updates the changed ones, and removes the unchanged example product. Every other file stays.',
+      );
+    });
+
+    it('is not said when the example stays, and the top line has its old words', async () => {
+      show();
+      const dialog = await chooseZip();
+      expect(top()).not.toMatch(/in the zip|removed/);
+      expect(dialog.queryByText(says)).toBeNull();
+      expect(dialog.getByText(/Every other file stays|Nothing is removed/)).toBeTruthy();
+    });
+  });
+
   it('asks before the tab closes, only while the import runs', async () => {
     show();
     const dialog = await chooseZip();

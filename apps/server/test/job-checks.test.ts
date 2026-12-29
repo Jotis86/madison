@@ -47,6 +47,15 @@ const alert = (findingIds: string[], patch: Row = {}): Row => ({
 })
 const result = (patch: Row = {}): Row => ({ summary: 's', findings: [], feedItems: [], notes: [], ...patch })
 const check = (r: Row, i: unknown = input) => checkJobConsistency('hourly-triage', i, r)
+/** The lines that a check writes for what it drops from `r`; the result must be valid. */
+const linesOf = (kind: string, i: unknown, r: Row): string[] => {
+  const lines: string[] = []
+  assert.equal(
+    checkJobConsistency(kind, i, r, (m) => lines.push(m)),
+    null,
+  )
+  return lines
+}
 const fails = (r: Row, re: RegExp, i: unknown = input) => assert.match(check(r, i) ?? '', re)
 
 test('empty and complete results pass; kinds without rules pass', () => {
@@ -67,13 +76,33 @@ test('empty and complete results pass; kinds without rules pass', () => {
   assert.equal(checkJobConsistency('unknown', input, {}), null)
 })
 
-test('every reviewed finding is in the input, once', () => {
+test('every reviewed finding is in the input', () => {
   assert.equal(check(result({ findings: [review('f1')] })), null)
   fails(result({ findings: [review('f9')] }), /findings\[0\].*f9 is not in the input/)
-  fails(result({ findings: [review('f1'), review('f2'), review('f1')] }), /findings\[2\].*f1 is reviewed twice/)
   fails(result({ findings: [review('f1')] }), /not in the input/, {})
   fails(result({ findings: [review('f1')] }), /not in the input/, null)
   fails(result({ findings: [review('f1')] }), /not in the input/, { findings: 'f1' })
+})
+
+test('a finding reviewed twice keeps its first review, and the log says when the second one is another one', () => {
+  const same = result({ findings: [review('f1'), review('f2'), Object.fromEntries(Object.entries(review('f1')).reverse())] })
+  assert.deepEqual(linesOf('hourly-triage', input, same), ['findings[2]: dropped, finding f1 is reviewed twice'])
+  assert.deepEqual(same.findings, [review('f1'), review('f2')])
+  const other = result({
+    findings: [review('f1'), review('f1', { important: false, explanation: 'secret words' })],
+    feedItems: [alert(['f1'])],
+  })
+  assert.deepEqual(linesOf('hourly-triage', input, other), [
+    'findings[1]: dropped, finding f1 is reviewed twice, and differs from the first',
+  ])
+  assert.deepEqual(other.findings, [review('f1')])
+  // The alert goes by the review that stays.
+  fails(
+    result({ findings: [review('f1', { important: false }), review('f1')], feedItems: [alert(['f1'])] }),
+    /f1 is not reviewed as important/,
+  )
+  // An unknown finding is refused, also after one that comes twice.
+  fails(result({ findings: [review('f1'), review('f1'), review('f9')] }), /findings\[2\].*f9 is not in the input/)
 })
 
 test('feed items are alerts', () => {
@@ -117,16 +146,18 @@ test('notes on campaigns outside the input are dropped; one note per campaign', 
   const dropped = result({ notes: [{ campaignId: 'c9', note: 'n' }] })
   assert.equal(check(dropped), null)
   assert.deepEqual(dropped.notes, [])
-  fails(
-    result({
-      notes: [
-        { campaignId: 'c1', note: 'a' },
-        { campaignId: 'c2', note: 'b' },
-        { campaignId: 'c1', note: 'c' },
-      ],
-    }),
-    /notes\[2\].*c1 is noted twice/,
-  )
+  const twice = result({
+    notes: [
+      { campaignId: 'c1', note: 'a' },
+      { campaignId: 'c2', note: 'b' },
+      { campaignId: 'c1', note: 'c' },
+    ],
+  })
+  assert.deepEqual(linesOf('hourly-triage', input, twice), ['notes[2]: dropped, campaign c1 is noted twice, and differs from the first'])
+  assert.deepEqual(twice.notes, [
+    { campaignId: 'c1', note: 'a' },
+    { campaignId: 'c2', note: 'b' },
+  ])
   const noCampaigns = result({ notes: [{ campaignId: 'c1', note: 'n' }] })
   assert.equal(check(noCampaigns, { findings: [], campaigns: null }), null)
   assert.deepEqual(noCampaigns.notes, [])
@@ -204,7 +235,9 @@ test('daily: feed item kinds and alerts follow the hourly rule', () => {
   // A standing alert (through the top-level openAlerts list) may be rewritten.
   assert.equal(dcheck(dres({ findings: [review('f2')], feedItems: [item('brief'), alert(['f2'])] })), null)
   dfails(dres({ findings: [review('f9')] }), /findings\[0\].*f9 is not in the input/)
-  dfails(dres({ findings: [review('f1'), review('f1')] }), /reviewed twice/)
+  assert.deepEqual(linesOf('daily-review', daily, dres({ findings: [review('f1'), review('f1')] })), [
+    'findings[1]: dropped, finding f1 is reviewed twice',
+  ])
 })
 
 test('daily: a note on campaign 20000000001, not in the input, is dropped and the result is valid', () => {
@@ -223,7 +256,7 @@ test('daily: a note on campaign 20000000001, not in the input, is dropped and th
   assert.deepEqual(lines, ['notes[0]: dropped, campaign 20000000001 is not in the input'])
 })
 
-test('daily: watchlist entries and campaign reads on unknown campaigns are dropped; duplicates fail', () => {
+test('daily: watchlist entries and campaign reads on unknown campaigns are dropped', () => {
   const lines: string[] = []
   const r = dres({
     report: report({
@@ -244,30 +277,6 @@ test('daily: watchlist entries and campaign reads on unknown campaigns are dropp
     'report.watchlist[0]: dropped, campaign c9 is not in the input',
     'report.campaigns[1]: dropped, campaign c8 is not in the input',
   ])
-  dfails(
-    dres({ report: report({ watchlist: [watch('c1'), watch('c2'), watch('c1')] }) }),
-    /report\.watchlist\[2\]: campaign c1 is listed twice/,
-  )
-  dfails(
-    dres({
-      report: report({
-        campaigns: [
-          { campaignId: 'c1', read: 'r' },
-          { campaignId: 'c1', read: 's' },
-        ],
-      }),
-    }),
-    /report\.campaigns\[1\]: campaign c1 is read twice/,
-  )
-  dfails(
-    dres({
-      notes: [
-        { campaignId: 'c1', note: 'n' },
-        { campaignId: 'c1', note: 'm' },
-      ],
-    }),
-    /noted twice/,
-  )
   // Campaigns may come as campaigns[] with id or campaignId.
   assert.equal(
     dcheck(
@@ -279,6 +288,32 @@ test('daily: watchlist entries and campaign reads on unknown campaigns are dropp
     ),
     null,
   )
+})
+
+test('daily: a campaign that is listed, read or noted twice keeps its first entry, and the review is stored', () => {
+  // A second concern on the same campaign, and the same entry again.
+  const other = { ...watch('c1'), concern: 'budget-limited', reason: 'secret words' }
+  const r = dres({
+    report: report({
+      watchlist: [watch('c1'), watch('c2'), other, watch('c2')],
+      campaigns: [
+        { campaignId: 'c1', read: 'r' },
+        { campaignId: 'c1', read: 's' },
+      ],
+    }),
+    notes: [
+      { campaignId: 'c1', note: 'n' },
+      { campaignId: 'c1', note: 'n' },
+    ],
+  })
+  assert.deepEqual(linesOf('daily-review', daily, r), [
+    'report.watchlist[2]: dropped, campaign c1 is listed twice, and differs from the first',
+    'report.watchlist[3]: dropped, campaign c2 is listed twice',
+    'report.campaigns[1]: dropped, campaign c1 is read twice, and differs from the first',
+    'notes[1]: dropped, campaign c1 is noted twice',
+  ])
+  assert.deepEqual(r.report, report({ watchlist: [watch('c1'), watch('c2')], campaigns: [{ campaignId: 'c1', read: 'r' }] }))
+  assert.deepEqual(r.notes, [{ campaignId: 'c1', note: 'n' }])
 })
 
 // ---- weekly-review
@@ -298,7 +333,6 @@ const wres = (patch: Row = {}): Row => ({
 })
 const wreport = (patch: Row): Row => ({ ...wres(), report: { ...(wres().report as Row), ...patch } })
 const wcheck = (r: Row, i: unknown = weekly) => checkJobConsistency('weekly-review', i, r)
-const wfails = (r: Row, re: RegExp) => assert.match(wcheck(r) ?? '', re)
 
 test('weekly: the campaign reads and the notes name input campaigns once', () => {
   assert.equal(wcheck(wres()), null)
@@ -316,33 +350,31 @@ test('weekly: the campaign reads and the notes name input campaigns once', () =>
   const unknownRead = wreport({ campaigns: [{ campaignId: 'c9', read: 'r' }] })
   assert.equal(wcheck(unknownRead), null)
   assert.deepEqual((unknownRead.report as Row).campaigns, [])
-  wfails(
-    wreport({
-      campaigns: [
-        { campaignId: 'c1', read: 'r' },
-        { campaignId: 'c1', read: 's' },
-      ],
-    }),
-    /report\.campaigns\[1\]: campaign c1 is read twice/,
-  )
+  const readTwice = wreport({
+    campaigns: [
+      { campaignId: 'c1', read: 'r' },
+      { campaignId: 'c1', read: 's' },
+    ],
+  })
+  assert.equal(wcheck(readTwice), null)
+  assert.deepEqual((readTwice.report as Row).campaigns, [{ campaignId: 'c1', read: 'r' }])
   assert.equal(wcheck(wres({ notes: [{ campaignId: 'c1', note: 'n' }] })), null)
   const unknownNote = wres({ notes: [{ campaignId: 'c9', note: 'n' }] })
   assert.equal(wcheck(unknownNote), null)
   assert.deepEqual(unknownNote.notes, [])
-  wfails(
-    wres({
-      notes: [
-        { campaignId: 'c1', note: 'n' },
-        { campaignId: 'c1', note: 'm' },
-      ],
-    }),
-    /noted twice/,
-  )
+  const notedTwice = wres({
+    notes: [
+      { campaignId: 'c1', note: 'n' },
+      { campaignId: 'c1', note: 'm' },
+    ],
+  })
+  assert.equal(wcheck(notedTwice), null)
+  assert.deepEqual(notedTwice.notes, [{ campaignId: 'c1', note: 'n' }])
   // A report without the fields at all is left to the schema.
   assert.equal(wcheck({ feedItem: item('weekly'), notes: [] }), null)
 })
 
-test('keyword-audit: unknown campaigns dropped from the notes, a campaign noted twice fails, an item reviewed twice keeps its first verdict', () => {
+test('keyword-audit: unknown campaigns dropped from the notes, a campaign noted twice and an item reviewed twice keep the first', () => {
   const input = { campaigns: [{ campaignId: 'c1' }], items: [{ id: 'i1' }] }
   const item = (itemId: string, verdict: string) => ({ itemId, verdict, reason: 'r', lostAmount: null, action: null })
   const result: Row = {
@@ -374,7 +406,8 @@ test('keyword-audit: unknown campaigns dropped from the notes, a campaign noted 
       { campaignId: 'c1', note: 'y' },
     ],
   }
-  assert.match(checkJobConsistency('keyword-audit', input, twice)!, /notes\[1\]: campaign c1 is noted twice/)
+  assert.deepEqual(linesOf('keyword-audit', input, twice), ['notes[1]: dropped, campaign c1 is noted twice, and differs from the first'])
+  assert.deepEqual(twice.notes, [{ campaignId: 'c1', note: 'x' }])
 })
 
 test('the removed proposals kind has no rules left: its result is not changed', () => {

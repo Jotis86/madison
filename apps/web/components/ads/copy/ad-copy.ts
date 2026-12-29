@@ -1,5 +1,7 @@
 import type { AdChangeDiffEntry } from '@/components/ads/changes/types';
 
+import { mediaAddress } from './media-address';
+
 /** The two ad networks whose copy Madison writes and stages. */
 export type CopyPlatform = 'google' | 'meta';
 
@@ -58,11 +60,19 @@ export interface AdCopyModel {
   /** What a search ad can show under its descriptions. */
   sitelinks?: string[];
   callouts?: string[];
-  /** The picture of a feed ad, or that it is a video. */
-  media?: AdMedia | null;
+  /** The pictures and videos of a feed ad, one for each card of a carousel. Null for a card that names none; empty when the ad names none. */
+  media?: (AdMedia | null)[];
 }
 
-export type AdMedia = { kind: 'image'; url: string } | { kind: 'video' };
+/**
+ * One picture or video as the change names it: an address that the page can load (`url`), an id of the ad account (`id`), or another text
+ * that the page only shows (`text`).
+ */
+export type AdMedia = { kind: 'image' | 'video' } & (
+  | { url: string; id?: undefined; text?: undefined }
+  | { id: string; url?: undefined; text?: undefined }
+  | { text: string; url?: undefined; id?: undefined }
+);
 
 interface KindSpec {
   label: string;
@@ -300,37 +310,80 @@ const textsOf = (value: unknown): string[] =>
     ? value.flatMap((item) => (typeof item === 'string' ? [item] : isRecord(item) && typeof item.text === 'string' ? [item.text] : []))
     : [];
 
-const listHolds = (value: unknown) => Array.isArray(value) && value.length > 0;
+const isGiven = (value: unknown): value is string | number =>
+  (typeof value === 'string' && value.trim() !== '') || typeof value === 'number';
 
-/** The picture or video a create or an edit names, at the top, under `creative.` or as the first of several (a carousel, Advantage+ creative). */
-function mediaOf(valueOf: (field: string) => unknown): AdMedia | null {
+const addressed = (kind: AdMedia['kind'], value: unknown): AdMedia | null => {
+  if (!isGiven(value)) return null;
+  const url = mediaAddress(value);
+  return url ? { kind, url } : { kind, text: String(value) };
+};
+const identified = (kind: AdMedia['kind'], value: unknown): AdMedia | null => (isGiven(value) ? { kind, id: String(value) } : null);
+
+type ReadField = (path: string) => unknown;
+
+/** Reads a field by its path, also when a part of the path came as one object (`video.url` in `video`). */
+const byPath =
+  (read: ReadField): ReadField =>
+  (path) => {
+    const value = read(path);
+    const dot = path.lastIndexOf('.');
+    if ((value !== undefined && value !== null) || dot < 0) return value;
+    const parent = byPath(read)(path.slice(0, dot));
+    return isRecord(parent) ? parent[path.slice(dot + 1)] : undefined;
+  };
+
+/** The one picture or video of an ad or a card. A video wins over the picture beside it, and an address over an id. */
+const oneMedia = (read: ReadField): AdMedia | null =>
+  addressed('video', read('video.url')) ??
+  addressed('video', read('videoUrl')) ??
+  addressed('video', read('video')) ??
+  identified('video', read('video.id')) ??
+  identified('video', read('videoId')) ??
+  addressed('image', read('imageUrl')) ??
+  identified('image', read('imageHash'));
+
+/**
+ * The pictures and videos that a create or an edit names, at the top or under `creative.`: each card of a carousel, else the one of the ad,
+ * else each one that the network chooses from (Advantage+ creative), else the one for every placement.
+ */
+function mediaOf(valueOf: ReadField): (AdMedia | null)[] {
   for (const prefix of ['', 'creative.']) {
-    if (['video', 'video.url', 'video.id', 'videoUrl', 'videoId'].some((field) => valueOf(`${prefix}${field}`))) return { kind: 'video' };
-    const url = firstUrl(valueOf(`${prefix}imageUrl`));
-    if (url) return { kind: 'image', url };
+    const read: ReadField = (field) => byPath(valueOf)(`${prefix}${field}`);
+    const listOf = (field: string) => [read(field)].flat();
+    const cards = listOf('carouselCards')
+      .filter(isRecord)
+      .map((card) => oneMedia(byPath((field) => card[field])));
+    if (cards.some((one) => one !== null)) return cards;
+    const own = oneMedia(read);
+    if (own) return [own];
+    const choices = [
+      ...listOf('dynamicCreative.videoUrls').map((value) => addressed('video', value)),
+      ...listOf('dynamicCreative.imageUrls').map((value) => addressed('image', value)),
+    ].filter((one) => one !== null);
+    if (choices.length > 0) return choices;
+    const placed = addressed('image', read('placementAssets.defaultImageUrl'));
+    if (placed) return [placed];
   }
-  const cards = valueOf('carouselCards');
-  const card = Array.isArray(cards) && isRecord(cards[0]) ? cards[0] : {};
-  if (card.video || listHolds(valueOf('dynamicCreative.videoUrls'))) return { kind: 'video' };
-  const url =
-    firstUrl(valueOf('dynamicCreative.imageUrls')) ?? firstUrl(valueOf('placementAssets.defaultImageUrl')) ?? firstUrl(card.imageUrl);
-  return url ? { kind: 'image', url } : null;
+  return [];
 }
 
 /** The most headlines a Google responsive display ad takes. */
 const DISPLAY_HEADLINES = 5;
 
-/** An edit previews as the ad it edits when it sends copy of one: a search ad's headlines or descriptions, a feed ad's text or headline. */
+/** An edit previews as the ad it edits when it sends copy of one: a search ad's headlines or descriptions, a feed ad's text, headline, picture or video. */
 function editPreview({
   platform,
   groups,
   fields,
+  hasMedia,
 }: {
   platform: CopyPlatform;
   groups: Map<CopyKind, CopyGroup>;
   fields: Set<string>;
+  hasMedia: boolean;
 }): CopyPreview {
-  if (platform === 'meta') return groups.has('primaryText') || groups.has('metaHeadline') ? 'feed' : null;
+  if (platform === 'meta') return groups.has('primaryText') || groups.has('metaHeadline') || hasMedia ? 'feed' : null;
   // Performance Max and Demand Gen keep their copy under a prefix or send kinds a search ad has not.
   if ([...fields].some((field) => field.includes('.')) || groups.has('longHeadline') || groups.has('businessName')) return null;
   // A display ad takes `headlines` too, and the change does not say which of the two it edits. Only a search ad has a
@@ -345,7 +398,8 @@ function editPreview({
 
 /**
  * The ad copy inside a staged change's diff, grouped as the network shows it, and the fields it used, so the caller
- * shows the other fields as before. Null when the change holds no copy or its network is not Google or Meta.
+ * shows the other fields as before. Null when the change holds no copy, and no picture or video of a feed ad, or its network is not Google or
+ * Meta.
  */
 export function adCopyFromDiff({
   diff,
@@ -396,20 +450,21 @@ export function adCopyFromDiff({
   const paths = groups.get('path');
   if (paths) paths.lines.sort((a, b) => (a.label ?? '').localeCompare(b.label ?? ''));
   const result = ordered({ platform, groups });
+  const media = platform === 'meta' ? mediaOf(valueOf) : [];
   const preview: CopyPreview = !creates
     ? editsAd
-      ? editPreview({ platform, groups, fields })
+      ? editPreview({ platform, groups, fields, hasMedia: media.length > 0 })
       : null
     : platform === 'meta'
       ? 'feed'
       : searchCreate && groups.has('headline')
         ? 'search'
         : null;
-  if (result.length === 0) return null;
+  if (result.length === 0 && !(preview === 'feed' && media.length > 0)) return null;
   const extras = {
     ...(creates ? {} : { partial: true }),
     ...(preview === 'search' ? { sitelinks: textsOf(valueOf('sitelinks')), callouts: textsOf(valueOf('callouts')) } : {}),
-    ...(preview === 'feed' ? { media: mediaOf(valueOf) } : {}),
+    ...(preview === 'feed' ? { media } : {}),
   };
   return { model: { platform, groups: result, finalUrl, preview, ...extras }, fields };
 }

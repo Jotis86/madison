@@ -4,6 +4,7 @@
 
 import { spawn } from 'node:child_process'
 import type { Readable, Writable } from 'node:stream'
+import { ProgramLines } from './program-lines.ts'
 
 export type RpcMessage = { method: string; params: any }
 type Pending = { resolve: (v: any) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }
@@ -37,7 +38,7 @@ export class CodexRpc {
   private pending = new Map<number, Pending>()
   private listeners = new Set<(n: RpcMessage) => void>()
   private buffer = ''
-  /** The last lines Codex wrote to stderr, for the log when it stops. */
+  /** The last lines Codex wrote to stderr, whole and as they are, for the log when it stops (runtime/program-lines.ts masks them). */
   readonly stderr: string[] = []
   /** Settles when the process ends; every pending request then fails. */
   readonly exited: Promise<{ code: number | null; signal: string | null }>
@@ -58,10 +59,13 @@ export class CodexRpc {
     this.log = log
     child.stdout.setEncoding?.('utf8')
     child.stdout.on('data', (chunk: string | Buffer) => this.onData(String(chunk)))
-    child.stderr?.on('data', (chunk: string | Buffer) => {
-      this.stderr.push(String(chunk).slice(0, 500))
+    const beside = new ProgramLines((line) => {
+      this.stderr.push(line)
       if (this.stderr.length > STDERR_KEEP) this.stderr.shift()
     })
+    child.stderr?.setEncoding?.('utf8')
+    child.stderr?.on('data', (chunk: string | Buffer) => beside.push(String(chunk)))
+    child.stderr?.on('end', () => beside.end())
     // A write to a process that just ended: the exit below fails the request.
     child.stdin.on('error', () => {})
     this.exited = new Promise((resolve) => {

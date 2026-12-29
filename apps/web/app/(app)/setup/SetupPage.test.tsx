@@ -658,6 +658,31 @@ describe('SettingsView', () => {
   });
 });
 
+describe('the address of the connect step, opened in another browser (/setup?step=connect)', () => {
+  it.each([
+    ['never finished, and further than this step', true, 'rules'],
+    ['finished', false, 'done'],
+  ] as const)(
+    'opens that step of a set-up that is %s; the page stays, and Continue leads back to where the person was',
+    async (_name, firstRun, step) => {
+      window.history.replaceState(null, '', '/setup?step=connect');
+      const now = atStep(setup(), step);
+      fetchMock.mockImplementation(async (url) => {
+        if (String(url).endsWith('/api/setup/story')) return Response.json({ story: now.story });
+        return Response.json(now);
+      });
+      open(page({ firstRun }));
+      expect(await screen.findByRole('region', { name: /^Step 1 of \d: Connect your ads$/ })).toBeTruthy();
+      expect(window.location.search).toBe('?step=connect');
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+      expect(
+        await screen.findByRole('region', { name: step === 'done' ? /: Madison is ready$/ : /: Choose your starter alerts$/ }),
+      ).toBeTruthy();
+      expect(leftFor()).toEqual([]);
+    },
+  );
+});
+
 describe('a set-up that another window can finish', () => {
   it('asks the server for its frame when the person comes back, only until it is finished', async () => {
     answer(setup());

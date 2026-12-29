@@ -7,6 +7,9 @@ const h = vi.hoisted(() => ({
   loadZernioKey: vi.fn(),
   withPgDb: vi.fn(),
   retryMissingRules: vi.fn(),
+  firstDailies: vi.fn(),
+  missedDailies: vi.fn(),
+  keepEnds: vi.fn(async (_input: object) => 0),
   zone: { name: 'UTC' },
   schedule: { hourly: '7 * * * *' as string | null, daily: '20 6 * * *' as string | null, weekly: '40 6 * * 1' as string | null },
 }));
@@ -17,6 +20,12 @@ vi.mock('./run-scheduled', async (original) => ({
   registerZernioReads: h.registerZernioReads,
 }));
 vi.mock('./shared/pg-db', () => ({ withPgDb: h.withPgDb }));
+vi.mock('@madison/core/madison/chat/ad-change-ends', () => ({ keepAdChangeEnds: h.keepEnds }));
+vi.mock('./first-daily', () => ({ startFirstDailies: h.firstDailies }));
+vi.mock('./missed-daily', async (original) => ({
+  ...(await original<typeof import('./missed-daily')>()),
+  startMissedDailies: h.missedDailies,
+}));
 vi.mock('@madison/core/madison/setup/setup-rules', () => ({ retryMissingRules: h.retryMissingRules }));
 vi.mock('@madison/core/madison/config', async (original) => ({
   ...(await original<typeof import('@madison/core/madison/config')>()),
@@ -57,6 +66,8 @@ beforeEach(() => {
   // A Monday.
   vi.setSystemTime('2026-12-14T06:05:30Z');
   h.runScheduled.mockResolvedValue(undefined);
+  h.firstDailies.mockResolvedValue(undefined);
+  h.missedDailies.mockResolvedValue(true);
   h.registerZernioReads.mockReturnValue({ client: true });
   h.zone.name = 'UTC';
   Object.assign(h.schedule, { hourly: '7 * * * *', daily: '20 6 * * *', weekly: '40 6 * * 1' });
@@ -189,6 +200,113 @@ describe('startScheduler', () => {
     expect(timed).toMatchObject({ job: 'hourly', now: new Date('2026-12-14T06:07:00Z'), client: { client: true } });
   });
 
+  it('looks for a first daily check after each hourly run, which the next hourly run does not wait for', async () => {
+    h.firstDailies.mockReturnValueOnce(new Promise(() => {})).mockRejectedValueOnce(new Error('boom'));
+    const scheduler = startScheduler(processEnv);
+    await minutes(3 * 60);
+    expect(h.runScheduled.mock.calls.filter(([args]) => args.job === 'hourly')).toHaveLength(3);
+    expect(h.firstDailies).toHaveBeenCalledTimes(3);
+    expect(h.firstDailies.mock.calls[0]![0]).toMatchObject({ client: { client: true } });
+    expect(vi.mocked(console.error).mock.calls.flat().join(' ')).toContain('The first daily check failed');
+    // The stop of the process waits for the one that still runs.
+    const stopped = vi.fn();
+    void scheduler.stop().then(stopped);
+    await minutes(1);
+    expect(stopped).not.toHaveBeenCalled();
+  });
+
+  it('reads how confirmed ad changes ended after each hourly run, and only with an agent service to ask', async () => {
+    const withAgent = { ...processEnv, MADISON_AGENT_URL: 'http://agent.test', MADISON_AGENT_TOKEN: 'a-token-of-the-agent-service-000000' };
+    h.keepEnds.mockRejectedValueOnce(new Error('boom'));
+    startNode(withAgent);
+    await minutes(3 * 60);
+    expect(h.runScheduled.mock.calls.filter(([args]) => args.job === 'hourly')).toHaveLength(3);
+    expect(h.keepEnds).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(console.warn).mock.calls.flat().join(' ')).toContain('The results of the confirmed ad changes were not read');
+    await stops.pop()!();
+    h.keepEnds.mockClear();
+    startNode({ ...processEnv, MADISON_AGENT_URL: undefined, MADISON_AGENT_TOKEN: undefined });
+    await minutes(3 * 60);
+    expect(h.keepEnds).not.toHaveBeenCalled();
+  });
+
+  it('looks for a missed daily check two minutes after the start, one time', async () => {
+    startNode();
+    await vi.advanceTimersByTimeAsync(119_000);
+    expect(h.missedDailies).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.missedDailies).toHaveBeenCalledOnce();
+    expect(h.missedDailies.mock.calls[0]![0]).toMatchObject({ client: { client: true } });
+    await minutes(26 * 60);
+    expect(h.missedDailies).toHaveBeenCalledOnce();
+  });
+
+  it('looks again each minute while it cannot know, ten times at most', async () => {
+    h.missedDailies.mockResolvedValueOnce(false).mockRejectedValueOnce(new Error('boom')).mockResolvedValue(true);
+    startNode();
+    await minutes(30);
+    expect(h.missedDailies).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(console.error).mock.calls.flat().join(' ')).toContain('The look for a missed daily check failed');
+    h.missedDailies.mockReset().mockResolvedValue(false);
+    startNode();
+    await minutes(11);
+    expect(h.missedDailies).toHaveBeenCalledTimes(10);
+    await minutes(60);
+    expect(h.missedDailies).toHaveBeenCalledTimes(10);
+  });
+
+  it('gives the look its start, and looks for nothing while a round of daily checks is on: these minutes do not count', async () => {
+    let end = () => {};
+    h.runScheduled.mockImplementation(({ job }) => (job === 'daily' ? new Promise<void>((resolve) => (end = resolve)) : Promise.resolve()));
+    vi.setSystemTime('2026-12-14T06:19:00Z');
+    startNode();
+    // The round of 06:20 goes on for half an hour, and the look was to come at 06:21.
+    await minutes(31);
+    expect(h.missedDailies).not.toHaveBeenCalled();
+    end();
+    h.missedDailies.mockResolvedValue(false);
+    await minutes(1);
+    expect(h.missedDailies).toHaveBeenCalledOnce();
+    expect(h.missedDailies.mock.calls[0]![0].startedAt).toEqual(new Date('2026-12-14T06:19:00Z'));
+    await minutes(30);
+    expect(h.missedDailies).toHaveBeenCalledTimes(10);
+  });
+
+  it('leaves the ad accounts of the look out of a round that begins in it, and takes the round away after an error', async () => {
+    let end = (_done: boolean) => {};
+    h.missedDailies.mockImplementationOnce(({ turns }) => {
+      turns.looked.add('1');
+      return new Promise<boolean>((resolve) => (end = resolve));
+    });
+    h.runScheduled.mockImplementation(({ job }) => (job === 'daily' ? Promise.reject(new Error('boom')) : Promise.resolve()));
+    startNode();
+    await minutes(16);
+    const [round] = h.runScheduled.mock.calls.find(([{ job }]) => job === 'daily')!;
+    expect([...round.leaveOut]).toEqual(['1']);
+    expect(h.runScheduled.mock.calls.find(([{ job }]) => job === 'hourly')![0].leaveOut).toBeUndefined();
+    expect(h.missedDailies.mock.calls[0]![0].turns.roundIsOn()).toBe(false);
+    end(true);
+  });
+
+  it('looks for no missed daily check after a stop, also when the stop comes in the middle of a look', async () => {
+    await startScheduler(processEnv).stop();
+    await minutes(30);
+    expect(h.missedDailies).not.toHaveBeenCalled();
+    let answer = (_done: boolean) => {};
+    h.missedDailies.mockReturnValueOnce(
+      new Promise<boolean>((resolve) => {
+        answer = resolve;
+      }),
+    );
+    const scheduler = startScheduler(processEnv);
+    await minutes(2);
+    const stop = scheduler.stop();
+    answer(false);
+    await stop;
+    await minutes(30);
+    expect(h.missedDailies).toHaveBeenCalledOnce();
+  });
+
   it('takes in the ad accounts of Settings before each run, and runs with the old ones when the file is wrong', async () => {
     h.refreshAccounts
       .mockImplementationOnce(() => {})
@@ -200,7 +318,9 @@ describe('startScheduler', () => {
     expect(h.refreshAccounts.mock.invocationCallOrder[0]).toBeLessThan(h.runScheduled.mock.invocationCallOrder[0]);
     expect(console.error).not.toHaveBeenCalled();
     await minutes(1);
-    expect(h.refreshAccounts.mock.calls.length).toBe(h.runScheduled.mock.calls.length);
+    // The look for a missed daily check, two minutes after the start, takes them in too.
+    expect(h.missedDailies).toHaveBeenCalledOnce();
+    expect(h.refreshAccounts.mock.calls.length).toBe(h.runScheduled.mock.calls.length + 1);
     expect(vi.mocked(console.error).mock.calls.flat().join(' ')).toContain('The changed madison.yaml is not used');
   });
 

@@ -4,6 +4,7 @@ import { ErrorCodes } from '@madison/core/api/error-codes';
 import { findChatSession, updateChatSession } from '../repositories/chat.repository';
 import { requireModel } from '../services/require-model';
 import { agentBackend } from './agent-backend';
+import { adChangeNews } from './settle-ad-changes';
 import { sniffImageType } from './sniff-image-type';
 import { writeChatTitle } from './write-title';
 
@@ -57,7 +58,16 @@ export async function sendChatMessage({
   await requireModel({ workspaceId, sessionId });
   const backend = agentBackend();
   signal?.throwIfAborted();
-  const { seq } = await backend.sendMessage({ sessionId, messageId, text, images: images.map(toInlineImage), userEmail });
+  const note = await adChangeNews({ workspaceId, sessionId });
+  signal?.throwIfAborted();
+  const { seq } = await backend.sendMessage({
+    sessionId,
+    messageId,
+    text,
+    images: images.map(toInlineImage),
+    ...(note ? { note } : {}),
+    userEmail,
+  });
   if (!session.title) {
     const placeholder = titleOf(text);
     await updateChatSession(db, { workspaceId, sessionId, state: { title: placeholder } });

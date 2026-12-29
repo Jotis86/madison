@@ -17,6 +17,7 @@ import {
   openSync,
   linkSync,
   readdirSync,
+  readFileSync,
   readlinkSync,
   readSync,
   realpathSync,
@@ -33,6 +34,7 @@ import { isListedName } from '@madison/chat-tools'
 import { isMap, parseDocument } from 'yaml'
 import { SAFE_GIT } from './agent-workspaces.ts'
 import { gitReason, workspaceOf, type Exclusive } from './company-accounts.ts'
+import { EXAMPLE_PRODUCT, EXAMPLE_READ_BYTES, isShipped, PRODUCTS_INDEX, withoutExample, type ExampleGone } from './example-product.ts'
 import { LOCAL_MAIN, type Overlay } from './overlay.ts'
 import { COMMIT_AUTHOR, type GitExec } from './staging.ts'
 import { readZip, writeZip, ZIP_LIMITS, ZipError, type ZipFile, type ZipInput, type ZipLimits } from './zip.ts'
@@ -78,6 +80,11 @@ export type ImportPlan = {
   settings: string | null
   /** The zip and the folder as they were: the import is done only while both are the same. */
   token: string
+  /**
+   * There when Merge can also take the unchanged example product away (example-product.ts): the files that it removes and changes for
+   * that. `token`: for a Merge that does it, from a page that showed it. With the other token, the example stays.
+   */
+  example?: { removed: string[]; changed: string[]; token: string }
 }
 
 export type ImportResult = {
@@ -179,6 +186,14 @@ function readOwnFile(root: string, full: string, limit: number): Buffer {
   }
 }
 
+/** Whether the file that an import moved aside, in its own folder, is still the example as Madison shipped it. */
+function isShippedFile(full: string): boolean {
+  const found = kindOf(full)
+  return (
+    found?.kind === 'file' && found.size <= EXAMPLE_READ_BYTES && isShipped(createHash('sha256').update(readFileSync(full)).digest('hex'))
+  )
+}
+
 /** Errors of a file system that has no hard links (FAT, exFAT, some network and FUSE mounts). */
 const NO_HARD_LINKS = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV', 'EMLINK'])
 
@@ -244,6 +259,8 @@ const CLAUDE_ID_LINE = /^(Workspace id in Madison's database: `)[^`\n]*(`[ \t\r]
 export function keepClaudeWorkspaceId(text: string, id: string): string {
   return text.replace(CLAUDE_ID_LINE, (_line, start: string, end: string) => `${start}${id}${end}`)
 }
+
+const CHANGED = 'the zip or the brain changed since you looked. Choose the zip again'
 
 /** The export and the import for one company folder. */
 export class BrainTransfer {
@@ -455,7 +472,7 @@ export class BrainTransfer {
   private async plan(
     zip: Buffer,
     git: Git,
-  ): Promise<{ plan: ImportPlan; take: Map<string, ZipFile>; root: string; known: Map<string, string> }> {
+  ): Promise<{ plan: ImportPlan; take: Map<string, ZipFile>; root: string; known: Map<string, string>; example: ExampleGone | null }> {
     const root = this.root()
     await this.checkFolder(git)
     const settingsHere = kindOf(join(root, SETTINGS))
@@ -588,10 +605,30 @@ export class BrainTransfer {
     }
     const head = (await git('rev-parse', 'HEAD')).trim()
     const token = createHash('sha256').update(createHash('sha256').update(zip).digest('hex')).update(`:${head}`).digest('hex')
+    /** A small file of the brain here, or null. */
+    const small = (path: string) => {
+      const found = here.get(path)
+      return found?.kind === 'file' && found.size <= EXAMPLE_READ_BYTES
+        ? readOwnFile(root, join(root, ...path.split('/')), EXAMPLE_READ_BYTES)
+        : null
+    }
+    const shipped = small(EXAMPLE_PRODUCT)
+    const zipIndex = take.get(PRODUCTS_INDEX)
+    const example =
+      mergeConflict || !shipped
+        ? null
+        : withoutExample({
+            written: [...added, ...changed],
+            inZip: (path) => take.has(path),
+            sha256: createHash('sha256').update(shipped).digest('hex'),
+            index: small(PRODUCTS_INDEX),
+            zipIndex: zipIndex && (zipIndex.size <= EXAMPLE_READ_BYTES ? zipIndex.read() : null),
+          })
     return {
       root,
       take,
       known,
+      example,
       plan: {
         files: take.size,
         added: added.sort(),
@@ -603,6 +640,15 @@ export class BrainTransfer {
         mergeConflict,
         settings,
         token,
+        ...(example
+          ? {
+              example: {
+                removed: example.removed,
+                changed: example.changed,
+                token: createHash('sha256').update(`${token}:example`).digest('hex'),
+              },
+            }
+          : {}),
       },
     }
   }
@@ -732,12 +778,14 @@ export class BrainTransfer {
   private async applyNow(zip: Buffer, mode: ImportMode, token: string): Promise<ImportResult> {
     const git = this.git(this.root())
     await this.takeRemoteFirst(git)
-    const { plan, take, root, known } = await this.plan(zip, git)
-    if (plan.token !== token)
-      throw new TransferError('the zip or the brain changed since you looked. Choose the zip again', { state: true })
+    const { plan, take, root, known, example } = await this.plan(zip, git)
+    // Only a Merge whose look said it takes the example away.
+    const dropsExample = mode === 'merge' && plan.example?.token === token ? example : null
+    if (!dropsExample && plan.token !== token) throw new TransferError(CHANGED, { state: true })
     if (mode === 'merge' && plan.mergeConflict) throw new TransferError(plan.mergeConflict)
-    const removed = mode === 'replace' ? plan.removed : []
-    const writes = [...plan.added, ...plan.changed]
+    const removed = mode === 'replace' ? plan.removed : (dropsExample?.removed ?? [])
+    const changed = [...plan.changed, ...(dropsExample?.changed ?? [])]
+    const writes = [...plan.added, ...changed]
     if (writes.length === 0 && removed.length === 0) return { commit: null, added: 0, changed: 0, removed: 0, settingsChanged: false }
 
     // Before any file moves: the commit below must have this one as its parent, and a failed read here changes nothing.
@@ -766,7 +814,13 @@ export class BrainTransfer {
         undo.push(() => rmdirSync(folder))
       }
     }
-    const changing = new Set(plan.changed)
+    const changing = new Set(changed)
+    const textOf = (path: string) =>
+      path === SETTINGS
+        ? plan.settings!
+        : dropsExample?.index && dropsExample.changed.includes(path)
+          ? dropsExample.index
+          : take.get(path)!.read()
     /** The paths for git, one list per command: a path that was a file and is a folder now must not be named to `git add`. */
     const written = join(staging, 'written')
     const gone = join(staging, 'removed')
@@ -779,7 +833,7 @@ export class BrainTransfer {
       for (const path of writes) {
         const target = join(fresh, ...path.split('/'))
         mkdirSync(dirname(target), { recursive: true })
-        writeFileSync(target, path === SETTINGS ? plan.settings! : take.get(path)!.read(), { flag: 'wx', mode: 0o644 })
+        writeFileSync(target, textOf(path), { flag: 'wx', mode: 0o644 })
       }
       // 2. Then each moves in place, in one step each; what was there moves aside. Removals first: a file can make room for a folder.
       for (const path of removed) {
@@ -790,6 +844,8 @@ export class BrainTransfer {
           mkdirSync(dirname(full(path)), { recursive: true })
           renameSync(aside, full(path))
         })
+        // The look read the example a moment ago. A person can have saved it since, and then it is their file: all goes back.
+        if (dropsExample && path === EXAMPLE_PRODUCT && !isShippedFile(aside)) throw new TransferError(CHANGED, { state: true })
       }
       for (const path of removed) {
         // The folders that the removals left empty go too, as git does not keep them.
@@ -820,7 +876,8 @@ export class BrainTransfer {
       }
     } catch (err) {
       if (this.undo(undo, staging)) rmSync(staging, { recursive: true, force: true })
-      if (err instanceof TransferError || err instanceof ZipError) throw new TransferError(err.message)
+      if (err instanceof TransferError) throw err
+      if (err instanceof ZipError) throw new TransferError(err.message)
       this.log(`company folder: the import is not written: ${gitReason(err)}`)
       throw new TransferError('the import could not write the company folder, which is as it was. The log of the agent service says why', {
         state: true,
@@ -828,7 +885,7 @@ export class BrainTransfer {
     }
 
     // 3. One commit of exactly these paths, then the push when the folder has a remote. All or nothing.
-    const subject = `${IMPORT_SUBJECT} (${mode}): ${plan.added.length} new, ${plan.changed.length} changed, ${removed.length} removed`
+    const subject = `${IMPORT_SUBJECT} (${mode}): ${plan.added.length} new, ${changed.length} changed, ${removed.length} removed`
     let made: string | null = null
     try {
       // Never an empty list: no path names every path.
@@ -885,7 +942,7 @@ export class BrainTransfer {
     return {
       commit: made,
       added: plan.added.length,
-      changed: plan.changed.length,
+      changed: changed.length,
       removed: removed.length,
       settingsChanged: plan.changed.includes(SETTINGS) || plan.added.includes(SETTINGS),
     }
