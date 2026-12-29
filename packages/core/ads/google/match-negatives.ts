@@ -1,8 +1,10 @@
 export interface NegativeKeyword {
   text: string;
   matchType: string | null;
-  /** Null when the keyword comes from a shared list applied account-wide. */
+  /** Null when the keyword comes from a shared list. */
   campaignId: string | null;
+  /** The campaigns that the keyword's shared list is attached to; without it, a keyword with no `campaignId` counts in every campaign. */
+  sharedWith?: ReadonlySet<string>;
   /** Set only for an ad-group-level negative. */
   adGroupId: string | null;
 }
@@ -35,6 +37,7 @@ function negativeApplies({
   campaignId: string | null;
   adGroupId: string | null;
 }): boolean {
+  if (negative.sharedWith) return campaignId !== null && negative.sharedWith.has(campaignId);
   return (
     (negative.campaignId === null || negative.campaignId === campaignId) &&
     (negative.adGroupId === null || negative.adGroupId === adGroupId)

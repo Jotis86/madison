@@ -7,3 +7,6 @@ export const CAMPAIGN_NEGATIVES_QUERY =
 // One query for every shared list: reading the lists one request each went over the account's limit of Google requests a minute.
 export const SHARED_LIST_NEGATIVES_QUERY =
   "SELECT shared_set.id, shared_criterion.keyword.text, shared_criterion.keyword.match_type FROM shared_criterion WHERE shared_set.type = 'NEGATIVE_KEYWORDS' AND shared_set.status != 'REMOVED' AND shared_criterion.type = 'KEYWORD'";
+// The campaigns of each shared list: a list blocks nothing in a campaign that it is not attached to.
+export const SHARED_LIST_CAMPAIGNS_QUERY =
+  "SELECT campaign.id, shared_set.id FROM campaign_shared_set WHERE shared_set.type = 'NEGATIVE_KEYWORDS' AND campaign_shared_set.status != 'REMOVED'";
