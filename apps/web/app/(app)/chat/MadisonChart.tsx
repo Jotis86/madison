@@ -7,12 +7,11 @@ import { TriangleAlert } from '@/components/ui/icons';
 import { ChartLine, ChartNoAxesColumn } from '@/components/ui/icons';
 import { AXIS_STYLE, GRID_STYLE, PALETTE, TOOLTIP_STYLE } from '@/components/admin-ui/chart-style';
 import { parseChartSpec } from './chart-spec';
-import { axisOf, csvOf, tableOf, viewOf, type Axis, type Cell, type View } from './chart-view';
+import { axisOf, csvOf, isHorizontal, plotHeightOf, tableOf, viewOf, type Axis, type Cell, type View } from './chart-view';
 import { RowsTable } from './RowsTable';
 
 /** The first series in the accent. The order of the others keeps neighbours apart for a colour-blind person too. */
 const SERIES_COLORS = ['hsl(var(--brand-default))', PALETTE.blue, PALETTE.pink, PALETTE.amber, PALETTE.purple, PALETTE.green];
-const HEIGHT = 260;
 const SURFACE = 'hsl(var(--card))';
 
 function download({ name, csv }: { name: string; csv: string }) {
@@ -110,7 +109,7 @@ function marksOf({ spec, rows }: View, horizontal: boolean): ReactNode[] {
 
 function Plot({ view }: { view: View }) {
   const { spec, rows, axes, axisFormat, xTick } = view;
-  const horizontal = spec.type === 'bar' && spec.orientation === 'horizontal';
+  const horizontal = isHorizontal(spec);
   const Chart = { line: LineChart, area: AreaChart, bar: BarChart }[spec.type];
   const valueAxes = axes.map((axis) =>
     horizontal ? (
@@ -127,7 +126,7 @@ function Plot({ view }: { view: View }) {
     ),
   );
   return (
-    <ResponsiveContainer width="100%" height={HEIGHT}>
+    <ResponsiveContainer width="100%" height={plotHeightOf(view)}>
       <Chart data={rows} layout={horizontal ? 'vertical' : 'horizontal'} margin={{ top: 8, right: 8, left: 0, bottom: 0 }} barGap={2}>
         <CartesianGrid {...GRID_STYLE} vertical={horizontal} horizontal={!horizontal} />
         {horizontal ? (
